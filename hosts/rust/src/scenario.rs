@@ -82,6 +82,8 @@ const AGENT_FILES_DIR: &str = "agents";
 const PROVIDER_FIXTURES_DIR: &str = "providers/provider";
 const SCENARIOS_DIR: &str = "scenarios";
 const SCENARIO_EXTENSION: &str = "json";
+pub(crate) const GOLDENS_DIR: &str = "golden";
+pub(crate) const GOLDEN_EXTENSION: &str = "jsonl";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
@@ -130,11 +132,12 @@ impl Suite {
     }
 
     pub fn golden_relative_dir(self) -> PathBuf {
-        self.root().join("golden")
+        self.root().join(GOLDENS_DIR)
     }
 
     pub fn golden_relative_path(self, scenario: &str) -> PathBuf {
-        self.golden_relative_dir().join(format!("{scenario}.jsonl"))
+        self.golden_relative_dir()
+            .join(format!("{scenario}.{GOLDEN_EXTENSION}"))
     }
 
     pub fn run_golden_relative_dir(self, scenario: &str) -> PathBuf {
@@ -143,7 +146,7 @@ impl Suite {
 
     pub fn run_golden_relative_path(self, scenario: &str, run_id: &str) -> PathBuf {
         self.run_golden_relative_dir(scenario)
-            .join(format!("{run_id}.jsonl"))
+            .join(format!("{run_id}.{GOLDEN_EXTENSION}"))
     }
 
     fn scenarios_dir(self) -> PathBuf {

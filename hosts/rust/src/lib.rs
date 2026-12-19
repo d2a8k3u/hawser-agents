@@ -4,6 +4,7 @@ mod bless;
 mod counting;
 mod driver;
 mod expect;
+mod golden_lock;
 mod scenario;
 mod tools;
 mod tree;
@@ -29,6 +30,7 @@ pub use bless::{Blessed, Reason, Refusal, bless};
 pub use counting::CountingAllocator;
 pub use driver::{Drive, DriveError, ToolCall, ToolOutcome, drive, drive_resumed};
 pub use expect::{Mismatch, check};
+pub use golden_lock::{GOLDEN_LOCK_FILE, GoldenLock, LockProblem, Locked, is_golden};
 pub use scenario::{
     AgentFile, Approval, Close, Expectation, MemoryQuery, ModelEntry, Scenario, ScenarioError,
     Suite,

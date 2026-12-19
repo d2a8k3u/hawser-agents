@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly ALL_STEPS="lock rust py ts sqlite pg"
+readonly ALL_STEPS="rust py ts sqlite pg"
 readonly STORE_FIXTURES="v1"
 readonly MIGRATORS="py ts"
 readonly MIGRATED_DSN_ENV="HAWSER_AGENTS_UPGRADE_CHECK_DSN"
 readonly CALL_TIMEOUT_S=60
 readonly SUITE_TIMEOUT_S=600
 readonly FAILURE_TAIL_LINES=40
-readonly REQUIRED_COMMANDS=(timeout jq shasum cargo uv node npm)
+readonly REQUIRED_COMMANDS=(timeout cargo uv node npm)
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly repo_root
 readonly python_sdk="$repo_root/sdk/python"
 readonly typescript_sdk="$repo_root/sdk/typescript"
-readonly golden_lock="$repo_root/conformance/golden-lock.txt"
 
 source "$repo_root/scripts/require-commands.sh"
 
@@ -59,65 +58,10 @@ scratch="$(mktemp -d "${TMPDIR:-/tmp}/hawser-agents-upgrade-check.XXXXXX")"
 readonly scratch
 readonly upgrade_databases_created="$scratch/upgrade-databases.created"
 
-golden_files() {
-    cd "$repo_root"
-    find conformance -path '*/golden/*.jsonl' -type f | LC_ALL=C sort
-}
-
-current_lock_lines() {
-    local golden version digest
-    while IFS= read -r golden; do
-        if ! version="$(head -n 1 "$repo_root/$golden" |
-            jq -e '.v | select(type == "number")' 2>/dev/null)"; then
-            printf 'golden %s: first line is not JSON with a numeric "v"\n' "$golden" >&2
-            return 1
-        fi
-        digest="$(shasum -a 256 "$repo_root/$golden")"
-        printf '%s %s %s\n' "$version" "${digest%% *}" "$golden"
-    done < <(golden_files)
-}
-
-step_lock() {
-    if [[ ! -f "$golden_lock" ]]; then
-        printf '%s is missing\n' "$golden_lock"
-        return 1
-    fi
-    current_lock_lines >"$scratch/golden-lock.current"
-    awk '
-        FILENAME == ARGV[1] {
-            if (NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9a-f]+$/ || length($2) != 64) {
-                printf "golden-lock.txt line %d is not \"VERSION SHA256 PATH\": %s\n", FNR, $0
-                failed = 1
-            }
-            locked[$3] = $1 " " $2
-            next
-        }
-        {
-            seen[$3] = 1
-            if (!($3 in locked)) {
-                printf "golden %s is not in golden-lock.txt; add the line: %s\n", $3, $0
-                failed = 1
-            } else if (locked[$3] != $1 " " $2) {
-                printf "golden %s changed: locked %s, found %s\n", $3, locked[$3], $1 " " $2
-                failed = 1
-            }
-        }
-        END {
-            for (path in locked) {
-                if (!(path in seen)) {
-                    printf "golden %s is locked but missing\n", path
-                    failed = 1
-                }
-            }
-            exit failed
-        }
-    ' "$golden_lock" "$scratch/golden-lock.current"
-}
-
 step_rust() {
     cd "$repo_root"
     timeout "$SUITE_TIMEOUT_S" cargo test --locked -p hawser-agents-host-rust \
-        --test replay_prefix --test conformance
+        --test golden_lock --test replay_prefix --test conformance
 }
 
 build_python_sdk() {
@@ -233,7 +177,6 @@ step_pg() {
 
 run_named_step() {
     case "$1" in
-        lock) step_lock ;;
         rust) step_rust ;;
         py) step_py ;;
         ts) step_ts ;;
