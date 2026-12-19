@@ -47,7 +47,51 @@ export OPENAI_API_KEY=...
 node quickstart.ts
 ```
 
-`agent.run` resolves to a `RunResult`. Without a `store`, a run lives in memory and is gone when the process exits; pass a `SqliteStore` or `PostgresStore` for runs you want to resume.
+`agent.run` resolves to a `RunResult`.
+
+## Resume a run
+
+Without a `store`, a run lives in memory and is gone when the process exits. With a `SqliteStore` or a `PostgresStore`, a run that stops for an approval, a provider failure or a crash waits in the store until you continue it.
+
+```ts
+import { Agent, SqliteStore, tool } from "hawser-agents";
+
+const refund = tool({
+  name: "refund",
+  description: "Refund an order",
+  parameters: {
+    type: "object",
+    properties: { orderId: { type: "string" } },
+    required: ["orderId"],
+    additionalProperties: false,
+  },
+  requiresApproval: true,
+  execute: async ({ orderId }) => `refunded ${String(orderId)}`,
+});
+
+const agent = new Agent({
+  name: "Support Agent",
+  model: "gpt-5.5",
+  instructions: "Refund the order the user names.",
+  tools: [refund],
+  store: new SqliteStore("runs.db"),
+});
+
+async function start(): Promise<void> {
+  const result = await agent.run("Refund order 1234", { runId: "refund-1234" });
+  console.log(result.status, result.pendingApprovals);
+}
+
+async function approve(): Promise<void> {
+  const run = await agent.get("refund-1234");
+  const result = await agent.approve(run.runId, run.pendingApprovals[0].callId, { actor: "ops-7" });
+  console.log(result.status, result.output);
+}
+```
+
+`start` prints `suspended`: the model asked for `refund`, and the run waits in `runs.db` before the tool is called. `approve` can run in another process or after a restart, as long as it builds the same agent on the same store; it calls `refund` and the run continues to the model's answer. `deny` sends the model a reason instead. When a process dies in the middle of a run, `resume("refund-1234")` continues it from the last step in the store.
+
+[Stores, resume and approvals](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/stores.md) covers Postgres, store failures and closing runs that nobody continues.
 
 ## Documentation
 
