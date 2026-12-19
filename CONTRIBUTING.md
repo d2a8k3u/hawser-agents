@@ -95,3 +95,20 @@ HAWSER_AGENTS_EXAMPLE_MODEL=gpt-5.5 OPENAI_API_KEY=... uv run python live/live_t
 ## Commits and pull requests
 
 Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/): `fix(core): ...`, `feat(python): ...`, `docs: ...`. A pull request runs the CI workflow on Linux and macOS; it must pass before review.
+
+## Release a version
+
+The Python and npm packages share one version.
+
+1. Raise it in `Cargo.toml` (`workspace.package.version`), `sdk/python/pyproject.toml`, `sdk/typescript/package.json` and every `sdk/typescript/npm/<platform>/package.json`, then update the lockfiles:
+
+   ```
+   cargo update --workspace
+   (cd sdk/python && uv lock)
+   (cd sdk/typescript && npm install --package-lock-only)
+   ```
+
+   `scripts/check_versions.py` fails while any manifest differs.
+2. Add the version and its user-visible changes to `CHANGELOG.md`.
+3. Commit, push to `main` and wait for CI to pass.
+4. Push a tag `v<version>`. The Release workflow runs CI again, builds the wheels, the sdist and the npm binaries, and publishes them to PyPI and npm through trusted publishing, with provenance.
