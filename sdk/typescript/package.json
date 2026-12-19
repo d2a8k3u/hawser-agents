@@ -1,6 +1,6 @@
 {
   "name": "hawser-agents",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Run agents against OpenAI, Anthropic, Gemini or a local model and resume them after a crash, a restart or an approval.",
   "keywords": [
     "agents",
