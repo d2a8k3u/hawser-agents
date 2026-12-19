@@ -1,3 +1,3 @@
 # `hawser-agents-darwin-arm64`
 
-This is the **aarch64-apple-darwin** binary for `hawser-agents`
+The native addon of [hawser-agents](https://www.npmjs.com/package/hawser-agents) for macOS on arm64. Install `hawser-agents` instead: npm adds this package on that platform.

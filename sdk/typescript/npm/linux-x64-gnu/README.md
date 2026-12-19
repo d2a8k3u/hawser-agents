@@ -1,3 +1,3 @@
 # `hawser-agents-linux-x64-gnu`
 
-This is the **x86_64-unknown-linux-gnu** binary for `hawser-agents`
+The native addon of [hawser-agents](https://www.npmjs.com/package/hawser-agents) for Linux on x64 with glibc 2.17 or newer. Install `hawser-agents` instead: npm adds this package on that platform.
