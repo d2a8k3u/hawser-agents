@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "hawser-agents-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "saphyr-parser",
  "serde",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "hawser-agents-host-rust"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hawser-agents-core",
  "serde_json",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "hawser-agents-node"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hawser-agents-core",
  "napi",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "hawser-agents-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hawser-agents-core",
  "pyo3",
