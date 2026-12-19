@@ -14,6 +14,8 @@ You need Python 3.11 or newer. The SDK runs on `asyncio` only. The import name i
 
 Wheels are built for Linux x64 and arm64 (glibc 2.28 or newer) and macOS arm64. On other platforms pip builds from source, which needs a Rust toolchain.
 
+The SDK is in beta. An upgrade can stop unfinished runs from resuming, so read the [changelog](https://github.com/d2a8k3u/hawser-agents/blob/main/CHANGELOG.md) before you update.
+
 ## Quickstart
 
 ```python

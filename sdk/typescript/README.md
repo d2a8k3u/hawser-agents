@@ -12,7 +12,9 @@ npm install hawser-agents
 
 You need Node.js 24.20 or newer. The package is ESM only. `PostgresStore` and `PostgresMemory` take a `pg` pool; install `pg` in your project.
 
-The native addon comes as a platform package that npm installs with it: Linux x64 and arm64 (glibc 2.17 or newer) and macOS arm64. Other platforms are not supported yet.
+The native addon comes as a platform package that npm installs with it: Linux x64 and arm64 (glibc 2.17 or newer) and macOS arm64. Other platforms are not supported.
+
+The SDK is in beta. An upgrade can stop unfinished runs from resuming, so read the [changelog](https://github.com/d2a8k3u/hawser-agents/blob/main/CHANGELOG.md) before you update.
 
 ## Quickstart
 
