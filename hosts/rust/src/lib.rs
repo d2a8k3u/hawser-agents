@@ -30,8 +30,7 @@ pub use counting::CountingAllocator;
 pub use driver::{Drive, DriveError, ToolCall, ToolOutcome, drive, drive_resumed};
 pub use expect::{Mismatch, check};
 pub use scenario::{
-    AgentFile, Approval, COMPOSITION_SCENARIO_NAMES, Close, Expectation, GOVERNANCE_SCENARIO_NAMES,
-    MemoryQuery, ModelEntry, PROVIDER_SCENARIO_NAMES, SCENARIO_NAMES, Scenario, ScenarioError,
+    AgentFile, Approval, Close, Expectation, MemoryQuery, ModelEntry, Scenario, ScenarioError,
     Suite,
 };
 pub use tools::{HISTORY_TOOL_OUTPUT_MIN_BYTES, fixture_tool, records};

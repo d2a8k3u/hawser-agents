@@ -21,6 +21,7 @@ from conformance.driver import (
     golden_path,
     governance_golden_path,
     providers_golden_path,
+    scenario_names,
 )
 from hawser_agents._native import Run
 
@@ -52,6 +53,14 @@ def assert_meets_expectation(scenario: Scenario, drive: Drive) -> None:
     assert drive.output() == scenario.expect.output
     assert invocation_counts(drive) == scenario.expect.tool_invocations
     assert all(len(set(keys)) == 1 for keys in drive.invocations.values())
+
+
+def test_scenario_names_refuse_a_suite_without_scenarios(tmp_path: Path) -> None:
+    (tmp_path / "scenarios").mkdir()
+    (tmp_path / "scenarios" / "notes.txt").write_text("not a scenario")
+
+    with pytest.raises(FileNotFoundError, match="no scenarios in"):
+        scenario_names(tmp_path)
 
 
 @pytest.mark.parametrize("name", SCENARIO_NAMES)

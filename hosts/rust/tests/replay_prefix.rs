@@ -2,13 +2,18 @@ use std::fs;
 use std::path::Path;
 
 use hawser_agents_host_rust::{
-    COMPOSITION_SCENARIO_NAMES, DriveError, GOVERNANCE_SCENARIO_NAMES, PROVIDER_SCENARIO_NAMES,
-    SCENARIO_NAMES, Scenario, composition_goldens, drive_resumed, drive_tree, drive_tree_from,
+    DriveError, Scenario, Suite, composition_goldens, drive_resumed, drive_tree, drive_tree_from,
     fixture_tool, golden_path, governance_golden_path, providers_golden_path,
 };
 use serde_json::{Value, json};
 
 const EFFECT_ENTRY_TYPES: [&str; 3] = ["model_called", "tool_called", "approval_requested"];
+
+fn names(suite: Suite) -> Vec<String> {
+    suite
+        .scenario_names()
+        .unwrap_or_else(|error| panic!("{error}"))
+}
 
 fn entries_at(path: &Path) -> Vec<String> {
     fs::read_to_string(path)
@@ -35,9 +40,9 @@ fn core_error(result: Result<impl std::fmt::Debug, DriveError>) -> (String, Opti
 
 #[test]
 fn replay_every_prefix_matches_golden() {
-    for name in SCENARIO_NAMES {
-        let scenario = scenario(name);
-        let golden = golden_entries(name);
+    for name in names(Suite::Core) {
+        let scenario = scenario(&name);
+        let golden = golden_entries(&name);
         for prefix_len in 1..=golden.len() {
             let drive = drive_resumed(&scenario, &golden[..prefix_len], fixture_tool)
                 .unwrap_or_else(|error| panic!("{name}[..{prefix_len}]: {error}"));
@@ -49,9 +54,9 @@ fn replay_every_prefix_matches_golden() {
 
 #[test]
 fn providers_replay_every_prefix_matches_golden() {
-    for name in PROVIDER_SCENARIO_NAMES {
-        let scenario = Scenario::load_providers(name).unwrap_or_else(|error| panic!("{error}"));
-        let golden = entries_at(&providers_golden_path(name));
+    for name in names(Suite::Providers) {
+        let scenario = Scenario::load_providers(&name).unwrap_or_else(|error| panic!("{error}"));
+        let golden = entries_at(&providers_golden_path(&name));
         for prefix_len in 1..=golden.len() {
             let drive = drive_resumed(&scenario, &golden[..prefix_len], fixture_tool)
                 .unwrap_or_else(|error| panic!("{name}[..{prefix_len}]: {error}"));
@@ -89,9 +94,9 @@ fn providers_tampered_entry_is_non_determinism() {
 
 #[test]
 fn governance_replay_every_prefix_matches_golden() {
-    for name in GOVERNANCE_SCENARIO_NAMES {
-        let scenario = Scenario::load_governance(name).unwrap_or_else(|error| panic!("{error}"));
-        let golden = entries_at(&governance_golden_path(name));
+    for name in names(Suite::Governance) {
+        let scenario = Scenario::load_governance(&name).unwrap_or_else(|error| panic!("{error}"));
+        let golden = entries_at(&governance_golden_path(&name));
         for prefix_len in 1..=golden.len() {
             let drive = drive_resumed(&scenario, &golden[..prefix_len], fixture_tool)
                 .unwrap_or_else(|error| panic!("{name}[..{prefix_len}]: {error}"));
@@ -125,10 +130,10 @@ fn governance_tampered_entry_is_non_determinism() {
 
 #[test]
 fn composition_replay_every_prefix_matches_golden() {
-    for name in COMPOSITION_SCENARIO_NAMES {
-        let scenario = Scenario::load_composition(name).unwrap_or_else(|error| panic!("{error}"));
+    for name in names(Suite::Composition) {
+        let scenario = Scenario::load_composition(&name).unwrap_or_else(|error| panic!("{error}"));
         let goldens =
-            composition_goldens(name).unwrap_or_else(|error| panic!("goldens {name}: {error}"));
+            composition_goldens(&name).unwrap_or_else(|error| panic!("goldens {name}: {error}"));
         let recorded =
             drive_tree(&scenario, fixture_tool).unwrap_or_else(|error| panic!("{name}: {error}"));
         for entries in 1..=recorded.appended.len() {
@@ -169,8 +174,8 @@ fn resume_empty_journal_is_invalid_journal() {
 
 #[test]
 fn tampered_golden_entry_is_non_determinism_with_seq() {
-    for name in SCENARIO_NAMES {
-        let mut journal = golden_entries(name);
+    for name in names(Suite::Core) {
+        let mut journal = golden_entries(&name);
         let (seq, entry) = journal
             .iter()
             .enumerate()
@@ -184,7 +189,7 @@ fn tampered_golden_entry_is_non_determinism_with_seq() {
             .unwrap_or_else(|| panic!("{name} has no effect entry"));
         journal[seq] = serde_json::to_string_pretty(&entry).unwrap();
 
-        let result = drive_resumed(&scenario(name), &journal, fixture_tool);
+        let result = drive_resumed(&scenario(&name), &journal, fixture_tool);
 
         assert_eq!(
             core_error(result),

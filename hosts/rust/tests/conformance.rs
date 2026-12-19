@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::sync::{Condvar, Mutex};
@@ -6,10 +6,9 @@ use std::time::Duration;
 
 use hawser_agents_core::Run;
 use hawser_agents_host_rust::{
-    COMPOSITION_SCENARIO_NAMES, Close, DriveError, GOVERNANCE_SCENARIO_NAMES,
-    GOVERNED_MODEL_RESULT_FIXTURE, GOVERNED_START_FIXTURE, GOVERNED_TOOL_RESULT_FIXTURE,
-    HistorySetup, ModelEntry, NextInput, PROVIDER_SCENARIO_NAMES, ProviderCodec, Reason,
-    SCENARIO_NAMES, Scenario, ToolCall, TreeDrive, bench_fixture, bless, check, child_start,
+    Close, DriveError, GOVERNED_MODEL_RESULT_FIXTURE, GOVERNED_START_FIXTURE,
+    GOVERNED_TOOL_RESULT_FIXTURE, HistorySetup, ModelEntry, NextInput, ProviderCodec, Reason,
+    Scenario, Suite, ToolCall, TreeDrive, bench_fixture, bless, check, child_start,
     composition_goldens, conformance_dir, drive, drive_tree, fixture_tool, golden_path,
     governance_golden_path, governed_step_model_result, providers_golden_path, records, tree_step,
     tree_tool_result, workflow_step,
@@ -18,6 +17,16 @@ use serde_json::{Value, json};
 
 const CONCURRENT_TOOLS: usize = 3;
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn names(suite: Suite) -> Vec<String> {
+    suite
+        .scenario_names()
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn suite_scenarios(suite: Suite) -> Vec<Scenario> {
+    Scenario::load_suite(suite).unwrap_or_else(|error| panic!("{error}"))
+}
 
 fn scenario(name: &str) -> Scenario {
     Scenario::load(name).unwrap_or_else(|error| panic!("{error}"))
@@ -47,8 +56,8 @@ fn assert_matches_golden(name: &str) {
 
 #[test]
 fn providers_scenarios_match_goldens() {
-    for name in PROVIDER_SCENARIO_NAMES {
-        assert_drives_to(&providers_scenario(name), &providers_golden_path(name));
+    for name in names(Suite::Providers) {
+        assert_drives_to(&providers_scenario(&name), &providers_golden_path(&name));
     }
 }
 
@@ -58,8 +67,8 @@ fn governance_scenario(name: &str) -> Scenario {
 
 #[test]
 fn governance_scenarios_match_goldens() {
-    for name in GOVERNANCE_SCENARIO_NAMES {
-        assert_drives_to(&governance_scenario(name), &governance_golden_path(name));
+    for name in names(Suite::Governance) {
+        assert_drives_to(&governance_scenario(&name), &governance_golden_path(&name));
     }
 }
 
@@ -94,14 +103,14 @@ fn journal_entries(journal: &[String]) -> Vec<Value> {
 
 #[test]
 fn composition_scenarios_match_goldens() {
-    for name in COMPOSITION_SCENARIO_NAMES {
-        let scenario = composition_scenario(name);
+    for name in names(Suite::Composition) {
+        let scenario = composition_scenario(&name);
         let tree = drive_composition(&scenario);
 
         assert_eq!(check(&scenario, &tree.outcome), Vec::new(), "{name}");
         assert_eq!(
             Ok(tree.goldens()),
-            composition_goldens(name).map_err(|error| error.to_string()),
+            composition_goldens(&name).map_err(|error| error.to_string()),
             "{name}"
         );
     }
@@ -417,9 +426,9 @@ fn goldens_hold_placeholders_and_no_canary() {
         }
     }
     assert!(!session_secrets(&governance_scenario("redaction_secret")).is_empty());
-    for name in GOVERNANCE_SCENARIO_NAMES {
-        let golden = fs::read_to_string(governance_golden_path(name)).unwrap();
-        for canary in session_secrets(&governance_scenario(name)) {
+    for name in names(Suite::Governance) {
+        let golden = fs::read_to_string(governance_golden_path(&name)).unwrap();
+        for canary in session_secrets(&governance_scenario(&name)) {
             assert!(!golden.contains(&canary), "{name}: {canary}");
         }
     }
@@ -766,9 +775,12 @@ fn parallel_tools_run_concurrently() {
 
 #[test]
 fn bless_refuses_on_failed_expectation() {
-    let mut scenarios = Scenario::load_all().unwrap();
-    let last = scenarios.last_mut().unwrap();
-    last.expect.output = Some("not what the model said".to_owned());
+    let mut scenarios = suite_scenarios(Suite::Core);
+    let crash_resume = scenarios
+        .iter_mut()
+        .find(|scenario| scenario.name == "crash_resume")
+        .unwrap();
+    crash_resume.expect.output = Some("not what the model said".to_owned());
 
     let Err(refusals) = bless(&scenarios) else {
         panic!("bless must refuse a failed expectation");
@@ -802,29 +814,27 @@ fn history_request_fixtures_send_one_mib_provider_request() {
 #[test]
 fn bless_writes_core_providers_and_governance_goldens_idempotent() {
     let scenarios = [
-        Scenario::load_all().unwrap(),
-        Scenario::load_all_providers().unwrap(),
-        Scenario::load_all_governance().unwrap(),
+        suite_scenarios(Suite::Core),
+        suite_scenarios(Suite::Providers),
+        suite_scenarios(Suite::Governance),
     ]
     .concat();
 
     let blessed = bless(&scenarios).unwrap_or_else(|refusals| panic!("{refusals:?}"));
 
-    let goldens_in = |dir: &str| {
+    let goldens_in = |dir: &Path| {
         blessed
             .iter()
             .filter(|file| file.path.starts_with(dir))
             .count()
     };
-    assert_eq!(goldens_in("core/golden"), SCENARIO_NAMES.len());
-    assert_eq!(
-        goldens_in("providers/golden"),
-        PROVIDER_SCENARIO_NAMES.len()
-    );
-    assert_eq!(
-        goldens_in("governance/golden"),
-        GOVERNANCE_SCENARIO_NAMES.len()
-    );
+    for suite in [Suite::Core, Suite::Providers, Suite::Governance] {
+        assert_eq!(
+            goldens_in(&suite.golden_relative_dir()),
+            names(suite).len(),
+            "{suite:?}"
+        );
+    }
     for file in &blessed {
         let path = conformance_dir().join(&file.path);
         let committed =
@@ -861,13 +871,32 @@ fn records_reach_min_bytes_minimally() {
 }
 
 #[test]
+fn every_scenario_has_goldens_and_every_golden_a_scenario() {
+    for suite in Suite::ALL {
+        let goldens: BTreeSet<String> =
+            fs::read_dir(conformance_dir().join(suite.golden_relative_dir()))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+                .collect();
+        let scenarios: BTreeSet<String> = suite.scenario_names().unwrap().into_iter().collect();
+
+        assert_eq!(scenarios, goldens, "{suite:?}");
+    }
+}
+
+#[test]
 fn goldens_are_one_entry_per_line_with_trailing_newline() {
-    let core = SCENARIO_NAMES.map(golden_path);
-    let providers = PROVIDER_SCENARIO_NAMES.map(providers_golden_path);
-    let governance = GOVERNANCE_SCENARIO_NAMES.map(governance_golden_path);
-    for path in core.iter().chain(&providers).chain(&governance) {
+    let paths = [Suite::Core, Suite::Providers, Suite::Governance]
+        .into_iter()
+        .flat_map(|suite| {
+            names(suite)
+                .into_iter()
+                .map(move |name| conformance_dir().join(suite.golden_relative_path(&name)))
+        });
+    for path in paths {
         let name = path.display();
-        let golden = fs::read_to_string(path).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let golden = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
         let lines: Vec<&str> = golden.split_terminator('\n').collect();
 
         assert!(golden.ends_with('\n'), "{name}");

@@ -3,15 +3,10 @@ use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hawser_agents_host_rust::{Blessed, Scenario, bless, conformance_dir};
+use hawser_agents_host_rust::{Blessed, Scenario, Suite, bless, conformance_dir};
 
 fn main() -> ExitCode {
-    let suites = [
-        Scenario::load_all(),
-        Scenario::load_all_providers(),
-        Scenario::load_all_governance(),
-        Scenario::load_all_composition(),
-    ];
+    let suites = Suite::ALL.map(Scenario::load_suite);
     let scenarios = match suites.into_iter().collect::<Result<Vec<_>, _>>() {
         Ok(suites) => suites.concat(),
         Err(error) => {
