@@ -22,6 +22,12 @@ import { Agent, tool } from "hawser-agents";
 const searchDatabase = tool({
   name: "search_database",
   description: "Search internal database",
+  parameters: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+    additionalProperties: false,
+  },
   execute: async ({ query }) => [`${String(query)}: Ada Lovelace`, `${String(query)}: Grace Hopper`],
 });
 
