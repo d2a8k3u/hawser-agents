@@ -10,9 +10,6 @@ use hawser_agents_host_rust::{
 };
 
 const REFUSED: &str = "bless refused: no file written";
-const CHANGED_HINT: &str = "a changed golden stops unfinished runs of earlier releases from \
-                            resuming; to change one on purpose, delete its line from \
-                            conformance/golden-lock.txt and bless again";
 
 fn main() -> ExitCode {
     match bless_conformance() {
@@ -68,7 +65,11 @@ fn lock_refusal(problems: &[LockProblem]) -> String {
         .iter()
         .any(|problem| matches!(problem, LockProblem::Changed { .. }))
     {
-        lines.push(CHANGED_HINT.to_owned());
+        lines.push(format!(
+            "a changed golden stops unfinished runs of earlier releases from resuming; \
+             to change one on purpose, delete its line from conformance/{GOLDEN_LOCK_FILE} \
+             and bless again"
+        ));
     }
     refusal(lines)
 }
