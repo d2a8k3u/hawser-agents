@@ -10,48 +10,28 @@ from typing import TypeGuard
 from hawser_agents._native import Run, call_json
 
 CONFORMANCE_DIR = Path(__file__).resolve().parents[3] / "conformance"
+SCENARIO_FILE_PATTERN = "*.json"
+
+
+def scenario_names(suite_dir: Path) -> tuple[str, ...]:
+    scenarios_dir = suite_dir / "scenarios"
+    names = tuple(
+        sorted(path.stem for path in scenarios_dir.glob(SCENARIO_FILE_PATTERN))
+    )
+    if not names:
+        raise FileNotFoundError(f"no scenarios in {scenarios_dir}")
+    return names
+
+
 CORE_DIR = CONFORMANCE_DIR / "core"
-SCENARIO_NAMES = (
-    "answer",
-    "one_tool",
-    "parallel_tools",
-    "tool_error",
-    "approve",
-    "deny",
-    "crash_resume",
-)
+SCENARIO_NAMES = scenario_names(CORE_DIR)
 PROVIDERS_DIR = CONFORMANCE_DIR / "providers"
-PROVIDER_SCENARIO_NAMES = (
-    "openai_two_tools",
-    "anthropic_two_tools",
-    "retry_after",
-    "fallback",
-    "models_exhausted_continue",
-    "rejected_401",
-    "invalid_response",
-    "budget_steps",
-    "budget_model_calls",
-    "budget_tokens",
-    "budget_tool_calls",
-    "trim",
-    "trim_strip_only",
-    "context_too_large",
-    "schema_invalid_args",
-    "overflow_retry",
-    "truncated_text",
-    "truncated_tool_use",
-    "refusal_fallback",
-    "window_exceeded_stop",
-)
+PROVIDER_SCENARIO_NAMES = scenario_names(PROVIDERS_DIR)
 PROVIDER_FIXTURES_DIR = PROVIDERS_DIR / "provider"
 GOVERNANCE_DIR = CONFORMANCE_DIR / "governance"
-GOVERNANCE_SCENARIO_NAMES = tuple(
-    sorted(path.stem for path in (GOVERNANCE_DIR / "scenarios").glob("*.json"))
-)
+GOVERNANCE_SCENARIO_NAMES = scenario_names(GOVERNANCE_DIR)
 COMPOSITION_DIR = CONFORMANCE_DIR / "composition"
-COMPOSITION_SCENARIO_NAMES = tuple(
-    sorted(path.stem for path in (COMPOSITION_DIR / "scenarios").glob("*.json"))
-)
+COMPOSITION_SCENARIO_NAMES = scenario_names(COMPOSITION_DIR)
 RUN_GOLDEN_SUFFIX = ".jsonl"
 
 COMPLETED = "completed"

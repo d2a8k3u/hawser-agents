@@ -13,47 +13,19 @@ const native = createRequire(import.meta.url)("../native/binding.cjs") as Native
 export const Run = native.Run;
 
 export const CONFORMANCE_DIR = new URL("../../../conformance/", import.meta.url);
+const SCENARIO_FILE_SUFFIX = ".json";
+
 const CORE_DIR = new URL("core/", CONFORMANCE_DIR);
 
-export const SCENARIO_NAMES = [
-  "answer",
-  "one_tool",
-  "parallel_tools",
-  "tool_error",
-  "approve",
-  "deny",
-  "crash_resume",
-] as const;
+export const SCENARIO_NAMES = scenarioNames(CORE_DIR);
 
 const PROVIDERS_DIR = new URL("providers/", CONFORMANCE_DIR);
 
-export const PROVIDER_SCENARIO_NAMES = [
-  "openai_two_tools",
-  "anthropic_two_tools",
-  "retry_after",
-  "fallback",
-  "models_exhausted_continue",
-  "rejected_401",
-  "invalid_response",
-  "budget_steps",
-  "budget_model_calls",
-  "budget_tokens",
-  "budget_tool_calls",
-  "trim",
-  "trim_strip_only",
-  "context_too_large",
-  "schema_invalid_args",
-  "overflow_retry",
-  "truncated_text",
-  "truncated_tool_use",
-  "refusal_fallback",
-  "window_exceeded_stop",
-] as const;
+export const PROVIDER_SCENARIO_NAMES = scenarioNames(PROVIDERS_DIR);
 
 const PROVIDER_FIXTURES_DIR = fileURLToPath(new URL("provider/", PROVIDERS_DIR));
 
 const GOVERNANCE_DIR = new URL("governance/", CONFORMANCE_DIR);
-const SCENARIO_FILE_SUFFIX = ".json";
 
 export const GOVERNANCE_SCENARIO_NAMES = scenarioNames(GOVERNANCE_DIR);
 
@@ -62,11 +34,16 @@ const RUN_GOLDEN_SUFFIX = ".jsonl";
 
 export const COMPOSITION_SCENARIO_NAMES = scenarioNames(COMPOSITION_DIR);
 
-function scenarioNames(suiteDir: URL): string[] {
-  return readdirSync(new URL("scenarios/", suiteDir))
+export function scenarioNames(suiteDir: URL): string[] {
+  const scenariosDir = new URL("scenarios/", suiteDir);
+  const names = readdirSync(scenariosDir)
     .filter((file) => file.endsWith(SCENARIO_FILE_SUFFIX))
     .map((file) => file.slice(0, -SCENARIO_FILE_SUFFIX.length))
     .sort();
+  if (names.length === 0) {
+    throw new Error(`no scenarios in ${fileURLToPath(scenariosDir)}`);
+  }
+  return names;
 }
 
 export const COMPLETED = "completed";

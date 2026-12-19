@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 import {
   COMPOSITION_SCENARIO_NAMES,
@@ -28,11 +30,13 @@ import {
   parseObject,
   parseOutput,
   providersGoldenPath,
+  scenarioNames,
   treeGoldens,
   type Drive,
   type Scenario,
   type Tool,
 } from "../conformance/driver.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
 
 const NON_ASCII_INPUT = "café ✓ 😀";
 const CONCURRENT_TOOLS = 3;
@@ -71,6 +75,14 @@ function assertMeetsExpectation(scenario: Scenario, drive: Drive): void {
     assert.equal(new Set(keys).size, 1, `${callId} saw more than one key`);
   }
 }
+
+test("scenario names refuse a suite without scenarios", (t) => {
+  const suiteDir = temporaryDirectory(t);
+  mkdirSync(join(suiteDir, "scenarios"));
+  writeFileSync(join(suiteDir, "scenarios", "notes.txt"), "not a scenario");
+
+  assert.throws(() => scenarioNames(pathToFileURL(`${suiteDir}/`)), /no scenarios in/);
+});
 
 for (const name of SCENARIO_NAMES) {
   test(`scenario ${name} matches golden`, async () => {

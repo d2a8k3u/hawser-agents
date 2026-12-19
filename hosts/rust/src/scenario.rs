@@ -2,93 +2,13 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use crate::conformance_dir;
 use crate::driver::ToolOutcome;
-
-pub const SCENARIO_NAMES: [&str; 7] = [
-    "answer",
-    "one_tool",
-    "parallel_tools",
-    "tool_error",
-    "approve",
-    "deny",
-    "crash_resume",
-];
-
-pub const PROVIDER_SCENARIO_NAMES: [&str; 20] = [
-    "openai_two_tools",
-    "anthropic_two_tools",
-    "retry_after",
-    "fallback",
-    "models_exhausted_continue",
-    "rejected_401",
-    "invalid_response",
-    "budget_steps",
-    "budget_model_calls",
-    "budget_tokens",
-    "budget_tool_calls",
-    "trim",
-    "trim_strip_only",
-    "context_too_large",
-    "schema_invalid_args",
-    "overflow_retry",
-    "truncated_text",
-    "truncated_tool_use",
-    "refusal_fallback",
-    "window_exceeded_stop",
-];
-
-pub const GOVERNANCE_SCENARIO_NAMES: [&str; 23] = [
-    "permission_allow_exact",
-    "permission_server_wildcard",
-    "permission_args",
-    "permission_deny_over_allow",
-    "permission_mcp_default_deny",
-    "permission_offered",
-    "tenant_start",
-    "approval_actor",
-    "redaction_secret",
-    "redaction_marked",
-    "redaction_mark_failure",
-    "close_run",
-    "mcp_tools",
-    "gemini_two_tools",
-    "gemini_retry_fallback",
-    "gemini_refusal",
-    "gemini_trim_signature",
-    "local_two_tools",
-    "stream_openai",
-    "stream_anthropic",
-    "stream_gemini",
-    "stream_local",
-    "agent_file",
-];
-
-pub const COMPOSITION_SCENARIO_NAMES: [&str; 19] = [
-    "as_tool",
-    "as_tool_parallel_cap",
-    "child_crash_resume",
-    "child_stopped_error",
-    "child_approval",
-    "handoff",
-    "handoff_limit",
-    "memory_write_search",
-    "memory_denied",
-    "memory_tenant",
-    "memory_namespace_per_run",
-    "wf_sequence",
-    "wf_branch",
-    "wf_parallel_cap",
-    "wf_fail_fast",
-    "wf_collect",
-    "wf_tool_step_denied",
-    "agent_file_multi",
-    "agent_file_workflow",
-];
 
 pub const COMPLETED: &str = "completed";
 pub(crate) const STOPPED: &str = "stopped";
@@ -160,6 +80,8 @@ const WORKFLOW_AGENT_FILE_FIELDS: &[&str] = &["format", "path", "workflow"];
 const AGENT_FILE_FORMATS: [&str; 2] = ["json", "yaml"];
 const AGENT_FILES_DIR: &str = "agents";
 const PROVIDER_FIXTURES_DIR: &str = "providers/provider";
+const SCENARIOS_DIR: &str = "scenarios";
+const SCENARIO_EXTENSION: &str = "json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
@@ -170,6 +92,34 @@ pub enum Suite {
 }
 
 impl Suite {
+    pub const ALL: [Suite; 4] = [
+        Suite::Core,
+        Suite::Providers,
+        Suite::Governance,
+        Suite::Composition,
+    ];
+
+    pub fn scenario_names(self) -> Result<Vec<String>, ScenarioError> {
+        let dir = self.scenarios_dir();
+        let unreadable = |error: io::Error| ScenarioError {
+            scenario: dir.display().to_string(),
+            problem: format!("cannot list the scenarios: {error}"),
+        };
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(&unreadable)? {
+            let path = entry.map_err(&unreadable)?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == SCENARIO_EXTENSION)
+                && let Some(name) = path.file_stem()
+            {
+                names.push(name.to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
     fn root(self) -> &'static Path {
         match self {
             Suite::Core => Path::new("core"),
@@ -179,12 +129,16 @@ impl Suite {
         }
     }
 
+    pub fn golden_relative_dir(self) -> PathBuf {
+        self.root().join("golden")
+    }
+
     pub fn golden_relative_path(self, scenario: &str) -> PathBuf {
-        self.root().join("golden").join(format!("{scenario}.jsonl"))
+        self.golden_relative_dir().join(format!("{scenario}.jsonl"))
     }
 
     pub fn run_golden_relative_dir(self, scenario: &str) -> PathBuf {
-        self.root().join("golden").join(scenario)
+        self.golden_relative_dir().join(scenario)
     }
 
     pub fn run_golden_relative_path(self, scenario: &str, run_id: &str) -> PathBuf {
@@ -192,11 +146,13 @@ impl Suite {
             .join(format!("{run_id}.jsonl"))
     }
 
+    fn scenarios_dir(self) -> PathBuf {
+        conformance_dir().join(self.root()).join(SCENARIOS_DIR)
+    }
+
     fn scenario_path(self, scenario: &str) -> PathBuf {
-        conformance_dir()
-            .join(self.root())
-            .join("scenarios")
-            .join(format!("{scenario}.json"))
+        self.scenarios_dir()
+            .join(format!("{scenario}.{SCENARIO_EXTENSION}"))
     }
 }
 
@@ -349,10 +305,11 @@ impl Scenario {
         load(Suite::Composition, name)
     }
 
-    pub fn load_all_composition() -> Result<Vec<Scenario>, ScenarioError> {
-        COMPOSITION_SCENARIO_NAMES
+    pub fn load_suite(suite: Suite) -> Result<Vec<Scenario>, ScenarioError> {
+        suite
+            .scenario_names()?
             .iter()
-            .map(|name| Scenario::load_composition(name))
+            .map(|name| load(suite, name))
             .collect()
     }
 
@@ -361,27 +318,6 @@ impl Scenario {
             return &self.model;
         }
         self.agents_model.get(agent).map_or(&[], Vec::as_slice)
-    }
-
-    pub fn load_all() -> Result<Vec<Scenario>, ScenarioError> {
-        SCENARIO_NAMES
-            .iter()
-            .map(|name| Scenario::load(name))
-            .collect()
-    }
-
-    pub fn load_all_providers() -> Result<Vec<Scenario>, ScenarioError> {
-        PROVIDER_SCENARIO_NAMES
-            .iter()
-            .map(|name| Scenario::load_providers(name))
-            .collect()
-    }
-
-    pub fn load_all_governance() -> Result<Vec<Scenario>, ScenarioError> {
-        GOVERNANCE_SCENARIO_NAMES
-            .iter()
-            .map(|name| Scenario::load_governance(name))
-            .collect()
     }
 
     pub fn parse(name: &str, text: &str) -> Result<Scenario, ScenarioError> {
