@@ -9,6 +9,7 @@ use crate::scenario::{GOLDEN_EXTENSION, GOLDENS_DIR};
 
 pub const GOLDEN_LOCK_FILE: &str = "golden-lock.txt";
 const LOCKED_PATH_PREFIX: &str = "conformance/";
+const SHA256_HEX_LEN: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Locked {
@@ -48,6 +49,9 @@ pub enum LockProblem {
     Unversioned {
         path: String,
     },
+    Unlockable {
+        path: String,
+    },
     Unlocked {
         path: String,
     },
@@ -71,6 +75,10 @@ impl fmt::Display for LockProblem {
             LockProblem::Unversioned { path } => write!(
                 formatter,
                 "golden {path}: the first line is not JSON with a numeric \"v\""
+            ),
+            LockProblem::Unlockable { path } => write!(
+                formatter,
+                "golden {path}: {GOLDEN_LOCK_FILE} cannot hold a path with whitespace; rename the scenario"
             ),
             LockProblem::Unlocked { path } => {
                 write!(formatter, "golden {path} is not in {GOLDEN_LOCK_FILE}")
@@ -109,6 +117,9 @@ impl GoldenLock {
                 return Err(malformed());
             };
             let version = version.parse().map_err(|_| malformed())?;
+            if !is_sha256_hex(digest) {
+                return Err(malformed());
+            }
             let path = path
                 .strip_prefix(LOCKED_PATH_PREFIX)
                 .ok_or_else(malformed)?;
@@ -166,6 +177,11 @@ impl GoldenLock {
     }
 
     fn compare(&self, path: &str, contents: &str) -> Comparison {
+        if path.contains(char::is_whitespace) {
+            return Comparison::Problem(LockProblem::Unlockable {
+                path: path.to_owned(),
+            });
+        }
         let Some(found) = Locked::of(contents) else {
             return Comparison::Problem(LockProblem::Unversioned {
                 path: path.to_owned(),
@@ -181,6 +197,13 @@ impl GoldenLock {
             }),
         }
     }
+}
+
+fn is_sha256_hex(digest: &str) -> bool {
+    digest.len() == SHA256_HEX_LEN
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub fn is_golden(path: &Path) -> bool {
