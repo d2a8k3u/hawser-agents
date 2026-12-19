@@ -109,6 +109,6 @@ The Python and npm packages share one version.
    ```
 
    `scripts/check_versions.py` fails while any manifest differs.
-2. Add the version and its user-visible changes to `CHANGELOG.md`.
+2. Add the version, its date and its user-visible changes to `CHANGELOG.md`, and say whether unfinished runs of the previous version resume on it. They do not when the release changes what replay compares, such as retry, fallback, trimming or request encoding (see [Upgrade the SDK](docs/stores.md#upgrade-the-sdk)); then say so first, with the step that keeps users' runs working.
 3. Commit, push to `main` and wait for CI to pass.
 4. Push a tag `v<version>`. The Release workflow runs CI again, builds the wheels, the sdist and the npm binaries, and publishes them to PyPI and npm through trusted publishing, with provenance.
