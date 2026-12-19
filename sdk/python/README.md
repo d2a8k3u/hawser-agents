@@ -49,7 +49,46 @@ export OPENAI_API_KEY=...
 python quickstart.py
 ```
 
-`agent.run` returns a `RunResult`. Without a `store`, a run lives in memory and is gone when the process exits; pass a `SQLiteStore` or `PostgresStore` for runs you want to resume.
+`agent.run` returns a `RunResult`.
+
+## Resume a run
+
+Without a `store`, a run lives in memory and is gone when the process exits. With a `SQLiteStore` or a `PostgresStore`, a run that stops for an approval, a provider failure or a crash waits in the store until you continue it.
+
+```python
+from hawser_agents import Agent, SQLiteStore, tool
+
+
+@tool(requires_approval=True)
+def refund(order_id: str) -> str:
+    """Refund an order."""
+    return f"refunded {order_id}"
+
+
+agent = Agent(
+    name="Support Agent",
+    model="gpt-5.5",
+    instructions="Refund the order the user names.",
+    tools=[refund],
+    store=SQLiteStore("runs.db"),
+)
+
+
+async def start() -> None:
+    result = await agent.run("Refund order 1234", run_id="refund-1234")
+    print(result.status, result.pending_approvals)
+
+
+async def approve() -> None:
+    run = await agent.get("refund-1234")
+    call_id = run.pending_approvals[0].call_id
+    result = await agent.approve(run.run_id, call_id, actor="ops-7")
+    print(result.status, result.output)
+```
+
+`start` prints `suspended`: the model asked for `refund`, and the run waits in `runs.db` before the tool is called. `approve` can run in another process or after a restart, as long as it builds the same agent on the same store; it calls `refund` and the run continues to the model's answer. `deny` sends the model a reason instead. When a process dies in the middle of a run, `resume("refund-1234")` continues it from the last step in the store.
+
+[Stores, resume and approvals](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/stores.md) covers Postgres, store failures and closing runs that nobody continues.
 
 ## Documentation
 
