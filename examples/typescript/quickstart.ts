@@ -12,6 +12,12 @@ const db = {
 const searchDatabase = tool({
   name: "search_database",
   description: "Search internal database",
+  parameters: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+    additionalProperties: false,
+  },
   execute: async ({ query }) => db.search(query),
 });
 
