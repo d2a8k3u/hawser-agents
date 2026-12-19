@@ -1,0 +1,60 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "wf_sequence",
+    "tenant": "acme",
+    "input": {"topic": {"text": "green tea"}},
+    "workflow": {
+      "name": "brief",
+      "steps": [
+        {"kind": "tool", "id": "lookup", "tool": "echo", "input": "/input/topic"},
+        {"kind": "agent", "id": "draft", "agent": "writer", "input": "/steps/lookup/text"},
+        {"kind": "agent", "id": "polish", "agent": "editor", "input": "/steps/draft"}
+      ]
+    },
+    "agents": {
+      "writer": {
+        "name": "writer",
+        "model": "gpt-5.5",
+        "instructions": "Write one sentence about the topic.",
+        "tools": [],
+        "runtime": {}
+      },
+      "editor": {
+        "name": "editor",
+        "model": "gpt-5.5",
+        "instructions": "Tighten the sentence.",
+        "tools": [],
+        "runtime": {}
+      }
+    },
+    "tools": [
+      {
+        "name": "echo",
+        "description": "Echo the text back",
+        "parameters": {
+          "type": "object",
+          "properties": {"text": {"type": "string"}},
+          "required": ["text"]
+        }
+      }
+    ]
+  },
+  "model": [],
+  "agents_model": {
+    "writer": [
+      {"content": [{"type": "text", "text": "Green tea is steamed or pan-fired soon after picking."}]}
+    ],
+    "editor": [
+      {"content": [{"type": "text", "text": "Green tea is heated soon after picking."}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "\"Green tea is heated soon after picking.\"",
+    "tool_invocations": {"lookup": 1}
+  }
+}

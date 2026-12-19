@@ -1,0 +1,45 @@
+schema_version: 2
+name: desk
+model: gpt-5.5
+instructions: You run the desk.
+as_tools:
+  - agent: clerk
+    description: Ask the clerk to file a report
+memory:
+  name: notes
+permissions:
+  allow:
+    - tool: clerk
+    - tool: memory_write
+    - tool: memory_search
+  deny: []
+agents:
+  clerk:
+    model: gpt-5.5
+    instructions: You file reports.
+    tools:
+      - send_report
+  reporter:
+    model: gpt-5.5
+    instructions: You report the weather in one city.
+    tools:
+      - get_weather
+workflows:
+  fanout:
+    max_concurrency: 2
+    steps:
+      - kind: parallel
+        id: fan
+        steps:
+          - kind: agent
+            id: oslo
+            agent: reporter
+            input: /input/oslo
+          - kind: agent
+            id: bergen
+            agent: reporter
+            input: /input/bergen
+          - kind: agent
+            id: tromso
+            agent: reporter
+            input: /input/tromso

@@ -1,0 +1,40 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "redaction_mark_failure",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "lookup",
+          "description": "Look up a customer",
+          "parameters": {
+            "type": "object",
+            "properties": {"customer": {"type": "string"}},
+            "required": ["customer"]
+          },
+          "redact": ["/ssn"]
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "What is on file for customer c-17?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_lookup", "name": "lookup", "arguments": {"customer": "c-17"}}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "call_lookup": {"output": "ssn 000-12-3456 is not JSON"}
+  },
+  "expect": {
+    "status": "stopped",
+    "reason": "redaction_failed",
+    "tool_invocations": {"call_lookup": 1}
+  }
+}

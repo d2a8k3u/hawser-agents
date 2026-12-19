@@ -1,0 +1,41 @@
+{
+  "schema_version": 2,
+  "agents": {
+    "writer": {"model": "gpt-5.5", "instructions": "You write drafts."},
+    "reviewer": {"model": "gpt-5.5", "instructions": "You review drafts."}
+  },
+  "workflows": {
+    "triage": {
+      "max_concurrency": 4,
+      "on_failure": "collect",
+      "steps": [
+        {"kind": "agent", "id": "draft", "agent": "writer", "input": "/input/topic"},
+        {
+          "kind": "branch",
+          "id": "route",
+          "cases": [
+            {
+              "when": {"type": "string"},
+              "at": "/input/topic",
+              "steps": [{"kind": "agent", "id": "review", "agent": "reviewer", "input": "/input/topic"}]
+            }
+          ],
+          "default": []
+        },
+        {
+          "kind": "parallel",
+          "id": "checks",
+          "steps": [
+            {
+              "kind": "for_each",
+              "id": "tags",
+              "items": "/input/tags",
+              "step": {"kind": "tool", "id": "tag", "tool": "shout", "input": "/item"}
+            }
+          ]
+        },
+        {"kind": "agent", "id": "polish", "agent": "writer", "input": "/input/topic"}
+      ]
+    }
+  }
+}

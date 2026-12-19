@@ -1,0 +1,54 @@
+{
+  "id": "chatcmpl-Cq7eL5wPz2c8Hn1Qv6UjR0tKx3Ab9",
+  "object": "chat.completion",
+  "created": 1765362060,
+  "model": "gpt-5.5-2026-11-13",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_3kVq9TzW1mP0aXc7Lb2Ny5Rd",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Oslo\", \"unit\": \"celsius\"}"
+            }
+          },
+          {
+            "id": "call_8hJr4QsE6nY2cFu1Gk0Mw7Tb",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Rome\", \"unit\": \"celsius\"}"
+            }
+          }
+        ],
+        "refusal": null,
+        "annotations": []
+      },
+      "logprobs": null,
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 82,
+    "completion_tokens": 54,
+    "total_tokens": 136,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "audio_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "audio_tokens": 0,
+      "accepted_prediction_tokens": 0,
+      "rejected_prediction_tokens": 0
+    }
+  },
+  "service_tier": "default",
+  "system_fingerprint": null
+}

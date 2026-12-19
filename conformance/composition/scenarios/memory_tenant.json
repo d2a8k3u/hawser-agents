@@ -1,0 +1,40 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "memory_tenant",
+    "tenant": "tenant-b",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Recall preferences.",
+      "tools": [],
+      "runtime": {},
+      "memory": {"name": "notes", "namespace": "default"},
+      "permissions": {"allow": [{"tool": "memory_search"}], "deny": []}
+    },
+    "input": "What do I like?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_search", "name": "memory_search", "arguments": {"query": "tea"}}]},
+    {"content": [{"type": "text", "text": "I do not know yet."}]}
+  ],
+  "memory": {
+    "hits": {
+      "tenant-a": {
+        "default": {
+          "tea": [
+            {"id": "tea", "text": "likes green tea", "metadata": {}, "score": 0.92}
+          ]
+        }
+      }
+    }
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "I do not know yet.",
+    "tool_invocations": {"call_search": 1}
+  }
+}

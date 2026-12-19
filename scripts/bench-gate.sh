@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly REPO_ROOT
+readonly PY_SDK="$REPO_ROOT/sdk/python"
+readonly TS_SDK="$REPO_ROOT/sdk/typescript"
+
+readonly DEFAULT_ROUNDS=3
+readonly BUILD_TIMEOUT_S=1800
+readonly BENCH_TIMEOUT_S=600
+readonly DOCKER_TIMEOUT_S=60
+readonly IDLE_FOREIGN_CPU_PCT_MAX=50
+readonly ATTEMPTS_PER_ROUND=3
+readonly OWN_CONTAINER_PREFIX="hawser-agents"
+readonly LOAD_MEASUREMENTS="append_latency,append_throughput"
+
+readonly BENCH_OVER_BUDGET=3
+readonly REQUIRED_COMMANDS=(timeout docker cargo uv npm node awk)
+
+readonly EXIT_OVER_BUDGET=1
+readonly EXIT_INVALID_CONFIGURATION=2
+readonly EXIT_NOT_IDLE=3
+readonly EXIT_BENCH_ERROR=4
+
+round_failed=0
+round_idle=1
+
+source "$REPO_ROOT/scripts/require-commands.sh"
+
+usage_error() {
+    printf 'bench-gate: %s\n' "$1" >&2
+    exit "$EXIT_INVALID_CONFIGURATION"
+}
+
+load_average() {
+    sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg
+}
+
+foreign_container_cpu_pct() {
+    timeout "$DOCKER_TIMEOUT_S" docker stats --no-stream --format '{{.Name}}	{{.CPUPerc}}' |
+        awk -F'\t' -v own="$OWN_CONTAINER_PREFIX" \
+            'index($1, own) != 1 { sub(/%$/, "", $2); total += $2 } END { printf "%.1f\n", total }'
+}
+
+check_idle() {
+    local label="$1" cpu_pct
+    cpu_pct="$(foreign_container_cpu_pct)"
+    printf 'foreign container cpu %s: %s%%\n' "$label" "$cpu_pct"
+    if ! awk -v pct="$cpu_pct" -v max="$IDLE_FOREIGN_CPU_PCT_MAX" 'BEGIN { exit !(pct <= max) }'; then
+        round_idle=0
+    fi
+}
+
+run_bench() {
+    local label="$1" dir="$2" status=0
+    shift 2
+    (cd "$dir" && timeout "$BENCH_TIMEOUT_S" "$@") || status=$?
+    printf 'bench %s exit %s\n' "$label" "$status"
+    case "$status" in
+        0) ;;
+        "$BENCH_OVER_BUDGET") round_failed=1 ;;
+        *)
+            printf 'bench-gate: bench %s failed with exit %s; no budget verdict\n' "$label" "$status" >&2
+            exit "$EXIT_BENCH_ERROR"
+            ;;
+    esac
+}
+
+build_artefacts() {
+    (cd "$REPO_ROOT" && timeout "$BUILD_TIMEOUT_S" cargo build --release -p hawser-agents-host-rust --bin bench)
+    (cd "$PY_SDK" && timeout "$BUILD_TIMEOUT_S" uv sync --reinstall-package hawser-agents)
+    (cd "$TS_SDK" && timeout "$BUILD_TIMEOUT_S" npm run build:native)
+}
+
+run_round() {
+    local round="$1" attempt="$2"
+    round_failed=0
+    round_idle=1
+    printf '== round %s attempt %s loadavg %s\n' "$round" "$attempt" "$(load_average)"
+    check_idle "before benches"
+    run_bench rust "$REPO_ROOT" cargo run --release -p hawser-agents-host-rust --bin bench
+    run_bench python "$PY_SDK" uv run --no-sync python bench.py
+    run_bench typescript "$TS_SDK" node bench.ts
+    check_idle "before python load"
+    run_bench python-load "$PY_SDK" uv run --no-sync python bench_sdk.py --only "$LOAD_MEASUREMENTS"
+    check_idle "between loads"
+    run_bench typescript-load "$TS_SDK" node --expose-gc bench-sdk.ts --only "$LOAD_MEASUREMENTS"
+    check_idle "after typescript load"
+}
+
+round_verdict() {
+    if ((!round_idle)); then
+        echo not-idle
+    elif ((round_failed)); then
+        echo over-budget
+    else
+        echo pass
+    fi
+}
+
+main() {
+    local rounds="${1:-$DEFAULT_ROUNDS}" gate_failed=0 gate_not_idle=0 round attempt verdict
+    [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || usage_error "rounds must be a positive integer, got '$rounds'"
+    require_commands "${REQUIRED_COMMANDS[@]}"
+    [[ -n "${HAWSER_AGENTS_PG_DSN:-}" ]] ||
+        usage_error "HAWSER_AGENTS_PG_DSN is not set; start Postgres with scripts/pg-test.sh up"
+    build_artefacts
+    for ((round = 1; round <= rounds; round++)); do
+        for ((attempt = 1; attempt <= ATTEMPTS_PER_ROUND; attempt++)); do
+            run_round "$round" "$attempt"
+            if ((round_idle)); then
+                break
+            fi
+            printf 'round %s attempt %s void: foreign containers above %s%% cpu\n' \
+                "$round" "$attempt" "$IDLE_FOREIGN_CPU_PCT_MAX"
+        done
+        verdict="$(round_verdict)"
+        printf '== round %s %s\n' "$round" "$verdict"
+        case "$verdict" in
+            not-idle) gate_not_idle=1 ;;
+            over-budget) gate_failed=1 ;;
+        esac
+    done
+    if ((gate_failed)); then
+        printf 'bench-gate: over budget\n' >&2
+        exit "$EXIT_OVER_BUDGET"
+    fi
+    if ((gate_not_idle)); then
+        printf 'bench-gate: no idle attempt in some round\n' >&2
+        exit "$EXIT_NOT_IDLE"
+    fi
+    printf 'bench-gate: pass\n'
+}
+
+main "$@"

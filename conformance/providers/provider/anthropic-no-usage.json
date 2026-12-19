@@ -1,0 +1,1 @@
+{"id":"msg_local_0001","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Hello from a compatible server."}],"stop_reason":"end_turn","stop_sequence":null}

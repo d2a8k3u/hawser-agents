@@ -1,0 +1,10 @@
+{
+  "call_us": 50,
+  "history_request_ms": 10,
+  "step_us": 500,
+  "governed_start_us": 250,
+  "child_start_us": 1000,
+  "workflow_step_us": 1000,
+  "redact_64kib_us": 1000,
+  "yaml_bomb_parse_ms": 1000
+}

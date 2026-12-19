@@ -1,0 +1,14 @@
+{"agents":{"writer":{"instructions":"Answer with one word.","model":"gpt-5.5","name":"writer","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]}},"input":{"text":"Name one tea."},"run_id":"wf_parallel_cap","seq":0,"tenant":"acme","tools":[],"type":"run_started","v":2,"workflow":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"max_concurrency":2,"name":"survey","on_failure":"fail_fast","steps":[{"id":"ask","kind":"parallel","steps":[{"agent":"writer","id":"first","input":"/input/text","kind":"agent"},{"agent":"writer","id":"second","input":"/input/text","kind":"agent"},{"agent":"writer","id":"third","input":"/input/text","kind":"agent"},{"agent":"writer","id":"fourth","input":"/input/text","kind":"agent"}]}]}}
+{"agent":"writer","effect":1,"mode":"step","run_id":"c-267990ec14ad0d11c5d900b7e5ec0be2","seq":1,"step":"first","type":"child_started","v":2}
+{"effect":1,"seq":2,"step":"first","type":"step_started","v":2}
+{"agent":"writer","effect":3,"mode":"step","run_id":"c-267990ec12ad0d11c5d900b7e5ec096c","seq":3,"step":"second","type":"child_started","v":2}
+{"effect":3,"seq":4,"step":"second","type":"step_started","v":2}
+{"effect":1,"output":"Sencha","seq":5,"spent":{"model_calls":1,"steps":1,"tokens":53},"status":"completed","type":"child_returned","v":2}
+{"agent":"writer","effect":6,"mode":"step","run_id":"c-267990ec0fad0d11c5d900b7e5ec05bb","seq":6,"step":"third","type":"child_started","v":2}
+{"effect":6,"seq":7,"step":"third","type":"step_started","v":2}
+{"effect":3,"output":"Assam","seq":8,"spent":{"model_calls":1,"steps":1,"tokens":52},"status":"completed","type":"child_returned","v":2}
+{"agent":"writer","effect":9,"mode":"step","run_id":"c-267990ec1cad0d11c5d900b7e5ec15ba","seq":9,"step":"fourth","type":"child_started","v":2}
+{"effect":9,"seq":10,"step":"fourth","type":"step_started","v":2}
+{"effect":6,"output":"Oolong","seq":11,"spent":{"model_calls":1,"steps":1,"tokens":53},"status":"completed","type":"child_returned","v":2}
+{"effect":9,"output":"Rooibos","seq":12,"spent":{"model_calls":1,"steps":1,"tokens":53},"status":"completed","type":"child_returned","v":2}
+{"output":"[\"Sencha\",\"Assam\",\"Oolong\",\"Rooibos\"]","seq":13,"type":"run_completed","v":2}

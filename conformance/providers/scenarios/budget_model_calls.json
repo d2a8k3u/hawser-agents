@@ -1,0 +1,24 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "budget_model_calls",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {"budgets": {"model_calls": 1}}
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"http": {"status": 503, "headers": {}, "body": "{\"error\":{\"message\":\"The server is overloaded. Please retry.\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "stopped",
+    "reason": "budget_model_calls",
+    "tool_invocations": {}
+  }
+}

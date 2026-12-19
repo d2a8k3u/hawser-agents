@@ -1,0 +1,20 @@
+[package]
+name = "hawser-agents-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+panic-probe = []
+
+[dependencies]
+hawser-agents-core = { path = "../hawser-agents-core" }
+napi = "3.17.0"
+napi-derive = "3.8.0"
+
+[build-dependencies]
+napi-build = "2.7.0"

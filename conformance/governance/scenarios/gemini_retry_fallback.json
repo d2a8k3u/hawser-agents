@@ -1,0 +1,39 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "gemini_retry_fallback",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {"fallback": ["gemini-3.5-flash"], "retry": {"max_retries": 1}}
+    },
+    "input": "Echo done, then tell me what came back."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"msg_retry_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-haiku-4-5\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Echo the word before answering.\",\"signature\":\"sig-anthropic-foreign-7c1e\"},{\"type\":\"tool_use\",\"id\":\"toolu_echo\",\"name\":\"echo\",\"input\":{\"text\":\"done\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":120,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":40}}"}},
+    {"http": {"status": 429, "headers": {"retry-after": "1"}, "body_file": "anthropic-error-rate-limit.json"}},
+    {"http": {"status": 429, "headers": {"retry-after": "1"}, "body_file": "anthropic-error-rate-limit.json"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"The echo returned done.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":90,\"candidatesTokenCount\":6,\"totalTokenCount\":96},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"m2RetryFallback2\"}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "The echo returned done.",
+    "tool_invocations": {"toolu_echo": 1}
+  }
+}

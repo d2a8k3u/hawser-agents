@@ -1,0 +1,11 @@
+{
+  "events": [
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello! \"},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"How can I help?\"},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":7,\"total_tokens\":19}}"},
+    {"event":"message","data":"[DONE]"}
+  ],
+  "twin": {"id":"chatcmpl-s1","object":"chat.completion","created":1765362000,"model":"llama3","choices":[{"index":0,"message":{"role":"assistant","content":"Hello! How can I help?","refusal":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}
+}

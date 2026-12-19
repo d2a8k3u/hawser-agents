@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/*", "hosts/rust"]
+resolver = "3"
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"

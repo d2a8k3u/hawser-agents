@@ -1,0 +1,10 @@
+[package]
+name = "hawser-agents-host-rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+hawser-agents-core = { path = "../../crates/hawser-agents-core" }
+serde_json = "1.0.157"

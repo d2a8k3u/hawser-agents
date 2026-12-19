@@ -1,0 +1,44 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "openai_two_tools",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Add 2 and 3, then echo done."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"chatcmpl-conformance-1\",\"object\":\"chat.completion\",\"created\":1765362000,\"model\":\"gpt-5.5-2026-11-13\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_add\",\"type\":\"function\",\"function\":{\"name\":\"add\",\"arguments\":\"{\\\"a\\\": 2, \\\"b\\\": 3}\"}},{\"id\":\"call_echo\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{\\\"text\\\": \\\"done\\\"}\"}}],\"refusal\":null,\"annotations\":[]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":131,\"completion_tokens\":46,\"total_tokens\":177}}"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"chatcmpl-conformance-2\",\"object\":\"chat.completion\",\"created\":1765362002,\"model\":\"gpt-5.5-2026-11-13\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"2 + 3 = 5, and the echo returned done.\",\"refusal\":null,\"annotations\":[]},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":205,\"completion_tokens\":14,\"total_tokens\":219}}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5, and the echo returned done.",
+    "tool_invocations": {"call_add": 1, "call_echo": 1}
+  }
+}

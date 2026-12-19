@@ -1,0 +1,40 @@
+SQLiteStore | SqliteStore | TS class naming
+sync_tool_threads | - | ts tools are async; blocking JS is the caller's defect
+connect_timeout_s | - | fetch has no connect timeout
+aclose | close | ts Agent.close()
+- | RunCancelled | py uses asyncio cancellation (CancelledError)
+case | whenCase | case is a JS reserved word
+- | AgentToolOptions | py as_tool() takes keyword arguments
+- | RunOptions | py run() and stream() take keyword arguments
+- | MemoryOptions | py Memory() takes keyword arguments
+- | MemoryScopeOptions | py Memory.write() takes keyword arguments
+- | MemorySearchOptions | py Memory.search() takes keyword arguments
+- | MemoryDeleteOptions | py Memory.delete() takes keyword arguments
+- | PostgresMemoryOptions | py PostgresMemory() takes keyword arguments
+- | WriteOptions | py MemoryPort.write() takes keyword arguments
+- | DeleteOptions | py MemoryPort.delete() takes keyword arguments
+- | MemoryItem | py Memory.write() takes plain mappings
+Auth | ProviderAuth | ts names the provider auth literal after its owner
+Case | WhenCase | case is a JS reserved word
+- | AgentOptions | py Agent() takes keyword arguments
+- | AgentFileOptions | py Agent.from_file() takes keyword arguments
+- | WorkflowOptions | py Workflow() takes keyword arguments
+- | WorkflowFileOptions | py Workflow.from_file() takes keyword arguments
+- | AgentStepOptions | py agent_step() takes keyword arguments
+- | ToolStepOptions | py tool_step() takes keyword arguments
+- | BranchOptions | py branch() takes the default steps as an argument
+- | WhenCaseOptions | py case() takes at as a keyword argument
+- | TenantOptions | py resume(), approve(), deny() and get() take keyword arguments
+- | CancelOptions | py resume(), approve(), deny() and close_run() take keyword arguments
+- | DecisionOptions | py approve() and close_run() take keyword arguments
+- | DenyOptions | py deny() takes keyword arguments
+- | McpHttpOptions | py McpHttp() takes keyword arguments
+- | McpStdioOptions | py McpStdio() takes keyword arguments
+- | ProvidersOptions | py Providers() takes keyword arguments
+- | StoreOptions | py stores take keyword arguments
+- | MigrateOptions | py migrate() takes keyword arguments
+- | JsonObject | py takes plain mappings
+- | ToolSpec | py tool() decorates a function
+- | Queryable | py stores take an asyncpg pool
+- | PostgresPool | py stores take an asyncpg pool
+- | PostgresClient | py stores take an asyncpg pool

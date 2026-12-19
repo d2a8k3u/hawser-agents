@@ -1,0 +1,68 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "child_crash_resume",
+    "tenant": "acme",
+    "agent": {
+      "name": "lead",
+      "model": "gpt-5.5",
+      "instructions": "Delegate arithmetic, then answer briefly.",
+      "tools": [],
+      "runtime": {},
+      "as_tools": [
+        {
+          "agent": "calculator",
+          "name": "ask_calculator",
+          "description": "Ask the calculator one question",
+          "parameters": {
+            "type": "object",
+            "properties": {"input": {"type": "string"}},
+            "required": ["input"],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "permissions": {"allow": [{"tool": "ask_calculator"}], "deny": []}
+    },
+    "agents": {
+      "calculator": {
+        "name": "calculator",
+        "model": "gpt-5.5",
+        "instructions": "Use add, then answer with the sum.",
+        "tools": [
+          {
+            "name": "add",
+            "description": "Add two integers",
+            "parameters": {
+              "type": "object",
+              "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+              "required": ["a", "b"]
+            }
+          }
+        ],
+        "runtime": {},
+        "permissions": {"allow": [{"tool": "add"}], "deny": []}
+      }
+    },
+    "input": "What is 2 + 3?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_ask", "name": "ask_calculator", "arguments": {"input": "2 + 3"}}]},
+    {"content": [{"type": "text", "text": "2 + 3 = 5."}]}
+  ],
+  "agents_model": {
+    "calculator": [
+      {"content": [{"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}}]},
+      {"content": [{"type": "text", "text": "5"}]}
+    ]
+  },
+  "crash_after_entries": {"c-d733ae8896f070853b50d76bf31f1644": 6},
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5.",
+    "tool_invocations": {"call_add": 1}
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "handoff_limit",
+    "tenant": "acme",
+    "agent": {
+      "name": "ping",
+      "model": "gpt-5.5",
+      "instructions": "Hand every question to pong.",
+      "tools": [],
+      "runtime": {},
+      "handoffs": ["pong"],
+      "permissions": {"allow": [{"tool": "handoff__pong"}], "deny": []}
+    },
+    "agents": {
+      "ping": {
+        "name": "ping",
+        "model": "gpt-5.5",
+        "instructions": "Hand every question to pong.",
+        "tools": [],
+        "runtime": {},
+        "handoffs": ["pong"],
+        "permissions": {"allow": [{"tool": "handoff__pong"}], "deny": []}
+      },
+      "pong": {
+        "name": "pong",
+        "model": "gpt-5.5",
+        "instructions": "Hand every question to ping.",
+        "tools": [],
+        "runtime": {},
+        "handoffs": ["ping"],
+        "permissions": {"allow": [{"tool": "handoff__ping"}], "deny": []}
+      }
+    },
+    "input": "Who answers this?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_to_pong", "name": "handoff__pong", "arguments": {}}]},
+    {"content": [{"type": "tool_call", "id": "call_to_pong", "name": "handoff__pong", "arguments": {}}]},
+    {"content": [{"type": "tool_call", "id": "call_to_pong", "name": "handoff__pong", "arguments": {}}]},
+    {"content": [{"type": "tool_call", "id": "call_to_pong", "name": "handoff__pong", "arguments": {}}]},
+    {"content": [{"type": "tool_call", "id": "call_to_pong", "name": "handoff__pong", "arguments": {}}]}
+  ],
+  "agents_model": {
+    "pong": [
+      {"content": [{"type": "tool_call", "id": "call_to_ping", "name": "handoff__ping", "arguments": {}}]},
+      {"content": [{"type": "tool_call", "id": "call_to_ping", "name": "handoff__ping", "arguments": {}}]},
+      {"content": [{"type": "tool_call", "id": "call_to_ping", "name": "handoff__ping", "arguments": {}}]},
+      {"content": [{"type": "tool_call", "id": "call_to_ping", "name": "handoff__ping", "arguments": {}}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "stopped",
+    "reason": "handoff_limit",
+    "tool_invocations": {}
+  }
+}

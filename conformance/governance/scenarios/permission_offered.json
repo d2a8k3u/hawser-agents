@@ -1,0 +1,60 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "permission_offered",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        },
+        {
+          "mcp": {"server": "docs", "tool": "search"},
+          "description": "Search the documentation",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          }
+        }
+      ],
+      "runtime": {},
+      "mcp_servers": ["docs"],
+      "permissions": {"allow": [{"tool": "echo"}], "deny": []}
+    },
+    "input": "Echo done, then add 2 and 3."
+  },
+  "model": [
+    {"content": [
+      {"type": "tool_call", "id": "call_echo", "name": "echo", "arguments": {"text": "done"}},
+      {"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}}
+    ]},
+    {"content": [{"type": "text", "text": "Echoed done. Add is not available."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Echoed done. Add is not available.",
+    "tool_invocations": {"call_echo": 1}
+  }
+}

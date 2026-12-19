@@ -1,0 +1,38 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "wf_tool_step_denied",
+    "tenant": "acme",
+    "input": {"query": {"query": "refund policy"}},
+    "workflow": {
+      "name": "research",
+      "steps": [
+        {"kind": "tool", "id": "find", "tool": "docs__search", "input": "/input/query"}
+      ]
+    },
+    "tools": [
+      {
+        "mcp": {"server": "docs", "tool": "search"},
+        "description": "Search the documentation",
+        "parameters": {
+          "type": "object",
+          "properties": {"query": {"type": "string"}},
+          "required": ["query"]
+        }
+      }
+    ],
+    "mcp_servers": ["docs"]
+  },
+  "model": [],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "find": {"output": {"results": [{"title": "Refund policy", "snippet": "Refunds are accepted within 30 days."}]}}
+  },
+  "expect": {
+    "status": "stopped",
+    "reason": "step_failed",
+    "tool_invocations": {}
+  }
+}

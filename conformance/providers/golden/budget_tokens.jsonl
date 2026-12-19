@@ -1,0 +1,4 @@
+{"agent":{"instructions":"Answer briefly.","model":"claude-haiku-4-5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tokens":200000,"tool_calls_per_tool":20},"chain":[{"context_window":200000,"max_output_tokens":8192,"model":"claude-haiku-4-5","provider":"anthropic"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]},"input":"Summarise the attached report.","run_id":"budget_tokens","seq":0,"type":"run_started","v":0}
+{"attempt":0,"model":"claude-haiku-4-5","seq":1,"type":"model_called","v":0}
+{"class":"context_overflow","effect":1,"random":0,"seq":2,"status":200,"type":"model_failed","usage":{"input_tokens":199000,"output_tokens":1000},"v":0}
+{"reason":"budget_tokens","seq":3,"type":"run_stopped","v":0}

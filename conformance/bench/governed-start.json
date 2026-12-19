@@ -1,0 +1,826 @@
+{
+  "agent": {
+    "instructions": "Answer briefly.",
+    "model": "gpt-5.5",
+    "name": "assistant",
+    "permissions": {
+      "allow": [
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  0
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-1"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-2"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  3
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-4"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-5"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  6
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-7"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-8"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  9
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-10"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-11"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  12
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-13"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-14"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  15
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-16"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-17"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  18
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-19"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-20"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  21
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-22"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-23"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  24
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-25"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-26"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  27
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-28"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-29"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  30
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-31"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-32"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  33
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-34"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-35"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  36
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "allowed-37"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "allowed-38"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  39
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        }
+      ],
+      "deny": [
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "blocked-40"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "blocked-41"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  42
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "blocked-43"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "blocked-44"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  45
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "blocked-46"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        },
+        {
+          "args": {
+            "properties": {
+              "message": {
+                "enum": [
+                  "blocked-47"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "fail"
+        },
+        {
+          "args": {
+            "properties": {
+              "a": {
+                "enum": [
+                  48
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "add"
+        },
+        {
+          "args": {
+            "properties": {
+              "text": {
+                "enum": [
+                  "blocked-49"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "tool": "echo"
+        }
+      ]
+    },
+    "runtime": {},
+    "tools": [
+      {
+        "description": "Add two integers",
+        "name": "add",
+        "parameters": {
+          "properties": {
+            "a": {
+              "type": "integer"
+            },
+            "b": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Return the text unchanged",
+        "name": "echo",
+        "parameters": {
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Fail with the given message",
+        "name": "fail",
+        "parameters": {
+          "properties": {
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "type": "object"
+        }
+      }
+    ]
+  },
+  "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "run_id": "governed-start",
+  "session": {
+    "secrets": {
+      "user": {
+        "bench_secret_000": "bench-canary-000-7d41c9e2",
+        "bench_secret_001": "bench-canary-001-7d41c9e2",
+        "bench_secret_002": "bench-canary-002-7d41c9e2",
+        "bench_secret_003": "bench-canary-003-7d41c9e2",
+        "bench_secret_004": "bench-canary-004-7d41c9e2",
+        "bench_secret_005": "bench-canary-005-7d41c9e2",
+        "bench_secret_006": "bench-canary-006-7d41c9e2",
+        "bench_secret_007": "bench-canary-007-7d41c9e2",
+        "bench_secret_008": "bench-canary-008-7d41c9e2",
+        "bench_secret_009": "bench-canary-009-7d41c9e2",
+        "bench_secret_010": "bench-canary-010-7d41c9e2",
+        "bench_secret_011": "bench-canary-011-7d41c9e2",
+        "bench_secret_012": "bench-canary-012-7d41c9e2",
+        "bench_secret_013": "bench-canary-013-7d41c9e2",
+        "bench_secret_014": "bench-canary-014-7d41c9e2",
+        "bench_secret_015": "bench-canary-015-7d41c9e2",
+        "bench_secret_016": "bench-canary-016-7d41c9e2",
+        "bench_secret_017": "bench-canary-017-7d41c9e2",
+        "bench_secret_018": "bench-canary-018-7d41c9e2",
+        "bench_secret_019": "bench-canary-019-7d41c9e2",
+        "bench_secret_020": "bench-canary-020-7d41c9e2",
+        "bench_secret_021": "bench-canary-021-7d41c9e2",
+        "bench_secret_022": "bench-canary-022-7d41c9e2",
+        "bench_secret_023": "bench-canary-023-7d41c9e2",
+        "bench_secret_024": "bench-canary-024-7d41c9e2",
+        "bench_secret_025": "bench-canary-025-7d41c9e2",
+        "bench_secret_026": "bench-canary-026-7d41c9e2",
+        "bench_secret_027": "bench-canary-027-7d41c9e2",
+        "bench_secret_028": "bench-canary-028-7d41c9e2",
+        "bench_secret_029": "bench-canary-029-7d41c9e2",
+        "bench_secret_030": "bench-canary-030-7d41c9e2",
+        "bench_secret_031": "bench-canary-031-7d41c9e2",
+        "bench_secret_032": "bench-canary-032-7d41c9e2",
+        "bench_secret_033": "bench-canary-033-7d41c9e2",
+        "bench_secret_034": "bench-canary-034-7d41c9e2",
+        "bench_secret_035": "bench-canary-035-7d41c9e2",
+        "bench_secret_036": "bench-canary-036-7d41c9e2",
+        "bench_secret_037": "bench-canary-037-7d41c9e2",
+        "bench_secret_038": "bench-canary-038-7d41c9e2",
+        "bench_secret_039": "bench-canary-039-7d41c9e2",
+        "bench_secret_040": "bench-canary-040-7d41c9e2",
+        "bench_secret_041": "bench-canary-041-7d41c9e2",
+        "bench_secret_042": "bench-canary-042-7d41c9e2",
+        "bench_secret_043": "bench-canary-043-7d41c9e2",
+        "bench_secret_044": "bench-canary-044-7d41c9e2",
+        "bench_secret_045": "bench-canary-045-7d41c9e2",
+        "bench_secret_046": "bench-canary-046-7d41c9e2",
+        "bench_secret_047": "bench-canary-047-7d41c9e2",
+        "bench_secret_048": "bench-canary-048-7d41c9e2",
+        "bench_secret_049": "bench-canary-049-7d41c9e2",
+        "bench_secret_050": "bench-canary-050-7d41c9e2",
+        "bench_secret_051": "bench-canary-051-7d41c9e2",
+        "bench_secret_052": "bench-canary-052-7d41c9e2",
+        "bench_secret_053": "bench-canary-053-7d41c9e2",
+        "bench_secret_054": "bench-canary-054-7d41c9e2",
+        "bench_secret_055": "bench-canary-055-7d41c9e2",
+        "bench_secret_056": "bench-canary-056-7d41c9e2",
+        "bench_secret_057": "bench-canary-057-7d41c9e2",
+        "bench_secret_058": "bench-canary-058-7d41c9e2",
+        "bench_secret_059": "bench-canary-059-7d41c9e2",
+        "bench_secret_060": "bench-canary-060-7d41c9e2",
+        "bench_secret_061": "bench-canary-061-7d41c9e2",
+        "bench_secret_062": "bench-canary-062-7d41c9e2",
+        "bench_secret_063": "bench-canary-063-7d41c9e2",
+        "bench_secret_064": "bench-canary-064-7d41c9e2",
+        "bench_secret_065": "bench-canary-065-7d41c9e2",
+        "bench_secret_066": "bench-canary-066-7d41c9e2",
+        "bench_secret_067": "bench-canary-067-7d41c9e2",
+        "bench_secret_068": "bench-canary-068-7d41c9e2",
+        "bench_secret_069": "bench-canary-069-7d41c9e2",
+        "bench_secret_070": "bench-canary-070-7d41c9e2",
+        "bench_secret_071": "bench-canary-071-7d41c9e2",
+        "bench_secret_072": "bench-canary-072-7d41c9e2",
+        "bench_secret_073": "bench-canary-073-7d41c9e2",
+        "bench_secret_074": "bench-canary-074-7d41c9e2",
+        "bench_secret_075": "bench-canary-075-7d41c9e2",
+        "bench_secret_076": "bench-canary-076-7d41c9e2",
+        "bench_secret_077": "bench-canary-077-7d41c9e2",
+        "bench_secret_078": "bench-canary-078-7d41c9e2",
+        "bench_secret_079": "bench-canary-079-7d41c9e2",
+        "bench_secret_080": "bench-canary-080-7d41c9e2",
+        "bench_secret_081": "bench-canary-081-7d41c9e2",
+        "bench_secret_082": "bench-canary-082-7d41c9e2",
+        "bench_secret_083": "bench-canary-083-7d41c9e2",
+        "bench_secret_084": "bench-canary-084-7d41c9e2",
+        "bench_secret_085": "bench-canary-085-7d41c9e2",
+        "bench_secret_086": "bench-canary-086-7d41c9e2",
+        "bench_secret_087": "bench-canary-087-7d41c9e2",
+        "bench_secret_088": "bench-canary-088-7d41c9e2",
+        "bench_secret_089": "bench-canary-089-7d41c9e2",
+        "bench_secret_090": "bench-canary-090-7d41c9e2",
+        "bench_secret_091": "bench-canary-091-7d41c9e2",
+        "bench_secret_092": "bench-canary-092-7d41c9e2",
+        "bench_secret_093": "bench-canary-093-7d41c9e2",
+        "bench_secret_094": "bench-canary-094-7d41c9e2",
+        "bench_secret_095": "bench-canary-095-7d41c9e2",
+        "bench_secret_096": "bench-canary-096-7d41c9e2",
+        "bench_secret_097": "bench-canary-097-7d41c9e2",
+        "bench_secret_098": "bench-canary-098-7d41c9e2",
+        "bench_secret_099": "bench-canary-099-7d41c9e2"
+      }
+    }
+  },
+  "tenant": "bench",
+  "type": "start",
+  "v": 1
+}

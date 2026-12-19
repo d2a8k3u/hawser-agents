@@ -1,0 +1,7 @@
+{"agent":{"instructions":"Remember preferences.","memory":{"name":"notes","namespace":"default"},"model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]},"input":"Remember that I like green tea.","run_id":"memory_denied","seq":0,"tenant":"acme","type":"run_started","v":2}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":2}
+{"effect":1,"response":{"content":[{"arguments":{"items":[{"text":"likes green tea"}]},"id":"call_write","name":"memory_write","type":"tool_call"}],"usage":{"estimated":true,"input_tokens":37,"output_tokens":48}},"seq":2,"type":"model_responded","v":2}
+{"call_id":"call_write","seq":3,"tool":"memory_write","type":"tool_denied","v":2}
+{"attempt":0,"model":"gpt-5.5","seq":4,"type":"model_called","v":2}
+{"effect":4,"response":{"content":[{"text":"I cannot store that.","type":"text"}],"usage":{"estimated":true,"input_tokens":109,"output_tokens":26}},"seq":5,"type":"model_responded","v":2}
+{"output":"I cannot store that.","seq":6,"type":"run_completed","v":2}

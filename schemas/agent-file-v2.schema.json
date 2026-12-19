@@ -1,0 +1,292 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent file, schema version 2",
+  "type": "object",
+  "required": ["schema_version"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 2},
+    "name": {"$ref": "#/$defs/agent_name"},
+    "model": {"$ref": "#/$defs/model"},
+    "fallback": {"$ref": "#/$defs/fallback"},
+    "instructions": {"type": "string"},
+    "tools": {"$ref": "#/$defs/tools"},
+    "permissions": {"$ref": "#/$defs/permissions"},
+    "budgets": {"$ref": "#/$defs/budgets"},
+    "retry": {"$ref": "#/$defs/retry"},
+    "trim_margin_pct": {"$ref": "#/$defs/trim_margin_pct"},
+    "models": {"$ref": "#/$defs/models"},
+    "mcp_servers": {"$ref": "#/$defs/mcp_servers"},
+    "as_tools": {"$ref": "#/$defs/as_tools"},
+    "handoffs": {"$ref": "#/$defs/handoffs"},
+    "memory": {"$ref": "#/$defs/memory"},
+    "max_children": {"$ref": "#/$defs/max_children"},
+    "max_hops": {"$ref": "#/$defs/max_hops"},
+    "agents": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/agent_name"},
+      "additionalProperties": {"$ref": "#/$defs/agent"}
+    },
+    "workflows": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/agent_name"},
+      "additionalProperties": {"$ref": "#/$defs/workflow"}
+    }
+  },
+  "if": {
+    "anyOf": [
+      {"required": ["name"]},
+      {"required": ["model"]},
+      {"required": ["fallback"]},
+      {"required": ["instructions"]},
+      {"required": ["tools"]},
+      {"required": ["permissions"]},
+      {"required": ["budgets"]},
+      {"required": ["retry"]},
+      {"required": ["trim_margin_pct"]},
+      {"required": ["models"]},
+      {"required": ["mcp_servers"]},
+      {"required": ["as_tools"]},
+      {"required": ["handoffs"]},
+      {"required": ["memory"]},
+      {"required": ["max_children"]},
+      {"required": ["max_hops"]}
+    ]
+  },
+  "then": {"required": ["name", "model"]},
+  "else": {
+    "required": ["workflows"],
+    "properties": {"workflows": {"minProperties": 1}}
+  },
+  "$defs": {
+    "agent_name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"},
+    "tool_name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "mcp_server_name": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,32}$"},
+    "positive_count": {"type": "integer", "minimum": 1},
+    "model": {"type": "string", "minLength": 1},
+    "fallback": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "tools": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/tool_name"}
+    },
+    "mcp_servers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/mcp_server_name"}
+    },
+    "permissions": {
+      "type": "object",
+      "required": ["allow", "deny"],
+      "additionalProperties": false,
+      "properties": {
+        "allow": {"$ref": "#/$defs/rules"},
+        "deny": {"$ref": "#/$defs/rules"}
+      }
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": ["tool"],
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "type": "string",
+            "pattern": "^([A-Za-z0-9_-]{1,64}|[A-Za-z0-9-]{1,32}/\\*)$"
+          },
+          "args": {"type": "object"}
+        }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model_calls": {"$ref": "#/$defs/positive_count"},
+        "steps": {"$ref": "#/$defs/positive_count"},
+        "tool_calls_per_tool": {"$ref": "#/$defs/positive_count"},
+        "tokens": {"$ref": "#/$defs/positive_count"}
+      }
+    },
+    "retry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base_ms": {"type": "integer", "minimum": 1},
+        "cap_ms": {"type": "integer", "minimum": 0},
+        "max_retries": {"type": "integer", "minimum": 0}
+      }
+    },
+    "trim_margin_pct": {"type": "integer", "minimum": 0, "maximum": 99},
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "context_window": {"$ref": "#/$defs/positive_count"},
+          "max_output_tokens": {"$ref": "#/$defs/positive_count"}
+        }
+      }
+    },
+    "as_tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["agent", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "agent": {"$ref": "#/$defs/agent_name"},
+          "name": {"$ref": "#/$defs/tool_name"},
+          "description": {"type": "string"},
+          "parameters": {"type": "object"}
+        }
+      }
+    },
+    "handoffs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/agent_name"}
+    },
+    "memory": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "namespace": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"}
+      }
+    },
+    "max_children": {"type": "integer", "minimum": 1, "maximum": 16},
+    "max_hops": {"type": "integer", "minimum": 1, "maximum": 8},
+    "agent": {
+      "type": "object",
+      "required": ["model"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"$ref": "#/$defs/model"},
+        "fallback": {"$ref": "#/$defs/fallback"},
+        "instructions": {"type": "string"},
+        "tools": {"$ref": "#/$defs/tools"},
+        "permissions": {"$ref": "#/$defs/permissions"},
+        "budgets": {"$ref": "#/$defs/budgets"},
+        "retry": {"$ref": "#/$defs/retry"},
+        "trim_margin_pct": {"$ref": "#/$defs/trim_margin_pct"},
+        "models": {"$ref": "#/$defs/models"},
+        "mcp_servers": {"$ref": "#/$defs/mcp_servers"},
+        "as_tools": {"$ref": "#/$defs/as_tools"},
+        "handoffs": {"$ref": "#/$defs/handoffs"},
+        "memory": {"$ref": "#/$defs/memory"},
+        "max_children": {"$ref": "#/$defs/max_children"},
+        "max_hops": {"$ref": "#/$defs/max_hops"}
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "required": ["steps"],
+      "additionalProperties": false,
+      "properties": {
+        "steps": {"$ref": "#/$defs/non_empty_steps"},
+        "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 64},
+        "on_failure": {"enum": ["fail_fast", "collect"]},
+        "output": {"$ref": "#/$defs/state_pointer"},
+        "budgets": {"$ref": "#/$defs/budgets"},
+        "permissions": {"$ref": "#/$defs/permissions"},
+        "mcp_servers": {"$ref": "#/$defs/mcp_servers"}
+      }
+    },
+    "state_pointer": {
+      "type": "string",
+      "pattern": "^(/(([^/~*]|~[01])([^/~]|~[01])*|\\*([^/~]|~[01])+)?)*$"
+    },
+    "step_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"},
+    "steps": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/step"}
+    },
+    "non_empty_steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/step"}
+    },
+    "step": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "id", "agent", "input"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "agent"},
+            "id": {"$ref": "#/$defs/step_id"},
+            "agent": {"$ref": "#/$defs/agent_name"},
+            "input": {"$ref": "#/$defs/state_pointer"},
+            "output": {"$ref": "#/$defs/state_pointer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "id", "tool", "input"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "tool"},
+            "id": {"$ref": "#/$defs/step_id"},
+            "tool": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+            "input": {"$ref": "#/$defs/state_pointer"},
+            "output": {"$ref": "#/$defs/state_pointer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "id", "cases", "default"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "branch"},
+            "id": {"$ref": "#/$defs/step_id"},
+            "cases": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["when", "steps"],
+                "additionalProperties": false,
+                "properties": {
+                  "when": {"type": "object"},
+                  "at": {"$ref": "#/$defs/state_pointer"},
+                  "steps": {"$ref": "#/$defs/steps"}
+                }
+              }
+            },
+            "default": {"$ref": "#/$defs/steps"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "id", "steps"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "parallel"},
+            "id": {"$ref": "#/$defs/step_id"},
+            "steps": {"$ref": "#/$defs/steps"},
+            "output": {"$ref": "#/$defs/state_pointer"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "id", "items", "step"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "for_each"},
+            "id": {"$ref": "#/$defs/step_id"},
+            "items": {"$ref": "#/$defs/state_pointer"},
+            "step": {"$ref": "#/$defs/step"},
+            "output": {"$ref": "#/$defs/state_pointer"}
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "name": "hawser-agents",
+  "version": "0.1.0",
+  "description": "Run agents against OpenAI, Anthropic, Gemini or a local model and resume them after a crash, a restart or an approval.",
+  "keywords": [
+    "agents",
+    "llm",
+    "openai",
+    "anthropic",
+    "gemini",
+    "durable-execution"
+  ],
+  "author": "David Kulhánek",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/d2a8k3u/hawser-agents",
+  "bugs": "https://github.com/d2a8k3u/hawser-agents/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/d2a8k3u/hawser-agents.git",
+    "directory": "sdk/typescript"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24.20"
+  },
+  "napi": {
+    "binaryName": "hawser_agents_native",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "aarch64-apple-darwin"
+    ]
+  },
+  "bin": {
+    "hawser-agents-migrate": "dist/migrate.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "native/binding.cjs"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "build:native": "napi build --platform --js binding.cjs --manifest-path ../../crates/hawser-agents-node/Cargo.toml --package-json-path package.json --output-dir native --release",
+    "build:native:probe": "napi build --manifest-path ../../crates/hawser-agents-node/Cargo.toml --package-json-path package.json --output-dir native-probe --release --features panic-probe",
+    "test": "node --test 'test/**/*.test.ts'",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.9.1"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.12.0",
+    "@opentelemetry/sdk-trace-base": "2.12.0",
+    "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "typescript": "7.0.2"
+  }
+}

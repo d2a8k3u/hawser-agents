@@ -1,0 +1,110 @@
+# Tenancy and MCP servers
+
+## Tenancy
+
+A tenant is a namespace for runs inside one store. Pass `tenant` on every call. It defaults to `"default"`, except when an agent has `memory` (see [Memory](memory.md)), and must be 1 to 128 characters of `A-Z a-z 0-9 . _ -`, else the call raises `InvalidTenant` before it touches the store. A run of another tenant is reported as `RunNotFound`, the same as a run that does not exist. Run ids only have to be unique within a tenant.
+
+The SDK does not authenticate anyone. Derive `tenant` from your own authentication, never from client input you have not checked.
+
+```python
+from hawser_agents import Agent, SQLiteStore
+
+store = SQLiteStore("agent.db", tenant_run_cap=5)
+agent = Agent("Support Agent", "gpt-5.5", store=store)
+result = await agent.run("Where is my order?", tenant="acme")
+result = await agent.resume(result.run_id, tenant="acme")
+```
+
+```ts
+import { Agent, SqliteStore } from "hawser-agents";
+
+const store = new SqliteStore("agent.db", { tenantRunCap: 5 });
+const agent = new Agent({ name: "Support Agent", model: "gpt-5.5", store });
+const result = await agent.run("Where is my order?", { tenant: "acme" });
+await agent.resume(result.runId, { tenant: "acme" });
+```
+
+`tenant_run_cap` (`tenantRunCap`, an integer of at least 1) limits how many unfinished runs one tenant can hold. `run` and `stream` raise `TenantRunCap` when the tenant is at the cap, before anything is written. A run frees its slot when it completes or stops, including by `close_run`; a run created already finished never takes one. The cap lives in the store, so every process that uses the same SQLite file or Postgres database shares it, while an `InMemoryStore` counts within its own process. Without a cap there is no limit.
+
+MCP servers belong to the `Agent`, not to a tenant. One stdio process, HTTP endpoint, bearer token and tool listing serves every tenant of that agent, and the tenant is never sent to a server, so a server that keeps state between calls shares it across tenants. Create one `Agent`, with its own server objects, per tenant when a server is stateful or must not mix tenants.
+
+Calls to one server are queued per tenant and served round-robin, so a tenant with many waiting calls does not starve the others. The wait counts against the call's timeout.
+
+## MCP tools
+
+Pass servers with `mcp`:
+
+| Python | TypeScript |
+| --- | --- |
+| `McpHttp(name, url, *, bearer_env, tools, connect_timeout_s=10, call_timeout_s=60, max_in_flight=16)` | `McpHttp({ name, url, bearerEnv, tools, callTimeoutS, maxInFlight })` |
+| `McpStdio(name, command, args=(), *, env, tools, call_timeout_s=60, max_in_flight=16)` | `McpStdio({ name, command, args, env, tools, callTimeoutS, maxInFlight })` |
+
+In TypeScript, `McpHttp` and `McpStdio` are functions; an object literal is rejected. `McpServer` is the type of either. A server name is 1 to 32 characters of `A-Za-z0-9-`.
+
+```python
+from hawser_agents import Agent, McpHttp, McpStdio, McpToolSettings, Permissions, Rule
+
+docs = McpHttp("docs", "https://docs.example.com/mcp", bearer_env="DOCS_MCP_TOKEN")
+files = McpStdio(
+    "files",
+    "mcp-files",
+    ["--root", "/srv/data"],
+    tools={"delete_file": McpToolSettings(requires_approval=True)},
+)
+
+agent = Agent(
+    "Helper",
+    "claude-sonnet-5",
+    mcp=[docs, files],
+    permissions=Permissions(
+        allow=[Rule("docs/*"), Rule("files__read_file"), Rule("files__delete_file")]
+    ),
+)
+```
+
+```ts
+import { Agent, McpHttp, McpStdio } from "hawser-agents";
+
+const docs = McpHttp({ name: "docs", url: "https://docs.example.com/mcp", bearerEnv: "DOCS_MCP_TOKEN" });
+const files = McpStdio({
+  name: "files",
+  command: "mcp-files",
+  args: ["--root", "/srv/data"],
+  tools: { delete_file: { requiresApproval: true } },
+});
+
+const agent = new Agent({
+  name: "Helper",
+  model: "claude-sonnet-5",
+  mcp: [docs, files],
+  permissions: { allow: [{ tool: "docs/*" }, { tool: "files__read_file" }, { tool: "files__delete_file" }] },
+});
+```
+
+Each run lists the tools of the servers it uses and offers them to the model as `{server}__{tool}`, with characters outside `A-Za-z0-9_-` replaced by `_`. The name may be at most 64 characters, else the start fails with `StartError`.
+
+MCP tools are never granted by default: without an allow rule (see [Permissions](agents.md#permissions)) the model is not offered them and a call is refused. A server's own hints, such as a read-only annotation, never grant anything.
+
+`tools` settings are keyed by the tool's name on the server: `requires_approval` suspends the run before the call, and `redact` marks fields of the result (see [Journal](journal.md#redact-tool-output)). A key that names no tool the server lists fails the start with `StartError`, so a typo never turns approval or redaction off.
+
+### Tool listing
+
+The listing is read before the run is stored. It covers up to 10 pages and 500 tools, each page within 10 s, and is cached per server for the time the server states. A tool whose definition is unusable (a name that is not a string of at most 128 characters, an input schema that is not accepted or larger than 65,536 bytes, a description above 16 KiB, an invalid `x-mcp-header`) is left out and logged as `mcp_tool_dropped`; the other tools stay available.
+
+A server that cannot be reached raises `McpServerUnavailable`, and a server that does not speak MCP protocol version 2026-07-28 raises `McpLegacyServer`. Both are `StartError`s, and nothing is stored.
+
+### Tool calls
+
+A call has `call_timeout_s` (`callTimeoutS`, default 60) from the moment it is queued, and at most `max_in_flight` (`maxInFlight`, default 16) calls run at once per server. A call is never retried.
+
+The result is the server's `structuredContent` when present, else its text blocks joined by newlines; other block types become `[unsupported content: TYPE]`. A failure, a timeout, an `isError` result and a malformed or oversized result go back to the model as a tool error. Over HTTP, a response body over 2 MiB or a single server-sent event over 1 MiB counts as oversized.
+
+A tool the server no longer lists when you resume a run returns the error `tool_unavailable`. A run whose journal names an MCP server the agent does not have raises `AgentMismatch`.
+
+### HTTP servers
+
+`McpHttp` accepts `https`, or `http` on loopback only, and does not follow redirects. `bearer_env` (`bearerEnv`) names an environment variable that holds the bearer token. The SDK reads it when a run starts, never journals it and redacts it; when the variable is unset the run fails to start with `StartError` naming it. `connect_timeout_s` exists only in Python.
+
+### Stdio servers
+
+`McpStdio` starts `command` on the machine that runs your code, so it executes code: build it from configuration you control, never from model output, user input or an agent file. The process starts on first use, receives only `PATH`, `HOME` and `LANG` from your environment plus `env`, and is restarted with a growing delay when it exits. `aclose()` (`close()` in TypeScript) stops it.

@@ -1,0 +1,45 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "mcp_tools",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "mcp": {"server": "docs", "tool": "search"},
+          "description": "Search the documentation",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {"type": "string"},
+              "region": {"type": "string", "x-mcp-header": "Region"}
+            },
+            "required": ["query", "region"]
+          }
+        }
+      ],
+      "runtime": {},
+      "mcp_servers": ["docs"],
+      "permissions": {"allow": [{"tool": "docs/*"}], "deny": []}
+    },
+    "input": "What is the rate limit in eu-west?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_search", "name": "docs__search", "arguments": {"query": "rate limits", "region": "eu-west"}}]},
+    {"content": [{"type": "text", "text": "The limit in eu-west is 60 requests per minute."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "call_search": {"output": {"results": [{"title": "Rate limits", "snippet": "eu-west: 60 requests per minute"}]}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "The limit in eu-west is 60 requests per minute.",
+    "tool_invocations": {"call_search": 1}
+  }
+}

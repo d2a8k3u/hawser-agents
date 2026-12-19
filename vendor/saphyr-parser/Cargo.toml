@@ -1,0 +1,30 @@
+[package]
+edition = "2024"
+rust-version = "1.85.0"
+name = "saphyr-parser"
+version = "0.4.1"
+authors = [
+    "Ethiraric <ethiraric@gmail.com>",
+    "David Aguilar <davvid@gmail.com>",
+    "Yuheng Chen <yuhengchen@sensetime.com>",
+]
+description = "A fully YAML 1.2 compliant YAML library"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/saphyr-rs/saphyr"
+publish = false
+
+[features]
+debug_prints = []
+
+[lib]
+name = "saphyr_parser"
+path = "src/lib.rs"
+
+[dependencies.arraydeque]
+version = "0.5.1"
+default-features = false
+
+[dependencies.thiserror]
+version = "2.0.20"
+default-features = false

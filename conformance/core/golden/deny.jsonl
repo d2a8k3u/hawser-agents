@@ -1,0 +1,8 @@
+{"agent":{"instructions":"Answer briefly.","model":"test-model","name":"assistant","tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"},"requires_approval":true}]},"input":"What is 2 + 2?","run_id":"deny","seq":0,"type":"run_started","v":0}
+{"seq":1,"type":"model_called","v":0}
+{"effect":1,"response":{"content":[{"arguments":{"a":2,"b":2},"id":"call_1","name":"add","type":"tool_call"}]},"seq":2,"type":"model_responded","v":0}
+{"call_id":"call_1","seq":3,"tool":"add","type":"approval_requested","v":0}
+{"approved":false,"effect":3,"reason":"Arithmetic is disabled.","seq":4,"type":"approval_decided","v":0}
+{"seq":5,"type":"model_called","v":0}
+{"effect":5,"response":{"content":[{"text":"I was not allowed to add.","type":"text"}]},"seq":6,"type":"model_responded","v":0}
+{"output":"I was not allowed to add.","seq":7,"type":"run_completed","v":0}

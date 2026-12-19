@@ -1,0 +1,9 @@
+{"agents":{"writer":{"instructions":"Write one announcement sentence.","model":"gpt-5.5","name":"writer","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]}},"input":{"check":{"message":"stock service unavailable"},"text":"Announce the spring tea sale."},"run_id":"wf_fail_fast","seq":0,"tenant":"acme","tools":[{"description":"Check stock","name":"fail","parameters":{"properties":{"message":{"type":"string"}},"required":["message"],"type":"object"}}],"type":"run_started","v":2,"workflow":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"max_concurrency":8,"name":"launch","on_failure":"fail_fast","steps":[{"id":"prepare","kind":"parallel","steps":[{"id":"stock","input":"/input/check","kind":"tool","tool":"fail"},{"agent":"writer","id":"announce","input":"/input/text","kind":"agent"}]}]}}
+{"call_id":"stock","seq":1,"tool":"fail","type":"tool_called","v":2}
+{"effect":1,"seq":2,"step":"stock","type":"step_started","v":2}
+{"agent":"writer","effect":3,"mode":"step","run_id":"c-5549a51cf3d6d002bb673b5e60c206d5","seq":3,"step":"announce","type":"child_started","v":2}
+{"effect":3,"seq":4,"step":"announce","type":"step_started","v":2}
+{"effect":1,"error":{"message":"stock service unavailable"},"seq":5,"type":"tool_returned","v":2}
+{"effect":3,"run_id":"c-5549a51cf3d6d002bb673b5e60c206d5","seq":6,"type":"close_child","v":2}
+{"code":"closed","effect":3,"seq":7,"spent":{"model_calls":0,"steps":0,"tokens":0},"status":"stopped","type":"child_returned","v":2}
+{"reason":"step_failed","seq":8,"step":"stock","type":"run_stopped","v":2}

@@ -1,0 +1,41 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "gemini_trim_signature",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gemini-3.5-flash",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {
+        "models": {"gemini-3.5-flash": {"context_window": 600, "max_output_tokens": 1}},
+        "trim_margin_pct": 0
+      }
+    },
+    "input": "Echo both report sections with their appendices, then say done."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Echo the first section and its appendix together.\",\"thought\":true},{\"functionCall\":{\"name\":\"echo\",\"args\":{\"text\":\"First section. Revenue grew in every region this quarter, led by strong subscription renewals in the north and a recovering retail channel in the south. Costs stayed flat because the new warehouse contract offset higher freight prices, and the team closed the quarter with a small operating surplus.\"},\"id\":\"fc_first_a\"},\"thoughtSignature\":\"c2lnLWZpcnN0LXNlY3Rpb24tZ2VtaW5p\"},{\"functionCall\":{\"name\":\"echo\",\"args\":{\"text\":\"First appendix.\"},\"id\":\"fc_first_b\"}}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":120,\"candidatesTokenCount\":90,\"thoughtsTokenCount\":20,\"totalTokenCount\":230},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"m2Trim1\"}"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"echo\",\"args\":{\"text\":\"Second section. Hiring slowed to replace departures only, while the product roadmap moved the reporting dashboard ahead of the mobile release.\"},\"id\":\"fc_second_a\"},\"thoughtSignature\":\"c2lnLXNlY29uZC1zZWN0aW9uLWdlbWluaQ==\"},{\"functionCall\":{\"name\":\"echo\",\"args\":{\"text\":\"Second appendix.\"},\"id\":\"fc_second_b\"}}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":260,\"candidatesTokenCount\":60,\"totalTokenCount\":320},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"m2Trim2\"}"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Done.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":300,\"candidatesTokenCount\":2,\"totalTokenCount\":302},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"m2Trim3\"}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Done.",
+    "tool_invocations": {"fc_first_a": 1, "fc_first_b": 1, "fc_second_a": 1, "fc_second_b": 1}
+  }
+}

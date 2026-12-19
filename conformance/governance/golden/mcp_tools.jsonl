@@ -1,0 +1,8 @@
+{"agent":{"instructions":"Answer briefly.","mcp_servers":["docs"],"model":"gpt-5.5","name":"assistant","permissions":{"allow":[{"tool":"docs/*"}],"deny":[]},"runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Search the documentation","mcp":{"server":"docs","tool":"search"},"parameters":{"properties":{"query":{"type":"string"},"region":{"type":"string","x-mcp-header":"Region"}},"required":["query","region"],"type":"object"}}]},"input":"What is the rate limit in eu-west?","run_id":"mcp_tools","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"query":"rate limits","region":"eu-west"},"id":"call_search","name":"docs__search","type":"tool_call"}],"usage":{"estimated":true,"input_tokens":108,"output_tokens":50}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"call_search","seq":3,"tool":"docs__search","type":"tool_called","v":1}
+{"effect":3,"output":{"results":[{"snippet":"eu-west: 60 requests per minute","title":"Rate limits"}]},"seq":4,"type":"tool_returned","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":5,"type":"model_called","v":1}
+{"effect":5,"response":{"content":[{"text":"The limit in eu-west is 60 requests per minute.","type":"text"}],"usage":{"estimated":true,"input_tokens":201,"output_tokens":35}},"seq":6,"type":"model_responded","v":1}
+{"output":"The limit in eu-west is 60 requests per minute.","seq":7,"type":"run_completed","v":1}

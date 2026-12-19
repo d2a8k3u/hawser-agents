@@ -1,0 +1,69 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "agent_file",
+    "tenant": "acme",
+    "agent": {
+      "tools": [
+        {
+          "name": "lookup_order",
+          "description": "Look up an order by id",
+          "parameters": {
+            "type": "object",
+            "properties": {"order_id": {"type": "string"}},
+            "required": ["order_id"]
+          },
+          "requires_approval": false
+        },
+        {
+          "name": "search_docs",
+          "description": "Search the help center",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          },
+          "requires_approval": false
+        },
+        {
+          "name": "cancel_order",
+          "description": "Cancel an order",
+          "parameters": {
+            "type": "object",
+            "properties": {"order_id": {"type": "string"}},
+            "required": ["order_id"]
+          },
+          "requires_approval": true
+        },
+        {
+          "mcp": {"server": "docs", "tool": "search"},
+          "description": "Search the documentation",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          }
+        }
+      ],
+      "mcp_servers": ["docs"]
+    },
+    "input": "Where is order A-1001, and what is the refund policy?"
+  },
+  "agent_file": {"format": "yaml", "path": "agents/full.yaml"},
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"msg_agent_file_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_order\",\"name\":\"lookup_order\",\"input\":{\"order_id\":\"A-1001\"}},{\"type\":\"tool_use\",\"id\":\"toolu_docs\",\"name\":\"docs__search\",\"input\":{\"query\":\"refund policy\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":210,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":60}}"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"msg_agent_file_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"Order A-1001 shipped on Monday. Refunds are accepted within 30 days (Refund policy page).\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":320,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":28}}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "toolu_order": {"output": {"order_id": "A-1001", "status": "shipped", "shipped_on": "Monday"}},
+    "toolu_docs": {"output": {"results": [{"title": "Refund policy", "snippet": "Refunds are accepted within 30 days."}]}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Order A-1001 shipped on Monday. Refunds are accepted within 30 days (Refund policy page).",
+    "tool_invocations": {"toolu_docs": 1, "toolu_order": 1}
+  }
+}

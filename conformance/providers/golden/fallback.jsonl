@@ -1,0 +1,12 @@
+{"agent":{"instructions":"Answer briefly.","model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"},{"context_window":200000,"max_output_tokens":8192,"model":"claude-haiku-4-5","provider":"anthropic"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]},"input":"What is the weather in Prague?","run_id":"fallback","seq":0,"type":"run_started","v":0}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":0}
+{"class":"overloaded","effect":1,"random":2147483648,"seq":2,"status":503,"type":"model_failed","v":0}
+{"attempt":1,"delay_ms":250,"model":"gpt-5.5","seq":3,"type":"model_called","v":0}
+{"class":"overloaded","effect":3,"random":2147483648,"seq":4,"status":503,"type":"model_failed","v":0}
+{"attempt":2,"delay_ms":500,"model":"gpt-5.5","seq":5,"type":"model_called","v":0}
+{"class":"overloaded","effect":5,"random":2147483648,"seq":6,"status":503,"type":"model_failed","v":0}
+{"attempt":3,"delay_ms":1000,"model":"gpt-5.5","seq":7,"type":"model_called","v":0}
+{"class":"overloaded","effect":7,"random":2147483648,"seq":8,"status":503,"type":"model_failed","v":0}
+{"attempt":0,"model":"claude-haiku-4-5","seq":9,"type":"model_called","v":0}
+{"effect":9,"response":{"content":[{"text":"It is 18 degrees and sunny in Prague.","type":"text"}],"stop":"end","usage":{"input_tokens":4521,"output_tokens":14}},"seq":10,"type":"model_responded","v":0}
+{"output":"It is 18 degrees and sunny in Prague.","seq":11,"type":"run_completed","v":0}

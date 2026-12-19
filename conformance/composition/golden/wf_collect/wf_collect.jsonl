@@ -1,0 +1,11 @@
+{"input":{"orders":[{"text":"A-1001"},{"note":"no order id"},{"text":"A-1003"}]},"run_id":"wf_collect","seq":0,"tenant":"acme","tools":[{"description":"Confirm an order by echoing its id","name":"echo","parameters":{"type":"object"}}],"type":"run_started","v":2,"workflow":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"max_concurrency":8,"name":"confirm","on_failure":"collect","steps":[{"id":"each","items":"/input/orders","kind":"for_each","step":{"id":"confirm","input":"/item","kind":"tool","tool":"echo"}}]}}
+{"call_id":"confirm[0]","seq":1,"tool":"echo","type":"tool_called","v":2}
+{"effect":1,"item":[0],"seq":2,"step":"confirm","type":"step_started","v":2}
+{"call_id":"confirm[1]","seq":3,"tool":"echo","type":"tool_called","v":2}
+{"effect":3,"item":[1],"seq":4,"step":"confirm","type":"step_started","v":2}
+{"call_id":"confirm[2]","seq":5,"tool":"echo","type":"tool_called","v":2}
+{"effect":5,"item":[2],"seq":6,"step":"confirm","type":"step_started","v":2}
+{"effect":1,"output":{"text":"A-1001"},"seq":7,"type":"tool_returned","v":2}
+{"effect":3,"error":{"message":"echo: text must be a string"},"seq":8,"type":"tool_returned","v":2}
+{"effect":5,"output":{"text":"A-1003"},"seq":9,"type":"tool_returned","v":2}
+{"output":"[{\"ok\":{\"text\":\"A-1001\"}},{\"error\":{\"code\":\"tool_error\"}},{\"ok\":{\"text\":\"A-1003\"}}]","seq":10,"type":"run_completed","v":2}

@@ -1,0 +1,186 @@
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from hawser_agents.errors import (
+    JournalError,
+    RunConflict,
+    StoreMisconfigured,
+    StoreSchemaNewer,
+    StoreSchemaOutdated,
+    StoreUnavailable,
+    TenantRunCap,
+)
+
+DEFAULT_TENANT = "default"
+INITIAL_EPOCH = 1
+SCHEMA_VERSION = 1
+EMPTY_STORE_VERSION = 0
+MAX_TENANT_RUN_CAP = 2**31 - 1
+MAX_PARENT_EFFECT = 2**63 - 1
+PARENT_CONSTRAINT = "hawser_agents_runs_parent"
+WHOLE_PARENT_LINK = "(parent_run_id IS NULL) = (parent_effect IS NULL)"
+CREATE_SCHEMA_STEPS = (f"create schema version {SCHEMA_VERSION}",)
+
+
+@dataclass(frozen=True)
+class MigrationReport:
+    found: int
+    target: int
+    steps: tuple[str, ...]
+    applied: bool
+
+
+@dataclass(frozen=True)
+class Parent:
+    run_id: str
+    effect: int
+
+
+@dataclass(frozen=True)
+class Journal:
+    entries: tuple[str, ...]
+    epoch: int
+    journal_version: int
+    closed: bool
+    parent: Parent | None
+
+
+class Store(Protocol):
+    async def create(
+        self,
+        tenant: str,
+        run_id: str,
+        entries: Sequence[str],
+        journal_version: int,
+        closes: bool,
+        parent: Parent | None,
+    ) -> int: ...
+
+    async def load(self, tenant: str, run_id: str) -> Journal | None: ...
+
+    async def claim(self, tenant: str, run_id: str, epoch: int, length: int) -> int: ...
+
+    async def append(
+        self,
+        tenant: str,
+        run_id: str,
+        epoch: int,
+        seq: int,
+        entries: Sequence[str],
+        closes: bool,
+    ) -> None: ...
+
+
+def run_action(operation: str, run_id: str) -> str:
+    return f"{operation} of run {run_id!r}"
+
+
+def require_entries(operation: str, run_id: str, entries: Sequence[str]) -> None:
+    if not entries:
+        raise ValueError(f"{run_action(operation, run_id)} needs at least one entry")
+
+
+def conflict(operation: str, run_id: str) -> RunConflict:
+    return RunConflict(f"{run_action(operation, run_id)} lost to another writer")
+
+
+def unavailable(action: str, cause: str) -> StoreUnavailable:
+    return StoreUnavailable(f"{action} failed, store unavailable: {cause}")
+
+
+def misconfigured(action: str, cause: str) -> StoreMisconfigured:
+    return StoreMisconfigured(f"{action} failed, store misconfigured: {cause}")
+
+
+def cap_reached(tenant: str) -> TenantRunCap:
+    return TenantRunCap(f"tenant {tenant!r} is at its cap of open runs")
+
+
+def checked_tenant_run_cap(tenant_run_cap: int | None) -> int | None:
+    if tenant_run_cap is None:
+        return None
+    is_whole_number = isinstance(tenant_run_cap, int) and not isinstance(
+        tenant_run_cap, bool
+    )
+    if not is_whole_number or not 1 <= tenant_run_cap <= MAX_TENANT_RUN_CAP:
+        raise ValueError(
+            f"tenant_run_cap must be None or a whole number from 1 to "
+            f"{MAX_TENANT_RUN_CAP}, got {tenant_run_cap!r}"
+        )
+    return tenant_run_cap
+
+
+def require_schema_version(found: int, migrate_command: str) -> None:
+    if found < SCHEMA_VERSION:
+        raise StoreSchemaOutdated(found, SCHEMA_VERSION, migrate_command)
+    if found > SCHEMA_VERSION:
+        raise StoreSchemaNewer(found, SCHEMA_VERSION)
+
+
+def require_whole_parent(run_id: str, parent: Parent | None) -> None:
+    if parent is None:
+        return
+    effect = parent.effect
+    is_whole_number = isinstance(effect, int) and not isinstance(effect, bool)
+    if not parent.run_id or not is_whole_number or not 0 <= effect <= MAX_PARENT_EFFECT:
+        raise ValueError(
+            f"{run_action('create', run_id)} needs a parent with a run id and an "
+            f"effect from 0 to {MAX_PARENT_EFFECT}, got {parent!r}"
+        )
+
+
+def parent_columns(parent: Parent | None) -> tuple[str | None, int | None]:
+    if parent is None:
+        return None, None
+    return parent.run_id, parent.effect
+
+
+def parent_from_columns(
+    run_id: str, parent_run_id: str | None, parent_effect: int | None
+) -> Parent | None:
+    if parent_run_id is None and parent_effect is None:
+        return None
+    if parent_run_id is None or parent_effect is None:
+        raise JournalError(f"run {run_id!r} has half a parent link")
+    return Parent(parent_run_id, parent_effect)
+
+
+def migration_steps(found: int | None) -> tuple[str, ...]:
+    if found is None:
+        return CREATE_SCHEMA_STEPS
+    if found > SCHEMA_VERSION:
+        raise StoreSchemaNewer(found, SCHEMA_VERSION)
+    if found < SCHEMA_VERSION:
+        raise ValueError(
+            f"store schema version {found} is not a version hawser-agents ever wrote"
+        )
+    return ()
+
+
+def migration_report(
+    found: int | None, steps: tuple[str, ...], dry_run: bool
+) -> MigrationReport:
+    return MigrationReport(
+        found=EMPTY_STORE_VERSION if found is None else found,
+        target=SCHEMA_VERSION,
+        steps=steps,
+        applied=bool(steps) and not dry_run,
+    )
+
+
+def entries_from_rows(
+    run_id: str, next_seq: int, rows: Iterable[tuple[int, str]]
+) -> tuple[str, ...]:
+    entries: list[str] = []
+    for expected_seq, (seq, entry) in enumerate(rows):
+        if seq != expected_seq:
+            raise JournalError(
+                f"journal of run {run_id!r} has seq {seq} where seq {expected_seq} belongs"
+            )
+        entries.append(entry)
+    if len(entries) != next_seq:
+        raise JournalError(
+            f"journal of run {run_id!r} has {len(entries)} entries but next_seq {next_seq}"
+        )
+    return tuple(entries)

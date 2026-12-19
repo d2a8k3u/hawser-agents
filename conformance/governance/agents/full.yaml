@@ -1,0 +1,45 @@
+schema_version: 1
+name: support-agent
+model: anthropic:claude-sonnet-5
+fallback:
+  - openai:gpt-5.5
+instructions: |-
+  Answer support questions from the docs.
+  Cite the page you used.
+tools:
+  - lookup_order
+  - search_docs
+permissions:
+  allow:
+    - tool: search_docs
+    - tool: lookup_order
+      args:
+        type: object
+        properties:
+          order_id:
+            type: string
+        required: [order_id]
+    - tool: docs/*
+  deny:
+    - tool: lookup_order
+      args:
+        type: object
+        properties:
+          order_id:
+            enum: [internal]
+budgets:
+  model_calls: 20
+  steps: 10
+  tool_calls_per_tool: 5
+  tokens: 200000
+retry:
+  base_ms: 250
+  cap_ms: 8000
+  max_retries: 2
+trim_margin_pct: 20
+models:
+  openai:gpt-5.5:
+    context_window: 400000
+    max_output_tokens: 16000
+mcp_servers:
+  - docs

@@ -1,0 +1,396 @@
+import { StoreMisconfigured, StoreUnavailable } from "../errors.ts";
+import { runConflict, storeUnavailable, tenantRunCapReached, type RunOperation } from "./failures.ts";
+import { journalFromRows, type Row } from "./journal-rows.ts";
+import {
+  EMPTY_STORE_SCHEMA_VERSION,
+  PARENT_LINK_CHECK,
+  SCHEMA_VERSION,
+  migrationReport,
+  migrationStepsFrom,
+  requireCurrentSchema,
+  type MigrateOptions,
+  type MigrationReport,
+} from "./schema-version.ts";
+import {
+  INITIAL_EPOCH,
+  requireEntries,
+  requireJournalVersion,
+  requireWholeParent,
+  validTenantRunCap,
+  type Journal,
+  type Parent,
+  type Store,
+  type StoreOptions,
+} from "./store.ts";
+
+type QueryResult = {
+  readonly rows: readonly Row[];
+  readonly rowCount: number | null;
+};
+
+export type Queryable = {
+  query(text: string, values?: unknown[]): Promise<QueryResult>;
+};
+
+export type PostgresClient = Queryable & {
+  release(destroy?: boolean): void;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  removeListener(event: "error", listener: (error: Error) => void): unknown;
+};
+
+export type PostgresPool = Queryable & {
+  connect(): Promise<PostgresClient>;
+};
+
+type Snapshot = {
+  readonly runs: readonly Row[];
+  readonly entries: readonly Row[];
+};
+
+const MIGRATE_COMMAND = "hawser-agents-migrate --postgres-env <ENV_VAR_WITH_DSN>";
+
+const LOCK_SCHEMA = "SELECT pg_advisory_xact_lock(hashtext('hawser_agents_schema'))";
+const CREATE_RUNS = `CREATE TABLE hawser_agents_runs (tenant text NOT NULL, run_id text NOT NULL, next_seq bigint NOT NULL, epoch bigint NOT NULL, journal_version smallint NOT NULL, closed boolean NOT NULL DEFAULT false, parent_run_id text NULL, parent_effect bigint NULL, PRIMARY KEY (tenant, run_id), ${PARENT_LINK_CHECK})`;
+const CREATE_ENTRIES =
+  "CREATE TABLE hawser_agents_entries (seq integer NOT NULL, tenant text NOT NULL, run_id text NOT NULL, entry text NOT NULL, PRIMARY KEY (tenant, run_id, seq))";
+const CREATE_TENANTS =
+  "CREATE TABLE hawser_agents_tenants (tenant text PRIMARY KEY, open_runs integer NOT NULL CHECK (open_runs >= 0))";
+const CREATE_SCHEMA_MARKER =
+  "CREATE TABLE hawser_agents_schema (id boolean PRIMARY KEY DEFAULT true CHECK (id), version integer NOT NULL)";
+const MARK_SCHEMA_VERSION = `INSERT INTO hawser_agents_schema (version) VALUES (${SCHEMA_VERSION})`;
+
+const CREATE_SCHEMA_STEPS = [CREATE_RUNS, CREATE_ENTRIES, CREATE_TENANTS, CREATE_SCHEMA_MARKER, MARK_SCHEMA_VERSION];
+const SELECT_SCHEMA_TABLES = "SELECT to_regclass('hawser_agents_schema') IS NOT NULL AS marked";
+const SELECT_SCHEMA_VERSION = "SELECT version FROM hawser_agents_schema";
+
+const CREATE_RUN = `
+WITH existing AS (
+  SELECT 1 FROM hawser_agents_runs WHERE tenant = $1 AND run_id = $2
+), slot AS (
+  INSERT INTO hawser_agents_tenants (tenant, open_runs)
+  SELECT $1, 1
+  WHERE NOT EXISTS (SELECT 1 FROM existing) AND NOT $9::boolean
+  ON CONFLICT (tenant) DO UPDATE SET open_runs = hawser_agents_tenants.open_runs + 1
+  WHERE $7::bigint IS NULL OR hawser_agents_tenants.open_runs < $7::bigint
+  RETURNING 1
+), run AS (
+  INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect)
+  SELECT $1, $2, $3::bigint, $4::bigint, $8::smallint, $9::boolean, $10::text, $11::bigint
+  WHERE NOT EXISTS (SELECT 1 FROM existing) AND ($9::boolean OR EXISTS (SELECT 1 FROM slot))
+  RETURNING 1
+), entries AS (
+  INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
+  SELECT $1, $2, s, e FROM unnest($5::integer[], $6::text[]) AS t(s, e)
+  WHERE EXISTS (SELECT 1 FROM run)
+)
+SELECT EXISTS (SELECT 1 FROM existing) AS run_exists, EXISTS (SELECT 1 FROM slot) AS slot_taken`;
+const APPEND_ENTRIES = `
+WITH tenant_lock AS (
+  SELECT 1 FROM hawser_agents_tenants WHERE tenant = $1 AND $8 FOR UPDATE
+), bump AS (
+  UPDATE hawser_agents_runs SET next_seq = $4, closed = $8
+  WHERE tenant = $1 AND run_id = $2 AND next_seq = $3 AND epoch = $5
+    AND NOT closed
+    AND (NOT $8 OR EXISTS (SELECT 1 FROM tenant_lock))
+  RETURNING 1
+), slot AS (
+  UPDATE hawser_agents_tenants SET open_runs = open_runs - 1
+  WHERE tenant = $1 AND $8 AND EXISTS (SELECT 1 FROM bump)
+)
+INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
+SELECT $1, $2, s, e FROM unnest($6::integer[], $7::text[]) AS t(s, e)
+WHERE EXISTS (SELECT 1 FROM bump)`;
+const CLAIM_RUN =
+  "UPDATE hawser_agents_runs SET epoch=epoch+1 WHERE tenant=$1 AND run_id=$2 AND epoch=$3 AND next_seq=$4 RETURNING epoch";
+export const BEGIN_READ_COMMITTED = "BEGIN ISOLATION LEVEL READ COMMITTED";
+const BEGIN_SNAPSHOT = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+const SELECT_RUN =
+  "SELECT next_seq, epoch, journal_version, closed, parent_run_id, parent_effect FROM hawser_agents_runs WHERE tenant=$1 AND run_id=$2";
+const SELECT_ENTRIES = "SELECT seq, entry FROM hawser_agents_entries WHERE tenant=$1 AND run_id=$2 ORDER BY seq";
+const SELECT_SESSION_SETTINGS =
+  "SELECT current_setting('synchronous_commit') AS synchronous_commit, current_setting('default_transaction_isolation') AS default_transaction_isolation";
+
+const NON_DURABLE_SYNCHRONOUS_COMMIT = "off";
+const STATEMENT_SNAPSHOT_ISOLATIONS: ReadonlySet<unknown> = new Set(["repeatable read", "serializable"]);
+const UNIQUE_VIOLATION_SQLSTATE = "23505";
+const RUNS_TABLE = "hawser_agents_runs";
+const ADMIN_SHUTDOWN_SQLSTATE = "57P01";
+const CONNECTION_EXCEPTION_SQLSTATE_CLASS = "08";
+const SQLSTATE_LENGTH = 5;
+const TRANSIENT_SOCKET_CODES: ReadonlySet<string> = new Set(["ECONNREFUSED", "ECONNRESET"]);
+const TRANSIENT_DRIVER_MESSAGES: ReadonlySet<string> = new Set([
+  "timeout exceeded when trying to connect",
+  "Connection terminated due to connection timeout",
+  "Connection terminated unexpectedly",
+  "Client has encountered a connection error and is not queryable",
+]);
+
+export function isTransientDriverFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  if (TRANSIENT_DRIVER_MESSAGES.has(error.message)) {
+    return true;
+  }
+  if (!("code" in error) || typeof error.code !== "string") {
+    return false;
+  }
+  const isConnectionException =
+    error.code.length === SQLSTATE_LENGTH && error.code.startsWith(CONNECTION_EXCEPTION_SQLSTATE_CLASS);
+  return TRANSIENT_SOCKET_CODES.has(error.code) || error.code === ADMIN_SHUTDOWN_SQLSTATE || isConnectionException;
+}
+
+function isExistingRun(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === UNIQUE_VIOLATION_SQLSTATE &&
+    "table" in error &&
+    error.table === RUNS_TABLE
+  );
+}
+
+function seqsFrom(firstSeq: number, count: number): number[] {
+  return Array.from({ length: count }, (_, offset) => firstSeq + offset);
+}
+
+export async function inTransaction<T>(
+  pool: PostgresPool,
+  begin: string,
+  work: (client: Queryable) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const client = await pool.connect();
+  let released = false;
+  const release = (destroy?: boolean): void => {
+    if (!released) {
+      released = true;
+      client.release(destroy);
+    }
+  };
+  const destroy = (): void => release(true);
+  const failThroughQueries = (): void => undefined;
+  client.on("error", failThroughQueries);
+  signal?.addEventListener("abort", destroy, { once: true });
+  let result: T;
+  try {
+    signal?.throwIfAborted();
+    await client.query(begin);
+    result = await work(client);
+    await client.query("COMMIT");
+  } catch (error) {
+    const rolledBack = await client.query("ROLLBACK").then(
+      () => true,
+      () => false,
+    );
+    release(!rolledBack);
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", destroy);
+    client.removeListener("error", failThroughQueries);
+  }
+  release();
+  return result;
+}
+
+async function unavailableWhenTransient<T>(operation: "createSchema" | "migrate", work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw isTransientDriverFailure(error)
+      ? new StoreUnavailable(`store unavailable during ${operation}`, { cause: error })
+      : error;
+  }
+}
+
+async function applySteps(client: Queryable, steps: readonly string[]): Promise<void> {
+  for (const step of steps) {
+    await client.query(step);
+  }
+}
+
+async function storedSchemaVersion(database: Queryable): Promise<number> {
+  const tables = (await database.query(SELECT_SCHEMA_TABLES)).rows.at(0);
+  if (tables?.["marked"] === true) {
+    const marker = (await database.query(SELECT_SCHEMA_VERSION)).rows.at(0);
+    if (marker !== undefined) {
+      return Number(marker["version"]);
+    }
+  }
+  return EMPTY_STORE_SCHEMA_VERSION;
+}
+
+async function lockedSchemaVersion(client: Queryable): Promise<number> {
+  await client.query(LOCK_SCHEMA);
+  return storedSchemaVersion(client);
+}
+
+export class PostgresStore implements Store {
+  readonly #pool: PostgresPool;
+  readonly #tenantRunCap: number | undefined;
+  #sessionSettingsVerified = false;
+  #currentSchemaVerified = false;
+
+  constructor(pool: PostgresPool, options: StoreOptions = {}) {
+    this.#tenantRunCap = validTenantRunCap(options);
+    this.#pool = pool;
+  }
+
+  async createSchema(): Promise<void> {
+    await unavailableWhenTransient("createSchema", async () => {
+      await this.#requireSessionSettings();
+      await inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+        const found = await lockedSchemaVersion(client);
+        if (found === EMPTY_STORE_SCHEMA_VERSION) {
+          await applySteps(client, CREATE_SCHEMA_STEPS);
+        } else {
+          requireCurrentSchema(found, MIGRATE_COMMAND);
+        }
+      });
+    });
+  }
+
+  async migrate({ dryRun = false }: MigrateOptions = {}): Promise<MigrationReport> {
+    return unavailableWhenTransient("migrate", async () => {
+      if (dryRun) {
+        const found = await storedSchemaVersion(this.#pool);
+        return migrationReport(found, migrationStepsFrom(found), false);
+      }
+      return inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+        const found = await lockedSchemaVersion(client);
+        const steps = migrationStepsFrom(found);
+        if (steps.length > 0) {
+          await applySteps(client, CREATE_SCHEMA_STEPS);
+        }
+        return migrationReport(found, steps, steps.length > 0);
+      });
+    });
+  }
+
+  async create(
+    tenant: string,
+    runId: string,
+    entries: readonly string[],
+    journalVersion: number,
+    closes: boolean,
+    parent: Parent | undefined,
+  ): Promise<number> {
+    requireEntries("create", runId, entries);
+    requireJournalVersion(runId, journalVersion);
+    requireWholeParent(runId, parent);
+    const created = await this.#onRun("create", runId, () =>
+      this.#pool
+        .query(CREATE_RUN, [
+          tenant,
+          runId,
+          entries.length,
+          INITIAL_EPOCH,
+          seqsFrom(0, entries.length),
+          entries,
+          this.#tenantRunCap ?? null,
+          journalVersion,
+          closes,
+          parent?.runId ?? null,
+          parent?.effect ?? null,
+        ])
+        .catch((error: unknown) => {
+          throw isExistingRun(error) ? runConflict("create", runId) : error;
+        }),
+    );
+    const outcome = created.rows.at(0);
+    if (outcome?.["run_exists"] === true) {
+      throw runConflict("create", runId);
+    }
+    if (!closes && outcome?.["slot_taken"] !== true) {
+      throw tenantRunCapReached(tenant, runId);
+    }
+    return INITIAL_EPOCH;
+  }
+
+  async load(tenant: string, runId: string): Promise<Journal | undefined> {
+    const snapshot = await this.#onRun("load", runId, () =>
+      inTransaction(
+        this.#pool,
+        BEGIN_SNAPSHOT,
+        async (client): Promise<Snapshot> => ({
+          runs: (await client.query(SELECT_RUN, [tenant, runId])).rows,
+          entries: (await client.query(SELECT_ENTRIES, [tenant, runId])).rows,
+        }),
+      ),
+    );
+    const run = snapshot.runs.at(0);
+    return run === undefined ? undefined : journalFromRows(runId, run, snapshot.entries);
+  }
+
+  async claim(tenant: string, runId: string, epoch: number, length: number): Promise<number> {
+    const claimed = await this.#onRun("claim", runId, () =>
+      this.#pool.query(CLAIM_RUN, [tenant, runId, epoch, length]),
+    );
+    const run = claimed.rows.at(0);
+    if (run === undefined) {
+      throw runConflict("claim", runId);
+    }
+    return Number(run["epoch"]);
+  }
+
+  async append(
+    tenant: string,
+    runId: string,
+    epoch: number,
+    seq: number,
+    entries: readonly string[],
+    closes: boolean,
+  ): Promise<void> {
+    requireEntries("append", runId, entries);
+    const inserted = await this.#onRun("append", runId, () =>
+      this.#pool.query(APPEND_ENTRIES, [
+        tenant,
+        runId,
+        seq,
+        seq + entries.length,
+        epoch,
+        seqsFrom(seq, entries.length),
+        entries,
+        closes,
+      ]),
+    );
+    if (inserted.rowCount === 0) {
+      throw runConflict("append", runId);
+    }
+  }
+
+  async #onRun<T>(operation: RunOperation, runId: string, work: () => Promise<T>): Promise<T> {
+    try {
+      await this.#requireSessionSettings();
+      await this.#requireCurrentSchema();
+      return await work();
+    } catch (error) {
+      throw isTransientDriverFailure(error) ? storeUnavailable(operation, runId, error) : error;
+    }
+  }
+
+  async #requireSessionSettings(): Promise<void> {
+    if (this.#sessionSettingsVerified) {
+      return;
+    }
+    const settings = (await this.#pool.query(SELECT_SESSION_SETTINGS)).rows.at(0);
+    if (settings?.["synchronous_commit"] === NON_DURABLE_SYNCHRONOUS_COMMIT) {
+      throw new StoreMisconfigured("postgres synchronous_commit is off: journal commits would not be durable");
+    }
+    const isolation = settings?.["default_transaction_isolation"];
+    if (STATEMENT_SNAPSHOT_ISOLATIONS.has(isolation)) {
+      throw new StoreMisconfigured(
+        `postgres default_transaction_isolation is ${String(isolation)}: store statements need read committed`,
+      );
+    }
+    this.#sessionSettingsVerified = true;
+  }
+
+  async #requireCurrentSchema(): Promise<void> {
+    if (this.#currentSchemaVerified) {
+      return;
+    }
+    requireCurrentSchema(await storedSchemaVersion(this.#pool), MIGRATE_COMMAND);
+    this.#currentSchemaVerified = true;
+  }
+}

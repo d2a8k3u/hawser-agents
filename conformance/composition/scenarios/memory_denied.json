@@ -1,0 +1,28 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "memory_denied",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Remember preferences.",
+      "tools": [],
+      "runtime": {},
+      "memory": {"name": "notes", "namespace": "default"}
+    },
+    "input": "Remember that I like green tea."
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_write", "name": "memory_write", "arguments": {"items": [{"text": "likes green tea"}]}}]},
+    {"content": [{"type": "text", "text": "I cannot store that."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "I cannot store that.",
+    "tool_invocations": {}
+  }
+}

@@ -1,0 +1,13 @@
+disallowed-types = [
+    "std::collections::HashMap",
+    "std::collections::HashSet",
+    "std::fs::File",
+    "std::net::TcpStream",
+    "std::net::UdpSocket",
+]
+disallowed-methods = [
+    "std::time::SystemTime::now",
+    "std::time::Instant::now",
+    "std::thread::spawn",
+    "std::env::var",
+]

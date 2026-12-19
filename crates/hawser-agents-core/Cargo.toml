@@ -1,0 +1,11 @@
+[package]
+name = "hawser-agents-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+saphyr-parser = { path = "../../vendor/saphyr-parser" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

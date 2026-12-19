@@ -1,0 +1,35 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "deny",
+    "agent": {
+      "name": "assistant",
+      "model": "test-model",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          },
+          "requires_approval": true
+        }
+      ]
+    },
+    "input": "What is 2 + 2?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_1", "name": "add", "arguments": {"a": 2, "b": 2}}]},
+    {"content": [{"type": "text", "text": "I was not allowed to add."}]}
+  ],
+  "approvals": {
+    "call_1": {"approved": false, "reason": "Arithmetic is disabled."}
+  },
+  "expect": {
+    "output": "I was not allowed to add.",
+    "tool_invocations": {}
+  }
+}

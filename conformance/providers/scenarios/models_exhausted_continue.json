@@ -1,0 +1,26 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "models_exhausted_continue",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {"fallback": ["claude-haiku-4-5"], "retry": {"max_retries": 0}}
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"http": {"status": 503, "headers": {}, "body": "{\"error\":{\"message\":\"The server is overloaded. Please retry.\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"}},
+    {"http": {"status": 529, "headers": {}, "body_file": "anthropic-error-overloaded.json"}},
+    {"http": {"status": 200, "headers": {}, "body_file": "openai-text.json"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Hello! How can I help you today?",
+    "tool_invocations": {}
+  }
+}

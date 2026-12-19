@@ -1,0 +1,74 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "agent_file_workflow",
+    "tenant": "acme",
+    "input": {"topic": {"text": "green tea"}, "query": {"query": "green tea storage"}},
+    "workflow": {
+      "name": "brief",
+      "max_concurrency": 2,
+      "output": "/steps/gather",
+      "permissions": {"allow": [{"tool": "echo"}, {"tool": "docs/*"}], "deny": []},
+      "steps": [
+        {"kind": "tool", "id": "lookup", "tool": "echo", "input": "/input/topic"},
+        {
+          "kind": "parallel",
+          "id": "gather",
+          "steps": [
+            {"kind": "agent", "id": "draft", "agent": "writer", "input": "/steps/lookup/text"},
+            {"kind": "tool", "id": "find", "tool": "docs__search", "input": "/input/query"}
+          ]
+        },
+        {"kind": "tool", "id": "recap", "tool": "echo", "input": "/input/topic"}
+      ]
+    },
+    "agents": {
+      "writer": {
+        "name": "writer",
+        "model": "gpt-5.5",
+        "instructions": "Write one sentence about the topic.",
+        "tools": [],
+        "runtime": {}
+      }
+    },
+    "tools": [
+      {
+        "name": "echo",
+        "description": "Echo the text back",
+        "parameters": {
+          "type": "object",
+          "properties": {"text": {"type": "string"}},
+          "required": ["text"]
+        }
+      },
+      {
+        "mcp": {"server": "docs", "tool": "search"},
+        "description": "Search the documentation",
+        "parameters": {
+          "type": "object",
+          "properties": {"query": {"type": "string"}},
+          "required": ["query"]
+        }
+      }
+    ],
+    "mcp_servers": ["docs"]
+  },
+  "agent_file": {"format": "json", "path": "agents/workflow.json", "workflow": "brief"},
+  "model": [],
+  "agents_model": {
+    "writer": [
+      {"content": [{"type": "text", "text": "Green tea keeps best sealed and cool."}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "find": {"output": {"results": [{"title": "Storage", "snippet": "Store tea airtight, away from light."}]}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "[\"Green tea keeps best sealed and cool.\",{\"results\":[{\"snippet\":\"Store tea airtight, away from light.\",\"title\":\"Storage\"}]}]",
+    "tool_invocations": {"find": 1, "lookup": 1, "recap": 1}
+  }
+}

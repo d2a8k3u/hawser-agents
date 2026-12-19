@@ -1,0 +1,56 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "wf_fail_fast",
+    "tenant": "acme",
+    "input": {"check": {"message": "stock service unavailable"}, "text": "Announce the spring tea sale."},
+    "workflow": {
+      "name": "launch",
+      "on_failure": "fail_fast",
+      "steps": [
+        {
+          "kind": "parallel",
+          "id": "prepare",
+          "steps": [
+            {"kind": "tool", "id": "stock", "tool": "fail", "input": "/input/check"},
+            {"kind": "agent", "id": "announce", "agent": "writer", "input": "/input/text"}
+          ]
+        }
+      ]
+    },
+    "agents": {
+      "writer": {
+        "name": "writer",
+        "model": "gpt-5.5",
+        "instructions": "Write one announcement sentence.",
+        "tools": [],
+        "runtime": {}
+      }
+    },
+    "tools": [
+      {
+        "name": "fail",
+        "description": "Check stock",
+        "parameters": {
+          "type": "object",
+          "properties": {"message": {"type": "string"}},
+          "required": ["message"]
+        }
+      }
+    ]
+  },
+  "model": [],
+  "agents_model": {
+    "writer": [
+      {"content": [{"type": "text", "text": "The spring tea sale starts Monday."}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "stopped",
+    "reason": "step_failed",
+    "tool_invocations": {"stock": 1}
+  }
+}

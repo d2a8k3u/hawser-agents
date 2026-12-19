@@ -1,0 +1,4 @@
+{"agent":{"instructions":"Answer briefly.","model":"claude-haiku-4-5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":200000,"max_output_tokens":8192,"model":"claude-haiku-4-5","provider":"anthropic"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}}]},"input":"What is 2 + 3?","run_id":"truncated_tool_use","seq":0,"type":"run_started","v":0}
+{"attempt":0,"model":"claude-haiku-4-5","seq":1,"type":"model_called","v":0}
+{"effect":1,"response":{"content":[{"arguments":{"a":2},"id":"toolu_add","name":"add","type":"tool_call"}],"stop":"truncated","usage":{"input_tokens":96,"output_tokens":8}},"seq":2,"type":"model_responded","v":0}
+{"reason":"output_truncated","seq":3,"type":"run_stopped","v":0}

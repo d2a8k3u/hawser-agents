@@ -1,0 +1,37 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "tenant_start",
+    "tenant": "eu-west.tenant_42",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "What is 2 + 3?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}}]},
+    {"content": [{"type": "text", "text": "2 + 3 = 5."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5.",
+    "tool_invocations": {"call_add": 1}
+  }
+}

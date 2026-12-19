@@ -1,0 +1,45 @@
+{
+  "reply": {
+    "body": "{\"content\":[{\"id\":\"toolu_0\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_1\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_2\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_3\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_4\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_5\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_6\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_7\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_8\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_9\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_10\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_11\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_12\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_13\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_14\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_15\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_16\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_17\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_18\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_19\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_20\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_21\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_22\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_23\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_24\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_25\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_26\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_27\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_28\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_29\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_30\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_31\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_32\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_33\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_34\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_35\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_36\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_37\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_38\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_39\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_40\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_41\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_42\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_43\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_44\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_45\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_46\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_47\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_48\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_49\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_50\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_51\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_52\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_53\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_54\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_55\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_56\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_57\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_58\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_59\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_60\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_61\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_62\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"},{\"id\":\"toolu_63\",\"input\":{\"text\":\"x\"},\"name\":\"echo\",\"type\":\"tool_use\"}],\"id\":\"msg_bench_history\",\"model\":\"claude-sonnet-4-5\",\"role\":\"assistant\",\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"input_tokens\":60,\"output_tokens\":1344}}",
+    "headers": {},
+    "status": 200
+  },
+  "start": {
+    "agent": {
+      "instructions": "Answer briefly.",
+      "model": "claude-sonnet-4-5",
+      "name": "assistant",
+      "runtime": {
+        "budgets": {
+          "tool_calls_per_tool": 64
+        },
+        "models": {
+          "claude-sonnet-4-5": {
+            "context_window": 1000000,
+            "max_output_tokens": 8192
+          }
+        }
+      },
+      "tools": [
+        {
+          "description": "Return the text unchanged",
+          "name": "echo",
+          "parameters": {
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          }
+        }
+      ]
+    },
+    "input": "Echo everything.",
+    "run_id": "history-request-anthropic",
+    "type": "start"
+  }
+}

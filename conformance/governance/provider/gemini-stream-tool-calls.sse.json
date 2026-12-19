@@ -1,0 +1,8 @@
+{
+  "events": [
+    {"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Two cities, two calls.\",\"thought\":true}],\"role\":\"model\"},\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":40,\"totalTokenCount\":40},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s1\"}"},
+    {"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Checking both.\"}],\"role\":\"model\"},\"index\":0}],\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s1\"}"},
+    {"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"fc_oslo\",\"name\":\"get_weather\",\"args\":{\"city\":\"Oslo\"}},\"thoughtSignature\":\"Q2hlY2tpbmcgYm90aCBjaXRpZXM=\"},{\"functionCall\":{\"id\":\"fc_rome\",\"name\":\"get_weather\",\"args\":{\"city\":\"Rome\"}}}],\"role\":\"model\"},\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":40,\"candidatesTokenCount\":22,\"thoughtsTokenCount\":8,\"totalTokenCount\":70},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s1\"}"}
+  ],
+  "twin": {"candidates":[{"content":{"parts":[{"text":"Two cities, two calls.","thought":true},{"text":"Checking both."},{"functionCall":{"id":"fc_oslo","name":"get_weather","args":{"city":"Oslo"}},"thoughtSignature":"Q2hlY2tpbmcgYm90aCBjaXRpZXM="},{"functionCall":{"id":"fc_rome","name":"get_weather","args":{"city":"Rome"}}}],"role":"model"},"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":22,"thoughtsTokenCount":8,"totalTokenCount":70},"modelVersion":"gemini-3.5-flash","responseId":"s1"}
+}

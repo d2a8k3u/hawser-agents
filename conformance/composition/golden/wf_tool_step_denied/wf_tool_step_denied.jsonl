@@ -1,0 +1,3 @@
+{"input":{"query":{"query":"refund policy"}},"mcp_servers":["docs"],"run_id":"wf_tool_step_denied","seq":0,"tenant":"acme","tools":[{"description":"Search the documentation","mcp":{"server":"docs","tool":"search"},"parameters":{"properties":{"query":{"type":"string"}},"required":["query"],"type":"object"}}],"type":"run_started","v":2,"workflow":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"max_concurrency":8,"name":"research","on_failure":"fail_fast","steps":[{"id":"find","input":"/input/query","kind":"tool","tool":"docs__search"}]}}
+{"call_id":"find","seq":1,"tool":"docs__search","type":"tool_denied","v":2}
+{"reason":"step_failed","seq":2,"step":"find","type":"run_stopped","v":2}

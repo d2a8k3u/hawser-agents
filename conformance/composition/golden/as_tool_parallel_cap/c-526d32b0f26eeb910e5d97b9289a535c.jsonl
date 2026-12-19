@@ -1,0 +1,4 @@
+{"agent":{"instructions":"Answer with one fact.","model":"gpt-5.5","name":"researcher","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]},"agents":{},"input":"Fact 14 about tea.","lineage":{"budget":{"model_calls":3,"steps":1,"tool_calls_per_tool":1},"depth":1,"effect":16,"hops":0,"parent":"as_tool_parallel_cap"},"run_id":"c-526d32b0f26eeb910e5d97b9289a535c","seq":0,"tenant":"acme","type":"run_started","v":2}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":2}
+{"effect":1,"response":{"content":[{"text":"Tea fact 14.","type":"text"}],"usage":{"estimated":true,"input_tokens":32,"output_tokens":24}},"seq":2,"type":"model_responded","v":2}
+{"output":"Tea fact 14.","seq":3,"type":"run_completed","v":2}

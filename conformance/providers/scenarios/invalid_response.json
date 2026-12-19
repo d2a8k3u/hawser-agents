@@ -1,0 +1,24 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "invalid_response",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {}
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "text/html"}, "body": "<html><body>Bad gateway</body></html>"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "suspended",
+    "reason": "provider_response_invalid",
+    "tool_invocations": {}
+  }
+}

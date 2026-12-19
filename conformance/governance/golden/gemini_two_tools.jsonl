@@ -1,0 +1,10 @@
+{"agent":{"instructions":"Answer briefly.","model":"gemini-3.5-flash","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1048576,"max_output_tokens":8192,"model":"gemini-3.5-flash","provider":"gemini"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},{"description":"Return the text unchanged","name":"echo","parameters":{"properties":{"text":{"type":"string"}},"required":["text"],"type":"object"}}]},"input":"Add 2 and 3, then echo done.","run_id":"gemini_two_tools","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"gemini-3.5-flash","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"a":2,"b":3},"id":"fc_add","name":"add","type":"tool_call"},{"provider":"gemini","type":"opaque","value":{"thoughtSignature":"CuQBAdHtim9yNnX1c3pKbW1aT2V4ZkFQd0xuS3RqYlpGc0dRa2xZcE5mZ1dPaVh3"}},{"arguments":{"text":"done"},"id":"fc_echo","name":"echo","type":"tool_call"}],"stop":"end","usage":{"input_tokens":84,"output_tokens":154}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"fc_add","seq":3,"tool":"add","type":"tool_called","v":1}
+{"call_id":"fc_echo","seq":4,"tool":"echo","type":"tool_called","v":1}
+{"effect":3,"output":5,"seq":5,"type":"tool_returned","v":1}
+{"effect":4,"output":{"text":"done"},"seq":6,"type":"tool_returned","v":1}
+{"attempt":0,"model":"gemini-3.5-flash","seq":7,"type":"model_called","v":1}
+{"effect":7,"response":{"content":[{"text":"2 + 3 = 5, and the echo returned done.","type":"text"},{"provider":"gemini","type":"opaque","value":{"thoughtSignature":"EsYBCsMBAdHtim8zQ0FvYkR6VmJ5T3JxSWlGc2hQbXlUd0hKcGVnY1E"}}],"stop":"end","usage":{"input_tokens":160,"output_tokens":11}},"seq":8,"type":"model_responded","v":1}
+{"output":"2 + 3 = 5, and the echo returned done.","seq":9,"type":"run_completed","v":1}

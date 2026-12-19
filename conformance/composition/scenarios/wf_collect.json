@@ -1,0 +1,36 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "wf_collect",
+    "tenant": "acme",
+    "input": {"orders": [{"text": "A-1001"}, {"note": "no order id"}, {"text": "A-1003"}]},
+    "workflow": {
+      "name": "confirm",
+      "on_failure": "collect",
+      "steps": [
+        {
+          "kind": "for_each",
+          "id": "each",
+          "items": "/input/orders",
+          "step": {"kind": "tool", "id": "confirm", "tool": "echo", "input": "/item"}
+        }
+      ]
+    },
+    "tools": [
+      {
+        "name": "echo",
+        "description": "Confirm an order by echoing its id",
+        "parameters": {"type": "object"}
+      }
+    ]
+  },
+  "model": [],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "[{\"ok\":{\"text\":\"A-1001\"}},{\"error\":{\"code\":\"tool_error\"}},{\"ok\":{\"text\":\"A-1003\"}}]",
+    "tool_invocations": {"confirm[0]": 1, "confirm[1]": 1, "confirm[2]": 1}
+  }
+}

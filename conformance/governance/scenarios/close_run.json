@@ -1,0 +1,27 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "close_run",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {"retry": {"max_retries": 0}}
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"failure": "timeout"}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "close": {"actor": "ops-7"},
+  "expect": {
+    "status": "stopped",
+    "reason": "closed",
+    "tool_invocations": {}
+  }
+}

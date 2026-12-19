@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent file, schema version 1",
+  "type": "object",
+  "required": ["schema_version", "name", "model"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "name": {"type": "string", "minLength": 1},
+    "model": {"type": "string", "minLength": 1},
+    "fallback": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "instructions": {"type": "string"},
+    "tools": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/tool_name"}
+    },
+    "permissions": {
+      "type": "object",
+      "required": ["allow", "deny"],
+      "additionalProperties": false,
+      "properties": {
+        "allow": {"$ref": "#/$defs/rules"},
+        "deny": {"$ref": "#/$defs/rules"}
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model_calls": {"$ref": "#/$defs/positive_count"},
+        "steps": {"$ref": "#/$defs/positive_count"},
+        "tool_calls_per_tool": {"$ref": "#/$defs/positive_count"},
+        "tokens": {"$ref": "#/$defs/positive_count"}
+      }
+    },
+    "retry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base_ms": {"type": "integer", "minimum": 1},
+        "cap_ms": {"type": "integer", "minimum": 0},
+        "max_retries": {"type": "integer", "minimum": 0}
+      }
+    },
+    "trim_margin_pct": {"type": "integer", "minimum": 0, "maximum": 99},
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "context_window": {"$ref": "#/$defs/positive_count"},
+          "max_output_tokens": {"$ref": "#/$defs/positive_count"}
+        }
+      }
+    },
+    "mcp_servers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/mcp_server_name"}
+    }
+  },
+  "$defs": {
+    "tool_name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "mcp_server_name": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,32}$"},
+    "positive_count": {"type": "integer", "minimum": 1},
+    "rules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": ["tool"],
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "type": "string",
+            "pattern": "^([A-Za-z0-9_-]{1,64}|[A-Za-z0-9-]{1,32}/\\*)$"
+          },
+          "args": {"type": "object"}
+        }
+      }
+    }
+  }
+}

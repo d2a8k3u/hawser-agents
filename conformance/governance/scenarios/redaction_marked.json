@@ -1,0 +1,41 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "redaction_marked",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "lookup",
+          "description": "Look up a customer",
+          "parameters": {
+            "type": "object",
+            "properties": {"customer": {"type": "string"}},
+            "required": ["customer"]
+          },
+          "redact": ["/ssn", "/cards/*/number"]
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Which card brand does customer c-17 use?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_lookup", "name": "lookup", "arguments": {"customer": "c-17"}}]},
+    {"content": [{"type": "text", "text": "Customer c-17 uses a visa card."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "call_lookup": {"output": {"name": "Test Customer", "ssn": "000-12-3456", "cards": [{"brand": "visa", "number": "4000000000000002"}]}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Customer c-17 uses a visa card.",
+    "tool_invocations": {"call_lookup": 1}
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "id": "chatcmpl-Cq7gB3dZe8Fn0Gl4Xo6Rs1Tu5Vw7Y",
+  "object": "chat.completion",
+  "created": 1765362180,
+  "model": "gpt-5.5-2026-11-13",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "The three main causes are, first,",
+        "refusal": null,
+        "annotations": []
+      },
+      "logprobs": null,
+      "finish_reason": "length"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 31,
+    "completion_tokens": 8,
+    "total_tokens": 39,
+    "prompt_tokens_details": {
+      "cached_tokens": 0,
+      "audio_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0,
+      "audio_tokens": 0,
+      "accepted_prediction_tokens": 0,
+      "rejected_prediction_tokens": 0
+    }
+  },
+  "service_tier": "default",
+  "system_fingerprint": null
+}

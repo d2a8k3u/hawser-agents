@@ -1,0 +1,41 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "memory_write_search",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Remember preferences and recall them.",
+      "tools": [],
+      "runtime": {},
+      "memory": {"name": "notes", "namespace": "default"},
+      "permissions": {"allow": [{"tool": "memory_write"}, {"tool": "memory_search"}], "deny": []}
+    },
+    "input": "I like green tea. What do I like?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_write", "name": "memory_write", "arguments": {"items": [{"id": "tea", "text": "likes green tea"}, {"text": "asked about tea"}]}}]},
+    {"content": [{"type": "tool_call", "id": "call_search", "name": "memory_search", "arguments": {"query": "tea", "k": 2}}]},
+    {"content": [{"type": "text", "text": "You like green tea."}]}
+  ],
+  "memory": {
+    "hits": {
+      "acme": {
+        "default": {
+          "tea": [
+            {"id": "tea", "text": "likes green tea", "metadata": {"source": "chat"}, "score": 0.92}
+          ]
+        }
+      }
+    }
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "You like green tea.",
+    "tool_invocations": {"call_search": 1, "call_write": 1}
+  }
+}

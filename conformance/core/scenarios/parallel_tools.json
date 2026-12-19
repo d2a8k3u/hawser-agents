@@ -1,0 +1,48 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "parallel_tools",
+    "agent": {
+      "name": "assistant",
+      "model": "test-model",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ]
+    },
+    "input": "Add 1 and 2, echo hi, then add 3 and 4."
+  },
+  "model": [
+    {
+      "content": [
+        {"type": "text", "text": "Running three tools."},
+        {"type": "tool_call", "id": "call_1", "name": "add", "arguments": {"a": 1, "b": 2}},
+        {"type": "tool_call", "id": "call_2", "name": "echo", "arguments": {"text": "hi"}},
+        {"type": "tool_call", "id": "call_3", "name": "add", "arguments": {"a": 3, "b": 4}}
+      ]
+    },
+    {"content": [{"type": "text", "text": "3, hi, 7."}]}
+  ],
+  "result_order": ["call_3", "call_1", "call_2"],
+  "expect": {
+    "output": "3, hi, 7.",
+    "tool_invocations": {"call_1": 1, "call_2": 1, "call_3": 1}
+  }
+}

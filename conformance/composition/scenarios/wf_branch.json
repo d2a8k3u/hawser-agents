@@ -1,0 +1,60 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "wf_branch",
+    "tenant": "acme",
+    "input": {"kind": "refund", "order": {"text": "order A-1001"}},
+    "workflow": {
+      "name": "triage",
+      "output": "/steps/refund",
+      "steps": [
+        {
+          "kind": "branch",
+          "id": "route",
+          "cases": [
+            {
+              "when": {"enum": ["question"]},
+              "at": "/input/kind",
+              "steps": [{"kind": "agent", "id": "answer", "agent": "writer", "input": "/input/order/text"}]
+            },
+            {
+              "when": {"type": "string"},
+              "at": "/input/kind",
+              "steps": [{"kind": "tool", "id": "refund", "tool": "echo", "input": "/input/order"}]
+            }
+          ],
+          "default": [{"kind": "tool", "id": "fallback", "tool": "echo", "input": "/input/order"}]
+        }
+      ]
+    },
+    "agents": {
+      "writer": {
+        "name": "writer",
+        "model": "gpt-5.5",
+        "instructions": "Answer the question in one sentence.",
+        "tools": [],
+        "runtime": {}
+      }
+    },
+    "tools": [
+      {
+        "name": "echo",
+        "description": "Echo the text back",
+        "parameters": {
+          "type": "object",
+          "properties": {"text": {"type": "string"}},
+          "required": ["text"]
+        }
+      }
+    ]
+  },
+  "model": [],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "{\"text\":\"order A-1001\"}",
+    "tool_invocations": {"refund": 1}
+  }
+}

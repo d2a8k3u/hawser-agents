@@ -1,0 +1,39 @@
+# Errors
+
+Every error derives from `HawserAgentsError`. Python raises them; TypeScript rejects or throws them. Names and fields follow each language's case: `run_ids` is `runIds` in TypeScript.
+
+| Error | When | What to do |
+| --- | --- | --- |
+| `StartError` | The run is rejected before anything runs: blank input, a bad tool name or schema, an unknown model without a `models` entry, a Responses-only model with tools, a payload nested deeper than 64 levels, an unsafe or malformed base URL, an unusable API key, a secret outside its bounds, a deny rule with no target, an MCP `tools` key that names no tool the server lists, a tree deeper than 5 levels, two different agents with one name, a handoff to an unknown agent, a secret name bound to two values in one tree (`secret_conflict`), a run id that starts with `c-` (`reserved_run_id`), or a run whose agents hold memory and that has no tenant (`memory_requires_tenant`). | Fix the configuration. Nothing was stored. |
+| `AgentCycle` | A start document has agents calling each other as tools in a loop. Agents built in code cannot form one; an agent file with a loop raises `AgentFileError`. A `StartError`. | Break the loop. |
+| `InvalidWorkflow` | A workflow definition breaks a rule; `path` and `problem` say where. A `StartError`. | Fix the workflow. Nothing was stored. |
+| `McpServerUnavailable` | A server of the agent could not be reached or listed at the start. A `StartError`. | Fix or restore the server. Nothing was stored. |
+| `McpLegacyServer` | A server does not speak the MCP protocol version the SDK uses. A `StartError`. | Upgrade the server. |
+| `AgentFileError` | An agent file is unreadable, invalid, or names a tool or server you did not pass; `path` and `problem` say where. | Fix the file. |
+| `MissingApiKey` | No key in the provider configuration or the environment for a provider the run uses. | Set the key. |
+| `AmbiguousApproval` | `approve` or `deny` for a call id that waits in more than one run of the tree; `run_ids` lists them. | Decide on the run id of the child you mean. |
+| `ApprovalNotPending` | `approve` or `deny` for a call id that is not waiting. | Read the pending approvals from the latest result. |
+| `RunConflict` | `run` with an existing run id, or another process took over the run while this one was writing. | Use a new run id. If the run is owned elsewhere, stop working on it here. |
+| `RunCancelled` | TypeScript only: the `signal` passed to the call aborted; `runId` says which run. | Call `resume` to continue. |
+| `RunNotFound` | `resume`, `approve`, `deny`, `get`, `close_run` or `tree_run_ids` with a run id that does not exist for this tenant. | Check the id, the tenant and the store. |
+| `InvalidTenant` | The tenant is not 1 to 128 characters of `A-Z a-z 0-9 . _ -`. | Fix the tenant. Nothing was written. |
+| `TenantRunCap` | The tenant already holds as many unfinished runs as its cap allows. | Finish or close some runs, or raise the cap. Nothing was written. |
+| `AgentMismatch` | The run used tools or MCP servers this agent does not have. | Resume with an agent that has every tool and server the run used. |
+| `StoreUnavailable` | A store call failed three times. | Restore the store, then `resume`. |
+| `StoreMisconfigured` | Postgres has `synchronous_commit` set to `off`, or a default isolation other than `read committed`. A `StoreUnavailable`, raised at once without retrying. | Fix the database settings (see [Postgres settings](stores.md#postgres-settings)). Nothing was written. |
+| `StoreSchemaOutdated` | The store schema, the memory tables or the vector index are missing or out of date; `command` holds what to run. | Run `hawser-agents-migrate` (see [Migrate the store schema](stores.md#migrate-the-store-schema)). |
+| `StoreSchemaNewer` | The store was migrated by a newer release. | Upgrade the SDK. |
+| `MemoryExtensionMissing` | The Postgres `vector` extension is missing or older than 0.8.0; `command` holds what to run. | Have your database administrator run it (see [Memory](memory.md#set-up-postgresmemory)). |
+| `MemoryDimensionMismatch` | A vector does not have the size of its namespace; `namespace`, `found` and `expected` say which. | Embed with the model the namespace was created with. Nothing was written. |
+| `MemoryUnavailable` | The embedder or the memory adapter failed, or the call took longer than the memory's timeout. In a run, the model gets the error `memory_unavailable` instead. | Check the embedder and the database. |
+| `MemoryIdExists` | A `MemoryPort` refuses a model's write because the id belongs to another run or to your code. The model gets the error `memory_id_exists`. | A custom adapter raises it for such a write. Nothing to do in your code. |
+| `JournalError` | The journal is invalid or replay disagrees with it, for example after an SDK upgrade. | Do not retry. Keep the journal for diagnosis. |
+| `JournalIncompatible` | `resume`, `approve`, `deny` or `close_run` on an unfinished run with journal version 0, which no store of this release writes. A `JournalError`. | Start a new run. `get` still reads the old one. |
+| `CoreDefect` | The native core panicked or returned data the SDK cannot read. | Report a bug. The run stays in the store. |
+
+## Invalid arguments
+
+Arguments that are wrong in themselves are rejected when you construct the object, with the language's own errors rather than a `HawserAgentsError`:
+
+- Python raises `ValueError` or `TypeError`: a non-positive `tool_timeout_s`, `max_in_flight` below 1, a `tenant_run_cap` below 1 or not an integer, an invalid MCP server name or URL, a `capture_content` that is not a bool, an unsupported tool annotation, a `fallback_scan_max_rows` below 1, and memory calls outside their size limits.
+- TypeScript throws `RangeError` or `TypeError`: a non-positive `toolTimeoutS` or `maxInFlight`, a `tenantRunCap` below 1 or not an integer, an invalid MCP server name or URL, a `captureContent` that is not a boolean, an invalid `actor`, a `fallbackScanMaxRows` below 1, and memory calls outside their size limits.

@@ -1,0 +1,12 @@
+{"agent":{"instructions":"Answer briefly.","model":"test-model","name":"assistant","tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},{"description":"Return the text unchanged","name":"echo","parameters":{"properties":{"text":{"type":"string"}},"required":["text"],"type":"object"}}]},"input":"Add 1 and 2, echo hi, then add 3 and 4.","run_id":"parallel_tools","seq":0,"type":"run_started","v":0}
+{"seq":1,"type":"model_called","v":0}
+{"effect":1,"response":{"content":[{"text":"Running three tools.","type":"text"},{"arguments":{"a":1,"b":2},"id":"call_1","name":"add","type":"tool_call"},{"arguments":{"text":"hi"},"id":"call_2","name":"echo","type":"tool_call"},{"arguments":{"a":3,"b":4},"id":"call_3","name":"add","type":"tool_call"}]},"seq":2,"type":"model_responded","v":0}
+{"call_id":"call_1","seq":3,"tool":"add","type":"tool_called","v":0}
+{"call_id":"call_2","seq":4,"tool":"echo","type":"tool_called","v":0}
+{"call_id":"call_3","seq":5,"tool":"add","type":"tool_called","v":0}
+{"effect":5,"output":7,"seq":6,"type":"tool_returned","v":0}
+{"effect":3,"output":3,"seq":7,"type":"tool_returned","v":0}
+{"effect":4,"output":{"text":"hi"},"seq":8,"type":"tool_returned","v":0}
+{"seq":9,"type":"model_called","v":0}
+{"effect":9,"response":{"content":[{"text":"3, hi, 7.","type":"text"}]},"seq":10,"type":"model_responded","v":0}
+{"output":"3, hi, 7.","seq":11,"type":"run_completed","v":0}

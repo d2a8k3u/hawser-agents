@@ -1,0 +1,58 @@
+import type { RunResult } from "./result.ts";
+import { closeRun, decideRun, readRun, resumeRun, treeRunIds } from "./runner.ts";
+import { closeServers, type RunRoot } from "./tree-wiring.ts";
+import { DEFAULT_TENANT } from "./stores/store.ts";
+
+export type TenantOptions = { readonly tenant?: string };
+
+export type CancelOptions = TenantOptions & { readonly signal?: AbortSignal };
+
+export type RunOptions = CancelOptions & { readonly runId?: string; readonly memoryNamespace?: string };
+
+export type DecisionOptions = CancelOptions & { readonly actor?: string };
+
+export type DenyOptions = DecisionOptions & { readonly reason?: string };
+
+export class TreeRuns {
+  readonly #root: RunRoot;
+
+  constructor(root: RunRoot) {
+    this.#root = root;
+  }
+
+  async resume(runId: string, { tenant = DEFAULT_TENANT, signal }: CancelOptions = {}): Promise<RunResult> {
+    return resumeRun(this.#root, tenant, runId, signal);
+  }
+
+  async approve(
+    runId: string,
+    callId: string,
+    { tenant = DEFAULT_TENANT, actor, signal }: DecisionOptions = {},
+  ): Promise<RunResult> {
+    return decideRun(this.#root, tenant, runId, { callId, approved: true, actor }, signal);
+  }
+
+  async deny(
+    runId: string,
+    callId: string,
+    { reason, tenant = DEFAULT_TENANT, actor, signal }: DenyOptions = {},
+  ): Promise<RunResult> {
+    return decideRun(this.#root, tenant, runId, { callId, approved: false, reason, actor }, signal);
+  }
+
+  async get(runId: string, { tenant = DEFAULT_TENANT }: TenantOptions = {}): Promise<RunResult> {
+    return readRun(this.#root, tenant, runId);
+  }
+
+  async closeRun(runId: string, { tenant = DEFAULT_TENANT, actor, signal }: DecisionOptions = {}): Promise<RunResult> {
+    return closeRun(this.#root, tenant, runId, actor, signal);
+  }
+
+  async treeRunIds(runId: string, { tenant = DEFAULT_TENANT }: TenantOptions = {}): Promise<readonly string[]> {
+    return treeRunIds(this.#root, tenant, runId);
+  }
+
+  async close(): Promise<void> {
+    await closeServers(this.#root);
+  }
+}

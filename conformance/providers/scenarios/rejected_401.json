@@ -1,0 +1,24 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "rejected_401",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {}
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"http": {"status": 401, "headers": {}, "body_file": "anthropic-error-authentication.json"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "suspended",
+    "reason": "provider_rejected",
+    "tool_invocations": {}
+  }
+}

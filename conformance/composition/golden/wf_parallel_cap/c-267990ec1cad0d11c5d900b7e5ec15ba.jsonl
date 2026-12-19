@@ -1,0 +1,4 @@
+{"agent":{"instructions":"Answer with one word.","model":"gpt-5.5","name":"writer","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]},"agents":{},"input":"Name one tea.","lineage":{"budget":{"model_calls":24,"steps":11,"tool_calls_per_tool":10},"depth":1,"effect":9,"hops":0,"parent":"wf_parallel_cap"},"run_id":"c-267990ec1cad0d11c5d900b7e5ec15ba","seq":0,"tenant":"acme","type":"run_started","v":2}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":2}
+{"effect":1,"response":{"content":[{"text":"Rooibos","type":"text"}],"usage":{"estimated":true,"input_tokens":31,"output_tokens":22}},"seq":2,"type":"model_responded","v":2}
+{"output":"Rooibos","seq":3,"type":"run_completed","v":2}

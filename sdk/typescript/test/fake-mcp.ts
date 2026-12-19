@@ -1,0 +1,391 @@
+import { appendFileSync, readFileSync } from "node:fs";
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import type { AddressInfo } from "node:net";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
+
+export type Message = Record<string, unknown>;
+
+export type Fault =
+  | "drop"
+  | "exit"
+  | "hang"
+  | "malformed"
+  | "oversize"
+  | "oversize_line"
+  | "deep"
+  | "gzip"
+  | "non_finite"
+  | "invalid_arguments"
+  | "lone_surrogate_text"
+  | "lone_surrogate_error_text"
+  | "lone_surrogate_key"
+  | "echo_authorization";
+
+export type Script = {
+  tools: Message[];
+  readonly faults?: Readonly<Record<string, Fault>>;
+  readonly delayMs?: number;
+  readonly legacy?: boolean;
+  readonly ttlMs?: number;
+  readonly pageSize?: number;
+  readonly sse?: boolean;
+  readonly redirectTo?: string;
+  readonly texts?: Readonly<Record<string, string>>;
+};
+
+export type FakeRecord = {
+  readonly id?: unknown;
+  readonly method?: unknown;
+  readonly params?: Message;
+  readonly headers?: IncomingHttpHeaders;
+  readonly event?: "started" | "closed";
+  readonly pid?: number;
+  readonly env?: readonly string[];
+};
+
+type Answer = { readonly reply: Message | undefined; readonly fault?: Fault };
+
+const PROTOCOL_VERSION = "2026-07-28";
+const META_VERSION = "io.modelcontextprotocol/protocolVersion";
+const META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
+const TOOLS_CALL = "tools/call";
+const TOOLS_LIST = "tools/list";
+const DISCOVER = "server/discover";
+const METHOD_NOT_FOUND = -32601;
+const INVALID_PARAMS = -32602;
+const HEADER_MISMATCH = -32020;
+const UNSUPPORTED_VERSION = -32022;
+const OVERSIZED_TEXT_BYTES = 1024 * 1024 + 1;
+const OVERSIZED_LINE_TEXT_BYTES = 2 * 1024 * 1024 + 1;
+const DEEP_NESTING_LEVELS = 200;
+const FINITE_SCORE = '"score":0';
+const OVERFLOWING_SCORE = '"score":1e400';
+const TEXT_WITH_LONE_SURROGATE = "a\ud800b";
+const HANG_MS = 30_000;
+const LOOPBACK_HOST = "127.0.0.1";
+const SILENT_FAULTS: ReadonlySet<Fault> = new Set(["drop", "exit", "hang"]);
+export const CHILD_EXIT_CODE = 3;
+
+export function textTool(name: string, description = "Find documents"): Message {
+  return { name, description, inputSchema: { type: "object", properties: { q: { type: "string" } } } };
+}
+
+function resultOf(id: unknown, result: Message): Message {
+  return { jsonrpc: "2.0", id, result: { resultType: "complete", ...result } };
+}
+
+function errorOf(id: unknown, code: number, message: string): Message {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+function textResult(id: unknown, text: string): Message {
+  return resultOf(id, { content: [{ type: "text", text }] });
+}
+
+function isMessage(value: unknown): value is Message {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function speaksCurrentProtocol(meta: unknown): boolean {
+  return (
+    isMessage(meta) &&
+    meta[META_VERSION] === PROTOCOL_VERSION &&
+    isMessage(meta[META_CAPABILITIES]) &&
+    Object.keys(meta[META_CAPABILITIES]).length === 0
+  );
+}
+
+function page(script: Script, id: unknown, cursor: unknown): Message {
+  const first = typeof cursor === "string" ? Number(cursor) : 0;
+  const size = script.pageSize ?? script.tools.length;
+  const listed: Message = {
+    tools: script.tools.slice(first, first + size),
+    ttlMs: script.ttlMs ?? 0,
+    cacheScope: "public",
+  };
+  if (first + size < script.tools.length) {
+    listed.nextCursor = String(first + size);
+  }
+  return resultOf(id, listed);
+}
+
+function nested(levels: number): unknown {
+  return JSON.parse("[".repeat(levels) + "]".repeat(levels)) as unknown;
+}
+
+function called(script: Script, id: unknown, params: Message, authorization: string): Answer {
+  const name = params.name;
+  if (!script.tools.some((tool) => tool.name === name)) {
+    return { reply: errorOf(id, INVALID_PARAMS, `Unknown tool: ${String(name)}`) };
+  }
+  const fault = script.faults?.[String(name)];
+  if (fault !== undefined && SILENT_FAULTS.has(fault)) {
+    return { reply: undefined, fault };
+  }
+  switch (fault) {
+    case "malformed":
+      return { reply: resultOf(id, { content: 42 }) };
+    case "oversize":
+      return { reply: textResult(id, "x".repeat(OVERSIZED_TEXT_BYTES)) };
+    case "oversize_line":
+      return { reply: textResult(id, "x".repeat(OVERSIZED_LINE_TEXT_BYTES)) };
+    case "deep":
+      return { reply: resultOf(id, { content: [], structuredContent: nested(DEEP_NESTING_LEVELS) }) };
+    case "invalid_arguments":
+      return { reply: errorOf(id, INVALID_PARAMS, "Invalid params") };
+    case "lone_surrogate_text":
+      return { reply: textResult(id, TEXT_WITH_LONE_SURROGATE) };
+    case "lone_surrogate_error_text":
+      return { reply: resultOf(id, { content: [{ type: "text", text: TEXT_WITH_LONE_SURROGATE }], isError: true }) };
+    case "lone_surrogate_key":
+      return { reply: resultOf(id, { structuredContent: { [TEXT_WITH_LONE_SURROGATE]: 1 } }) };
+    case "gzip":
+      return { reply: textResult(id, "inflated"), fault };
+    case "non_finite":
+      return { reply: resultOf(id, { content: [], structuredContent: { score: 0 } }), fault };
+    case "echo_authorization":
+      return { reply: textResult(id, authorization) };
+    default:
+      return { reply: textResult(id, script.texts?.[String(name)] ?? JSON.stringify(params.arguments ?? {})) };
+  }
+}
+
+function answer(script: Script, message: Message, authorization = ""): Answer {
+  if (!("id" in message)) {
+    return { reply: undefined };
+  }
+  const { id, method, params } = message;
+  if (script.legacy === true) {
+    return { reply: errorOf(id, METHOD_NOT_FOUND, "Method not found") };
+  }
+  if (!isMessage(params) || !speaksCurrentProtocol(params._meta)) {
+    return { reply: errorOf(id, UNSUPPORTED_VERSION, "Unsupported protocol version") };
+  }
+  switch (method) {
+    case DISCOVER:
+      return {
+        reply: resultOf(id, {
+          supportedVersions: [PROTOCOL_VERSION],
+          capabilities: { tools: {} },
+          ttlMs: script.ttlMs ?? 0,
+          cacheScope: "public",
+        }),
+      };
+    case TOOLS_LIST:
+      return { reply: page(script, id, params.cursor) };
+    case TOOLS_CALL:
+      return called(script, id, params, authorization);
+    default:
+      return { reply: errorOf(id, METHOD_NOT_FOUND, "Method not found") };
+  }
+}
+
+function recorded(message: Message): FakeRecord {
+  const { _meta: _protocolMeta, ...visible } = isMessage(message.params) ? message.params : {};
+  return { id: message.id, method: message.method, params: visible };
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function send(response: ServerResponse, status: number, contentType: string, payload: string): void {
+  response.writeHead(status, { "content-type": contentType, "content-length": Buffer.byteLength(payload) });
+  response.end(payload);
+}
+
+function sendJson(response: ServerResponse, status: number, message: Message): void {
+  send(response, status, "application/json", JSON.stringify(message));
+}
+
+function sendGzipped(response: ServerResponse, message: Message): void {
+  const payload = gzipSync(JSON.stringify(message));
+  response.writeHead(200, {
+    "content-type": "application/json",
+    "content-encoding": "gzip",
+    "content-length": payload.byteLength,
+  });
+  response.end(payload);
+}
+
+function sendEventStream(response: ServerResponse, reply: Message): void {
+  const progress = { jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } };
+  const events = Buffer.from(
+    `event: message\r\ndata: ${JSON.stringify(progress)}\r\n\r\n` +
+      ": keep-alive\r\n\r\n" +
+      `event: message\ndata: ${JSON.stringify(reply)}\n\n`,
+  );
+  const midpoint = Math.floor(events.byteLength / 2);
+  response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+  response.write(events.subarray(0, midpoint));
+  response.end(events.subarray(midpoint));
+}
+
+async function clientStays(response: ServerResponse, ms: number): Promise<boolean> {
+  const waited = new AbortController();
+  const left = new Promise<boolean>((resolve) => {
+    response.once("close", () => resolve(false));
+  });
+  try {
+    return await Promise.race([sleep(ms, true, { signal: waited.signal }), left]);
+  } finally {
+    waited.abort();
+  }
+}
+
+export class FakeMcpHttp {
+  readonly script: Script;
+  readonly records: FakeRecord[] = [];
+  readonly #server: Server;
+  #inFlight = 0;
+  #maxConcurrency = 0;
+
+  private constructor(script: Script) {
+    this.script = script;
+    this.#server = createServer((request, response) => {
+      this.#serve(request, response).catch((error: unknown) => {
+        response.destroy(error instanceof Error ? error : new Error(String(error)));
+      });
+    });
+  }
+
+  static async start(script: Script): Promise<FakeMcpHttp> {
+    const fake = new FakeMcpHttp(script);
+    await new Promise<void>((resolve, reject) => {
+      fake.#server.once("error", reject);
+      fake.#server.listen(0, LOOPBACK_HOST, () => resolve());
+    });
+    return fake;
+  }
+
+  get url(): string {
+    return `http://${LOOPBACK_HOST}:${(this.#server.address() as AddressInfo).port}/mcp`;
+  }
+
+  get maxConcurrency(): number {
+    return this.#maxConcurrency;
+  }
+
+  async close(): Promise<void> {
+    this.#server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => this.#server.close((error) => (error ? reject(error) : resolve())));
+  }
+
+  async #serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const message = JSON.parse(await readBody(request)) as Message;
+    const headers = request.headers;
+    this.records.push({ ...recorded(message), headers });
+    if (this.script.legacy === true) {
+      send(response, 404, "text/plain", "Not Found");
+      return;
+    }
+    if (this.script.redirectTo !== undefined) {
+      response.writeHead(307, { location: this.script.redirectTo, "content-length": 0 });
+      response.end();
+      return;
+    }
+    if (headers["mcp-protocol-version"] !== PROTOCOL_VERSION || headers["mcp-method"] !== message.method) {
+      sendJson(response, 400, errorOf(message.id, HEADER_MISMATCH, "Header mismatch"));
+      return;
+    }
+    const answered = answer(this.script, message, headers.authorization ?? "");
+    if (message.method !== TOOLS_CALL) {
+      await this.#reply(response, answered);
+      return;
+    }
+    this.#inFlight += 1;
+    this.#maxConcurrency = Math.max(this.#maxConcurrency, this.#inFlight);
+    try {
+      await this.#reply(response, answered);
+    } finally {
+      this.#inFlight -= 1;
+    }
+  }
+
+  async #reply(response: ServerResponse, answered: Answer): Promise<void> {
+    if (answered.fault === "drop") {
+      response.destroy();
+      return;
+    }
+    const waitedMs = answered.fault === "hang" ? HANG_MS : (this.script.delayMs ?? 0);
+    if (waitedMs > 0 && !(await clientStays(response, waitedMs))) {
+      this.records.push({ event: "closed" });
+      return;
+    }
+    if (answered.fault === "hang") {
+      response.destroy();
+    } else if (answered.reply === undefined) {
+      send(response, 202, "application/json", "");
+    } else if (answered.fault === "gzip") {
+      sendGzipped(response, answered.reply);
+    } else if (answered.fault === "non_finite") {
+      send(response, 200, "application/json", JSON.stringify(answered.reply).replace(FINITE_SCORE, OVERFLOWING_SCORE));
+    } else if (this.script.sse === true) {
+      sendEventStream(response, answered.reply);
+    } else {
+      sendJson(response, 200, answered.reply);
+    }
+  }
+}
+
+async function serveStdio(script: Script, logPath: string): Promise<void> {
+  const record = (entry: FakeRecord): void => appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
+  const serve = async (message: Message): Promise<void> => {
+    const answered = answer(script, message);
+    if (answered.fault === "exit") {
+      process.exit(CHILD_EXIT_CODE);
+    }
+    if (answered.reply === undefined) {
+      return;
+    }
+    await sleep(script.delayMs ?? 0);
+    process.stdout.write(`${JSON.stringify(answered.reply)}\n`);
+  };
+  record({ event: "started", pid: process.pid, env: Object.keys(process.env).sort() });
+  for await (const line of createInterface({ input: process.stdin })) {
+    const message = JSON.parse(line) as Message;
+    record(recorded(message));
+    void serve(message);
+  }
+}
+
+async function serveHttp(script: Script): Promise<void> {
+  const fake = await FakeMcpHttp.start(script);
+  process.once("SIGTERM", () => {
+    process.stdout.write(`max_concurrency ${fake.maxConcurrency}\n`, () => {
+      fake.close().then(
+        () => process.exit(0),
+        (error: unknown) => {
+          console.error(`fake MCP close failed: ${String(error)}`);
+          process.exit(1);
+        },
+      );
+    });
+  });
+  console.log(`listening ${fake.url}`);
+}
+
+function readScript(path: string): Script {
+  return JSON.parse(readFileSync(path, "utf8")) as Script;
+}
+
+if (import.meta.main) {
+  const [first, second] = process.argv.slice(2);
+  if (first === "http") {
+    await serveHttp(readScript(second));
+  } else {
+    await serveStdio(readScript(first), second);
+  }
+}

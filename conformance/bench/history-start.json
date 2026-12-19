@@ -1,0 +1,21 @@
+{
+  "type": "start",
+  "run_id": "history",
+  "agent": {
+    "name": "assistant",
+    "model": "test-model",
+    "instructions": "Answer briefly.",
+    "tools": [
+      {
+        "name": "echo",
+        "description": "Return the text unchanged",
+        "parameters": {
+          "type": "object",
+          "properties": {"text": {"type": "string"}},
+          "required": ["text"]
+        }
+      }
+    ]
+  },
+  "input": "Echo everything."
+}

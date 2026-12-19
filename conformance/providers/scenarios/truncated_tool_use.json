@@ -1,0 +1,34 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "truncated_tool_use",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "What is 2 + 3?"
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {}, "body": "{\"id\":\"msg_conformance_3\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-haiku-4-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_add\",\"name\":\"add\",\"input\":{\"a\":2}}],\"stop_reason\":\"max_tokens\",\"stop_sequence\":null,\"stop_details\":null,\"usage\":{\"input_tokens\":96,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":8}}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "stopped",
+    "reason": "output_truncated",
+    "tool_invocations": {}
+  }
+}

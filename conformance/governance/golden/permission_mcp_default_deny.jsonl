@@ -1,0 +1,9 @@
+{"agent":{"instructions":"Answer briefly.","mcp_servers":["docs"],"model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},{"description":"Search the documentation","mcp":{"server":"docs","tool":"search"},"parameters":{"properties":{"query":{"type":"string"}},"required":["query"],"type":"object"}}]},"input":"Look up the rate limits and add 2 and 3.","run_id":"permission_mcp_default_deny","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"query":"rate limits"},"id":"call_search","name":"docs__search","type":"tool_call"},{"arguments":{"a":2,"b":3},"id":"call_add","name":"add","type":"tool_call"}],"usage":{"estimated":true,"input_tokens":91,"output_tokens":69}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"call_search","seq":3,"tool":"docs__search","type":"tool_denied","v":1}
+{"call_id":"call_add","seq":4,"tool":"add","type":"tool_called","v":1}
+{"effect":4,"output":5,"seq":5,"type":"tool_returned","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":6,"type":"model_called","v":1}
+{"effect":6,"response":{"content":[{"text":"2 + 3 = 5. Search is not permitted.","type":"text"}],"usage":{"estimated":true,"input_tokens":200,"output_tokens":31}},"seq":7,"type":"model_responded","v":1}
+{"output":"2 + 3 = 5. Search is not permitted.","seq":8,"type":"run_completed","v":1}

@@ -1,0 +1,214 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MATURIN_VERSION: v1.16.0
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust-toolchain: ${{ steps.toolchain.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check_versions.py --tag "$GITHUB_REF_NAME"
+      - id: toolchain
+        run: >-
+          python3 -c 'import tomllib; print("channel=" + tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])'
+          >>"$GITHUB_OUTPUT"
+
+  wheels:
+    name: wheel (${{ matrix.os }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, manylinux: "2_28" }
+          - { os: ubuntu-24.04-arm, manylinux: "2_28" }
+          - { os: macos-15, manylinux: "off" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          working-directory: sdk/python
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          rust-toolchain: ${{ needs.version.outputs.rust-toolchain }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: python-wheel-${{ matrix.os }}
+          path: sdk/python/dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          working-directory: sdk/python
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: python-sdist
+          path: sdk/python/dist/*.tar.gz
+          if-no-files-found: error
+
+  addons:
+    name: addon (${{ matrix.target }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, glibc: "2.17" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, glibc: "2.17" }
+          - { os: macos-15, target: aarch64-apple-darwin, glibc: "" }
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdk/typescript
+    env:
+      TARGET: ${{ matrix.target }}
+      MAX_GLIBC: ${{ matrix.glibc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add "$TARGET"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build:native -- --target "$TARGET" ${MAX_GLIBC:+--use-napi-cross}
+      - name: Check that the addon needs at most glibc ${{ matrix.glibc }}
+        if: matrix.glibc != ''
+        run: |
+          needed="$(objdump -T native/hawser_agents_native.*.node | grep -o 'GLIBC_[0-9][0-9.]*' | sort -uV | tail -n 1)"
+          highest="$(printf '%s\nGLIBC_%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -n 1)"
+          if [[ "$highest" != "GLIBC_$MAX_GLIBC" ]]; then
+            echo "the addon needs $needed, above glibc $MAX_GLIBC"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: addon-${{ matrix.target }}
+          path: |
+            sdk/typescript/native/binding.cjs
+            sdk/typescript/native/hawser_agents_native.*.node
+          if-no-files-found: error
+
+  publish-pypi:
+    needs: [wheels, sdist, addons]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/hawser-agents/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: python-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          skip-existing: true
+
+  publish-npm:
+    needs: [wheels, sdist, addons]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/hawser-agents
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: addon-*
+          path: sdk/typescript/artifacts
+          merge-multiple: true
+      - name: Put each addon into its platform package
+        run: |
+          mkdir -p native
+          cp artifacts/binding.cjs native/
+          for binary in artifacts/hawser_agents_native.*.node; do
+            platform="${binary#artifacts/hawser_agents_native.}"
+            cp "$binary" "npm/${platform%.node}/"
+          done
+          for manifest in npm/*/package.json; do
+            main="$(node -p 'require(process.argv[1]).main' "./$manifest")"
+            if [[ ! -f "$(dirname "$manifest")/$main" ]]; then
+              echo "$manifest names $main, which no build produced"
+              exit 1
+            fi
+          done
+      - name: Depend on the platform packages
+        run: |
+          for manifest in npm/*/package.json; do
+            name="$(node -p 'require(process.argv[1]).name' "./$manifest")"
+            npm pkg set "optionalDependencies.$name=${GITHUB_REF_NAME#v}"
+          done
+      - name: Publish the platform packages, then the main package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          publish() {
+            local dir="$1" name version
+            name="$(node -p 'require(process.argv[1]).name' "$dir/package.json")"
+            version="$(node -p 'require(process.argv[1]).version' "$dir/package.json")"
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published"
+              return
+            fi
+            npm publish "$dir" --provenance --access public
+          }
+          for dir in ./npm/*/; do
+            publish "${dir%/}"
+          done
+          publish .

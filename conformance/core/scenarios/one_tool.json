@@ -1,0 +1,31 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "one_tool",
+    "agent": {
+      "name": "assistant",
+      "model": "test-model",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        }
+      ]
+    },
+    "input": "What is 2 + 3?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_1", "name": "add", "arguments": {"a": 2, "b": 3}}]},
+    {"content": [{"type": "text", "text": "2 + 3 = 5."}]}
+  ],
+  "expect": {
+    "output": "2 + 3 = 5.",
+    "tool_invocations": {"call_1": 1}
+  }
+}
