@@ -198,8 +198,6 @@ jobs:
             npm pkg set "optionalDependencies.$name=${GITHUB_REF_NAME#v}"
           done
       - name: Publish the platform packages, then the main package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           publish() {
             local dir="$1" name version
