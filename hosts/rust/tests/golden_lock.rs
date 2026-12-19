@@ -76,7 +76,7 @@ fn with_new_goldens_locks_a_new_golden_and_keeps_the_locked_ones() {
 }
 
 #[test]
-fn with_new_goldens_refuses_a_changed_golden_and_one_it_cannot_version() {
+fn with_new_goldens_refuses_goldens_it_cannot_lock() {
     let committed = lock(&format!(
         "1 {FIRST_DIGEST} conformance/core/golden/first.jsonl\n"
     ));
@@ -85,6 +85,7 @@ fn with_new_goldens_refuses_a_changed_golden_and_one_it_cannot_version() {
         ("core/golden/first.jsonl", FIRST_CHANGED),
         ("core/golden/second.jsonl", SECOND),
         ("core/golden/third.jsonl", UNVERSIONED),
+        ("core/golden/with space.jsonl", SECOND),
     ]));
 
     assert_eq!(
@@ -97,6 +98,9 @@ fn with_new_goldens_refuses_a_changed_golden_and_one_it_cannot_version() {
             },
             LockProblem::Unversioned {
                 path: "core/golden/third.jsonl".to_owned(),
+            },
+            LockProblem::Unlockable {
+                path: "core/golden/with space.jsonl".to_owned(),
             },
         ])
     );
@@ -146,6 +150,17 @@ fn parse_rejects_a_line_that_is_not_version_digest_path() {
             2,
         ),
         (format!("1 {FIRST_DIGEST} core/golden/a.jsonl\n"), 1),
+        (
+            format!("1 {} conformance/core/golden/a.jsonl\n", &FIRST_DIGEST[1..]),
+            1,
+        ),
+        (
+            format!(
+                "1 {} conformance/core/golden/a.jsonl\n",
+                FIRST_DIGEST.to_uppercase()
+            ),
+            1,
+        ),
     ] {
         let parsed = GoldenLock::parse(&text);
 
