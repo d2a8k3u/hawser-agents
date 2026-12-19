@@ -10,8 +10,8 @@ use hawser_agents_host_rust::{
     GOVERNED_TOOL_RESULT_FIXTURE, HistorySetup, ModelEntry, NextInput, ProviderCodec, Reason,
     Scenario, Suite, ToolCall, TreeDrive, bench_fixture, bless, check, child_start,
     composition_goldens, conformance_dir, drive, drive_tree, fixture_tool, golden_path,
-    governance_golden_path, governed_step_model_result, providers_golden_path, records, tree_step,
-    tree_tool_result, workflow_step,
+    governance_golden_path, governed_step_model_result, is_golden, providers_golden_path, records,
+    tree_step, tree_tool_result, workflow_step,
 };
 use serde_json::{Value, json};
 
@@ -873,12 +873,13 @@ fn records_reach_min_bytes_minimally() {
 #[test]
 fn every_scenario_has_goldens_and_every_golden_a_scenario() {
     for suite in Suite::ALL {
-        let goldens: BTreeSet<String> =
-            fs::read_dir(conformance_dir().join(suite.golden_relative_dir()))
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
-                .collect();
+        let goldens_dir = suite.golden_relative_dir();
+        let goldens: BTreeSet<String> = fs::read_dir(conformance_dir().join(&goldens_dir))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir() || is_golden(&goldens_dir.join(path.file_name().unwrap())))
+            .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
         let scenarios: BTreeSet<String> = suite.scenario_names().unwrap().into_iter().collect();
 
         assert_eq!(scenarios, goldens, "{suite:?}");
