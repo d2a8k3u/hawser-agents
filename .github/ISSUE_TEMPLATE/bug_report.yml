@@ -1,0 +1,51 @@
+name: Bug report
+description: hawser-agents returns a wrong result, raises an unexpected error or loses a run.
+labels: [bug]
+body:
+  - type: dropdown
+    id: sdk
+    attributes:
+      label: SDK
+      options:
+        - Python
+        - TypeScript
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: hawser-agents version
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime and platform
+      description: Python or Node.js version, operating system and CPU architecture.
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider and model
+      description: For example `openai:gpt-5.5`, or the local model server you use.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: The smallest code that shows the problem. Leave out API keys and personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: The output, the run's status and reason, or the error with its class and message.
+    validations:
+      required: true
