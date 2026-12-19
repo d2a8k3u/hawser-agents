@@ -71,13 +71,25 @@ scripts/package-check.sh
 scripts/upgrade-check.sh --pg-dsn-env HAWSER_AGENTS_PG_DSN
 ```
 
-`package-check.sh` builds the wheel and the npm packages, installs them in a scratch directory and runs the quickstart examples against a fake provider. `upgrade-check.sh` checks that no golden journal changed against `conformance/golden-lock.txt`, and that the store fixtures in `conformance/stores` migrate with both SDKs and their runs still read back.
+`package-check.sh` builds the wheel and the npm packages, installs them in a scratch directory and runs the quickstart examples against a fake provider. `upgrade-check.sh` replays every golden journal in Rust, Python and TypeScript, checks the goldens against `conformance/golden-lock.txt`, and migrates the store fixtures in `conformance/stores` with both SDKs and reads their runs back.
 
 ## Keep the SDKs in step
 
 The public API of both SDKs is the same, with each language's naming. `scripts/check_parity.py` compares the two, and `scripts/parity-exceptions.txt` lists the intended differences with a reason each. The scenarios in `conformance/` replay in both SDKs and must produce the golden journals byte for byte.
 
 The docs in `docs/` cover both SDKs. The doc tests compile every Python block, type-check every TypeScript block, run the composition examples against a fake provider and check every relative link.
+
+## Add a conformance scenario
+
+A scenario is one JSON file in `conformance/<suite>/scenarios/`, where the suite is `core`, `providers`, `governance` or `composition`; start from a scenario of the same suite. The Rust host and both SDKs find it there and replay it. Then write its golden journals:
+
+```
+cargo run -p hawser-agents-host-rust --bin bless
+```
+
+`bless` drives every scenario, checks its `expect` block, writes the golden journals and adds a line for each new golden to `conformance/golden-lock.txt`. It also rewrites the bench fixtures in `conformance/bench`. Commit the scenario with its goldens and lock lines.
+
+A golden that is in the lock never changes. Replay compares a resumed run with its journal byte for byte, so a changed golden means that unfinished runs of earlier releases stop resuming. `bless` refuses such a change and writes nothing. When the change is intended, delete the golden's line from `golden-lock.txt`, run `bless` again, and start the changelog entry with the step that keeps users' runs working.
 
 ## Live checks
 
