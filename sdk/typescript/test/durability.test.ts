@@ -37,7 +37,7 @@ import { temporaryDirectory } from "./temporary-directory.ts";
 const CHILD_ENTRY = fileURLToPath(new URL("./crash-child.ts", import.meta.url));
 const PG_TEST_SCRIPT = fileURLToPath(new URL("../../../scripts/pg-test.sh", import.meta.url));
 const OUTAGE_CONTAINER = "hawser-agents-pg-outage-ts";
-const OUTAGE_PORT = "55434";
+const OUTAGE_PORT = "31434";
 const EXTERNAL_COMMAND_BUDGET_MS = 60_000;
 const OUTAGE_UNAVAILABLE_BUDGET_MS = 30_000;
 const execFileBounded = promisify(execFile);
