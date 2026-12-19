@@ -28,6 +28,8 @@ Each message is an object with `event`, `level` (`"debug"`, `"info"` or `"warn"`
 
 The fields are `tenant`, `run_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `pointer`, `child_run_id`, `namespace` and `step`. Every event carries `tenant`.
 
+The levels below are Python's; the TypeScript `level` of a `warning` event is `"warn"`.
+
 | Event | Level | When |
 | --- | --- | --- |
 | `model_retry` | info | A model call is retried (`attempt` above 0). |
