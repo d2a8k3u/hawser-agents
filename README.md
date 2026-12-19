@@ -1,8 +1,13 @@
 # hawser-agents
 
+[![PyPI](https://img.shields.io/pypi/v/hawser-agents)](https://pypi.org/project/hawser-agents/)
+[![npm](https://img.shields.io/npm/v/hawser-agents)](https://www.npmjs.com/package/hawser-agents)
+[![CI](https://github.com/d2a8k3u/hawser-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/d2a8k3u/hawser-agents/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/d2a8k3u/hawser-agents)](LICENSE)
+
 Run agents against OpenAI, Anthropic, Gemini or a local model and resume them after a crash, a restart or an approval. Every step of a run is written to a store before its effects start, so a run always continues from where it stopped.
 
-There is a Python and a TypeScript SDK with the same API, both built on one Rust core. Version 0.1.0 is a beta.
+There is a Python and a TypeScript SDK with the same API, both built on one Rust core.
 
 ## Install
 
@@ -18,6 +23,8 @@ npm install hawser-agents
 | Postgres store | `pip install "hawser-agents[postgres]"` | `npm install pg` |
 
 On other platforms, pip builds the Python package from source, which needs a Rust toolchain.
+
+Both SDKs are in beta. An upgrade can stop unfinished runs from resuming, so read the [changelog](CHANGELOG.md) before you update.
 
 ## Quickstart
 
