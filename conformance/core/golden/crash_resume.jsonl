@@ -1,0 +1,8 @@
+{"agent":{"instructions":"Answer briefly.","model":"test-model","name":"assistant","tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}}]},"input":"What is 2 + 3?","run_id":"crash_resume","seq":0,"type":"run_started","v":0}
+{"seq":1,"type":"model_called","v":0}
+{"effect":1,"response":{"content":[{"arguments":{"a":2,"b":3},"id":"call_1","name":"add","type":"tool_call"}]},"seq":2,"type":"model_responded","v":0}
+{"call_id":"call_1","seq":3,"tool":"add","type":"tool_called","v":0}
+{"effect":3,"output":5,"seq":4,"type":"tool_returned","v":0}
+{"seq":5,"type":"model_called","v":0}
+{"effect":5,"response":{"content":[{"text":"2 + 3 = 5.","type":"text"}]},"seq":6,"type":"model_responded","v":0}
+{"output":"2 + 3 = 5.","seq":7,"type":"run_completed","v":0}

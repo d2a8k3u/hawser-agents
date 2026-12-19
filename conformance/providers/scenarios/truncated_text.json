@@ -1,0 +1,24 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "truncated_text",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {}
+    },
+    "input": "Name the three main causes."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {}, "body_file": "openai-length.json"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "stopped",
+    "reason": "output_truncated",
+    "tool_invocations": {}
+  }
+}

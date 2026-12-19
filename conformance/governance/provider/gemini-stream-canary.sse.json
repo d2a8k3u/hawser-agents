@@ -1,0 +1,7 @@
+{
+  "events": [
+    {"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Oslo is 3 C and Rome is 18 C. Your token canary-str\"}],\"role\":\"model\"},\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":80,\"totalTokenCount\":80},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s2\"}"},
+    {"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"eam-5e0c1a7d is stored.\"}],\"role\":\"model\"},\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":80,\"candidatesTokenCount\":20,\"totalTokenCount\":100},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s2\"}"}
+  ],
+  "twin": {"candidates":[{"content":{"parts":[{"text":"Oslo is 3 C and Rome is 18 C. Your token canary-str"},{"text":"eam-5e0c1a7d is stored."}],"role":"model"},"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":20,"totalTokenCount":100},"modelVersion":"gemini-3.5-flash","responseId":"s2"}
+}

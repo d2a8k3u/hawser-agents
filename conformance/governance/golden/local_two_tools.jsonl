@@ -1,0 +1,10 @@
+{"agent":{"instructions":"Answer briefly.","model":"local:llama3","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":8192,"max_output_tokens":2048,"model":"llama3","provider":"local"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},{"description":"Return the text unchanged","name":"echo","parameters":{"properties":{"text":{"type":"string"}},"required":["text"],"type":"object"}}]},"input":"Add 2 and 3, then echo done.","run_id":"local_two_tools","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"llama3","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"a":2,"b":3},"id":"call_0","name":"add","type":"tool_call"},{"arguments":{"text":"done"},"id":"call_1","name":"echo","type":"tool_call"}],"stop":"end","usage":{"input_tokens":96,"output_tokens":42}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"call_0","seq":3,"tool":"add","type":"tool_called","v":1}
+{"call_id":"call_1","seq":4,"tool":"echo","type":"tool_called","v":1}
+{"effect":3,"output":5,"seq":5,"type":"tool_returned","v":1}
+{"effect":4,"output":{"text":"done"},"seq":6,"type":"tool_returned","v":1}
+{"attempt":0,"model":"llama3","seq":7,"type":"model_called","v":1}
+{"effect":7,"response":{"content":[{"text":"2 + 3 = 5, and the echo returned done.","type":"text"}],"stop":"end","usage":{"input_tokens":170,"output_tokens":14}},"seq":8,"type":"model_responded","v":1}
+{"output":"2 + 3 = 5, and the echo returned done.","seq":9,"type":"run_completed","v":1}

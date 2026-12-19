@@ -1,0 +1,32 @@
+schema_version: 2
+name: lead
+model: gpt-5.5
+instructions: Check the price list, delegate arithmetic, then answer briefly.
+mcp_servers:
+  - docs
+as_tools:
+  - agent: calculator
+    description: Ask the calculator one question
+permissions:
+  allow:
+    - tool: calculator
+    - tool: docs/*
+  deny: []
+agents:
+  calculator:
+    model: gpt-5.5
+    instructions: Use add, then answer with the sum.
+    tools:
+      - add
+    memory:
+      name: notes
+    permissions:
+      allow:
+        - tool: add
+      deny: []
+    budgets:
+      model_calls: 4
+      steps: 4
+  auditor:
+    model: gpt-5.5
+    instructions: Audit the answer.

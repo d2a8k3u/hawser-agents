@@ -1,0 +1,51 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "stream_gemini",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gemini-3.5-flash",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "get_weather",
+          "description": "Current weather for a city",
+          "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Weather in Oslo and Rome, then repeat my token."
+  },
+  "session": {
+    "stream": true,
+    "secrets": {"user": {"api_token": "canary-stream-5e0c1a7d"}}
+  },
+  "model": [
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Two cities, two calls.\",\"thought\":true}],\"role\":\"model\"},\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":40,\"totalTokenCount\":40},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s1\"}"},{"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Checking both.\"}],\"role\":\"model\"},\"index\":0}],\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s1\"}"}],
+        [{"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"fc_oslo\",\"name\":\"get_weather\",\"args\":{\"city\":\"Oslo\"}},\"thoughtSignature\":\"Q2hlY2tpbmcgYm90aCBjaXRpZXM=\"},{\"functionCall\":{\"id\":\"fc_rome\",\"name\":\"get_weather\",\"args\":{\"city\":\"Rome\"}}}],\"role\":\"model\"},\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":40,\"candidatesTokenCount\":22,\"thoughtsTokenCount\":8,\"totalTokenCount\":70},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s1\"}"}]
+    ]}},
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Oslo is 3 C and Rome is 18 C. Your token canary-str\"}],\"role\":\"model\"},\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":80,\"totalTokenCount\":80},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s2\"}"}],
+        [{"event":"message","data":"{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"eam-5e0c1a7d is stored.\"}],\"role\":\"model\"},\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":80,\"candidatesTokenCount\":20,\"totalTokenCount\":100},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"s2\"}"}]
+    ]}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "fc_oslo": {"output": {"city": "Oslo", "celsius": 3}},
+    "fc_rome": {"output": {"city": "Rome", "celsius": 18}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Oslo is 3 C and Rome is 18 C. Your token [REDACTED:api_token] is stored.",
+    "tool_invocations": {"fc_oslo": 1, "fc_rome": 1}
+  }
+}

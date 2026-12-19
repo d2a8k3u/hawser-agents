@@ -1,0 +1,31 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "tool_error",
+    "agent": {
+      "name": "assistant",
+      "model": "test-model",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "fail",
+          "description": "Fail with the given message",
+          "parameters": {
+            "type": "object",
+            "properties": {"message": {"type": "string"}},
+            "required": ["message"]
+          }
+        }
+      ]
+    },
+    "input": "Run the failing tool."
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_1", "name": "fail", "arguments": {"message": "disk full"}}]},
+    {"content": [{"type": "text", "text": "The tool failed: disk full."}]}
+  ],
+  "expect": {
+    "output": "The tool failed: disk full.",
+    "tool_invocations": {"call_1": 1}
+  }
+}

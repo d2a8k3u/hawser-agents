@@ -1,0 +1,44 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "permission_args",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        }
+      ],
+      "runtime": {},
+      "permissions": {
+        "allow": [{"tool": "add"}],
+        "deny": [{"tool": "add", "args": {"properties": {"b": {"enum": [0]}}, "required": ["b"]}}]
+      }
+    },
+    "input": "Add 2 and 3, then add 1 and 0."
+  },
+  "model": [
+    {"content": [
+      {"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}},
+      {"type": "tool_call", "id": "call_add_zero", "name": "add", "arguments": {"a": 1, "b": 0}}
+    ]},
+    {"content": [{"type": "text", "text": "2 + 3 = 5. Adding zero is not permitted."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5. Adding zero is not permitted.",
+    "tool_invocations": {"call_add": 1}
+  }
+}

@@ -1,0 +1,52 @@
+# Tracing and logs
+
+## Spans
+
+Spans go to OpenTelemetry. `tracer` defaults to the global tracer named `hawser_agents`. Each call to `run`, `stream`, `resume`, `approve`, `deny`, `get` or `close_run` produces an `invoke_agent {name}` span, with a `chat {model}` span per model call and an `execute_tool {tool}` span per tool call.
+
+Spans carry `gen_ai.*` attributes, token usage, `hawser_agents.tenant`, `hawser_agents.run_id` and `error.type` on failure. A tool span of an MCP tool adds `hawser_agents.mcp.server`, and a streamed model span adds `hawser_agents.stream`.
+
+A tree of agents is one trace. A child's `invoke_agent` span is a child of the parent's `execute_tool {tool}` span for the call that started it, and a handoff target's span sits under the source's `execute_tool handoff__NAME`. A workflow run produces `invoke_workflow {name}` with `hawser_agents.workflow.name`, and each step's `execute_tool` span carries `hawser_agents.workflow.step`. A memory tool span adds `hawser_agents.memory.namespace`, and a search span adds `hawser_agents.memory.fallback`, which is true when the approximate index returned too few facts and the SDK scanned exactly. Every span of the tree carries the tenant.
+
+## Captured content
+
+Spans and logs carry no prompts or tool data unless you set `capture_content=True` (`captureContent: true`). Then they include instructions, tool definitions, tool arguments and results, and the request and reply bodies, with registered secrets and marked fields already redacted (see [Journal](journal.md)). The request and reply bodies are the provider's native JSON, not the OpenTelemetry GenAI message schema. Turn it on only where the trace backend may hold that data.
+
+## Logs
+
+Python logs through the standard `logging` module, on the logger `hawser_agents`. The record message is the event name, and the fields are attributes on the record.
+
+TypeScript publishes each event on the `diagnostics_channel` named `hawser-agents.log`:
+
+```ts
+import { subscribe } from "node:diagnostics_channel";
+
+subscribe("hawser-agents.log", (message) => console.log(message));
+```
+
+Each message is an object with `event`, `level` (`"debug"`, `"info"` or `"warn"`) and the fields that apply.
+
+The fields are `tenant`, `run_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `pointer`, `child_run_id`, `namespace` and `step`. Every event carries `tenant`.
+
+| Event | Level | When |
+| --- | --- | --- |
+| `model_retry` | info | A model call is retried (`attempt` above 0). |
+| `model_fallback` | info | The next model in the chain is called. |
+| `history_trimmed` | info | Earlier reasoning was removed, and old messages were dropped if needed. |
+| `run_stopped`, `run_suspended` | warning | The run ended with that `reason`. |
+| `handoff_limit` | info | A run was stopped for handing over a conversation too often. |
+| `step_failed` | info | A workflow stopped because a step failed under `fail_fast`; `step` is the step id. |
+| `child_conflict` | warning | A run row with the id of a child exists but belongs to another parent, so it was not used; `child_run_id` says which. The parent gets the error `child_conflict`. |
+| `memory_unavailable` | warning | A memory call failed or timed out; `namespace` and `class` (the cause) say where. Never the text, vectors or metadata. |
+| `memory_search_fallback` | debug | A memory search fell back to an exact scan; see [Search behaviour](memory.md#search-behaviour). |
+| `run_closed` | info | `close_run` stopped an unfinished run. The actor is never logged. |
+| `tool_denied` | warning | A call was refused by `permissions`. |
+| `redaction_failed` | warning | A marked tool output could not be redacted; `tool` and `pointer` say where. |
+| `mcp_tool_dropped` | warning | A listed MCP tool was left out; `server`, `tool` and the problem say which. |
+| `mcp_server_restarted` | warning | A stdio server exited and is started again. |
+| `stream_consumer_stalled` | warning | A stream reader stopped reading for longer than the model call's timeout. |
+| `sdk_error` | warning | An SDK call raised; `class` is the error name. |
+| `tool_thread_running` | warning | Python only: a sync tool timed out and its thread is still running. |
+| `tool_task_running` | warning | Python only: an async tool was cancelled at its timeout and was still running a second later. |
+
+When a run stops with `handoff_limit` or `step_failed`, Python logs only that event, while TypeScript publishes it in addition to `run_stopped`.

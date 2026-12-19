@@ -1,0 +1,10 @@
+{"agent":{"instructions":"Answer briefly.","model":"local:llama3","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":8192,"max_output_tokens":2048,"model":"llama3","provider":"local"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Current weather for a city","name":"get_weather","parameters":{"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"}}]},"input":"Weather in Oslo and Rome, then repeat my token.","run_id":"stream_local","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"llama3","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"city":"Oslo"},"id":"call_0","name":"get_weather","type":"tool_call"},{"arguments":{"city":"Rome"},"id":"call_1","name":"get_weather","type":"tool_call"}],"stop":"end","usage":{"input_tokens":96,"output_tokens":42}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"call_0","seq":3,"tool":"get_weather","type":"tool_called","v":1}
+{"call_id":"call_1","seq":4,"tool":"get_weather","type":"tool_called","v":1}
+{"effect":3,"output":{"celsius":3,"city":"Oslo"},"seq":5,"type":"tool_returned","v":1}
+{"effect":4,"output":{"celsius":18,"city":"Rome"},"seq":6,"type":"tool_returned","v":1}
+{"attempt":0,"model":"llama3","seq":7,"type":"model_called","v":1}
+{"effect":7,"response":{"content":[{"text":"Oslo is 3 C and Rome is 18 C. Your token [REDACTED:api_token] is stored.","type":"text"}],"stop":"end","usage":{"input_tokens":80,"output_tokens":20}},"seq":8,"type":"model_responded","v":1}
+{"output":"Oslo is 3 C and Rome is 18 C. Your token [REDACTED:api_token] is stored.","seq":9,"type":"run_completed","v":1}

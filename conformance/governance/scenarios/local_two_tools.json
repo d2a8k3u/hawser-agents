@@ -1,0 +1,46 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "local_two_tools",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "local:llama3",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {"models": {"local:llama3": {"context_window": 8192, "max_output_tokens": 2048}}}
+    },
+    "input": "Add 2 and 3, then echo done."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"chatcmpl-local-1\",\"object\":\"chat.completion\",\"created\":1765362000,\"model\":\"llama3\",\"system_fingerprint\":\"b7120-local\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"add\",\"arguments\":\"{\\\"a\\\":2,\\\"b\\\":3}\"}},{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{\\\"text\\\":\\\"done\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":96,\"completion_tokens\":42,\"total_tokens\":138}}"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"chatcmpl-local-2\",\"object\":\"chat.completion\",\"created\":1765362002,\"model\":\"llama3\",\"system_fingerprint\":\"b7120-local\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"2 + 3 = 5, and the echo returned done.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":170,\"completion_tokens\":14,\"total_tokens\":184}}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5, and the echo returned done.",
+    "tool_invocations": {"call_0": 1, "call_1": 1}
+  }
+}

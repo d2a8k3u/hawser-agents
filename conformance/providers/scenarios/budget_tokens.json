@@ -1,0 +1,24 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "budget_tokens",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {"budgets": {"tokens": 200000}}
+    },
+    "input": "Summarise the attached report."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {}, "body_file": "anthropic-window-exceeded.json"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "stopped",
+    "reason": "budget_tokens",
+    "tool_invocations": {}
+  }
+}

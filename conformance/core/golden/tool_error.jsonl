@@ -1,0 +1,8 @@
+{"agent":{"instructions":"Answer briefly.","model":"test-model","name":"assistant","tools":[{"description":"Fail with the given message","name":"fail","parameters":{"properties":{"message":{"type":"string"}},"required":["message"],"type":"object"}}]},"input":"Run the failing tool.","run_id":"tool_error","seq":0,"type":"run_started","v":0}
+{"seq":1,"type":"model_called","v":0}
+{"effect":1,"response":{"content":[{"arguments":{"message":"disk full"},"id":"call_1","name":"fail","type":"tool_call"}]},"seq":2,"type":"model_responded","v":0}
+{"call_id":"call_1","seq":3,"tool":"fail","type":"tool_called","v":0}
+{"effect":3,"error":{"message":"disk full"},"seq":4,"type":"tool_returned","v":0}
+{"seq":5,"type":"model_called","v":0}
+{"effect":5,"response":{"content":[{"text":"The tool failed: disk full.","type":"text"}]},"seq":6,"type":"model_responded","v":0}
+{"output":"The tool failed: disk full.","seq":7,"type":"run_completed","v":0}

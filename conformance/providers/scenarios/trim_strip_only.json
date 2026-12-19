@@ -1,0 +1,38 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "trim_strip_only",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {
+        "models": {"claude-haiku-4-5": {"context_window": 430, "max_output_tokens": 1}},
+        "trim_margin_pct": 0
+      }
+    },
+    "input": "Echo the report summary, then say done."
+  },
+  "model": [
+    {"content": [{"type": "opaque", "provider": "anthropic", "value": {"type": "thinking", "thinking": "The user wants the report summary echoed back exactly. The summary is a single sentence about the quarter, so one call to the echo tool is enough. I will pass the sentence without shortening or rephrasing it, wait for the tool to return it unchanged, and then answer with a brief confirmation that the summary was echoed. Nothing else in the request needs a tool, the instructions ask for a brief answer, and the echo tool takes one text argument, so the plan is one tool call followed by a short final reply. Before calling it I check once more that the sentence is complete and that no part of the report beyond the summary was requested. The summary mentions revenue only, so there are no figures to convert, no dates to normalise and no names to check, and the reply after the tool returns can simply say that the work is done.", "signature": "sig-summary"}}, {"type": "tool_call", "id": "echo_summary", "name": "echo", "arguments": {"text": "Revenue grew this quarter."}}]},
+    {"content": [{"type": "text", "text": "Done."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Done.",
+    "tool_invocations": {"echo_summary": 1}
+  }
+}

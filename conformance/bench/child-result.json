@@ -1,0 +1,12 @@
+{
+  "effect": 3,
+  "output": "The numbers sum to 42.",
+  "spent": {
+    "model_calls": 1,
+    "steps": 1,
+    "tokens": 64,
+    "tools": {}
+  },
+  "status": "completed",
+  "type": "child_result"
+}

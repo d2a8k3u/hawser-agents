@@ -1,0 +1,86 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "agent_file_multi",
+    "tenant": "acme",
+    "agent": {
+      "name": "lead",
+      "model": "gpt-5.5",
+      "instructions": "Check the price list, delegate arithmetic, then answer briefly.",
+      "tools": [
+        {
+          "mcp": {"server": "docs", "tool": "search"},
+          "description": "Search the documentation",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          }
+        }
+      ],
+      "mcp_servers": ["docs"],
+      "runtime": {},
+      "as_tools": [
+        {
+          "agent": "calculator",
+          "name": "calculator",
+          "description": "Ask the calculator one question",
+          "parameters": {
+            "type": "object",
+            "properties": {"input": {"type": "string"}},
+            "required": ["input"],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "permissions": {"allow": [{"tool": "calculator"}, {"tool": "docs/*"}], "deny": []}
+    },
+    "agents": {
+      "calculator": {
+        "name": "calculator",
+        "model": "gpt-5.5",
+        "instructions": "Use add, then answer with the sum.",
+        "tools": [
+          {
+            "name": "add",
+            "description": "Add two integers",
+            "parameters": {
+              "type": "object",
+              "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+              "required": ["a", "b"]
+            }
+          }
+        ],
+        "runtime": {"budgets": {"model_calls": 4, "steps": 4}},
+        "memory": {"name": "notes", "namespace": "default"},
+        "permissions": {"allow": [{"tool": "add"}], "deny": []}
+      }
+    },
+    "input": "Two teas cost 2 and 3 euros. What do both cost, and what does the price list say?"
+  },
+  "agent_file": {"format": "yaml", "path": "agents/multi.yaml"},
+  "model": [
+    {"content": [
+      {"type": "tool_call", "id": "call_docs", "name": "docs__search", "arguments": {"query": "tea price list"}},
+      {"type": "tool_call", "id": "call_calc", "name": "calculator", "arguments": {"input": "2 + 3"}}
+    ]},
+    {"content": [{"type": "text", "text": "Both cost 5 euros; prices include tax."}]}
+  ],
+  "agents_model": {
+    "calculator": [
+      {"content": [{"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}}]},
+      {"content": [{"type": "text", "text": "5"}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "call_docs": {"output": {"results": [{"title": "Price list", "snippet": "All prices include tax."}]}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Both cost 5 euros; prices include tax.",
+    "tool_invocations": {"call_add": 1, "call_docs": 1}
+  }
+}

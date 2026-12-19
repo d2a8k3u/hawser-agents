@@ -1,0 +1,14 @@
+{"agents":{"writer":{"instructions":"Write one sentence about the topic.","model":"gpt-5.5","name":"writer","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]}},"input":{"query":{"query":"green tea storage"},"topic":{"text":"green tea"}},"mcp_servers":["docs"],"run_id":"agent_file_workflow","seq":0,"tenant":"acme","tools":[{"description":"Echo the text back","name":"echo","parameters":{"properties":{"text":{"type":"string"}},"required":["text"],"type":"object"}},{"description":"Search the documentation","mcp":{"server":"docs","tool":"search"},"parameters":{"properties":{"query":{"type":"string"}},"required":["query"],"type":"object"}}],"type":"run_started","v":2,"workflow":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"max_concurrency":2,"name":"brief","on_failure":"fail_fast","output":"/steps/gather","permissions":{"allow":[{"tool":"echo"},{"tool":"docs/*"}],"deny":[]},"steps":[{"id":"lookup","input":"/input/topic","kind":"tool","tool":"echo"},{"id":"gather","kind":"parallel","steps":[{"agent":"writer","id":"draft","input":"/steps/lookup/text","kind":"agent"},{"id":"find","input":"/input/query","kind":"tool","tool":"docs__search"}]},{"id":"recap","input":"/input/topic","kind":"tool","tool":"echo"}]}}
+{"call_id":"lookup","seq":1,"tool":"echo","type":"tool_called","v":2}
+{"effect":1,"seq":2,"step":"lookup","type":"step_started","v":2}
+{"effect":1,"output":{"text":"green tea"},"seq":3,"type":"tool_returned","v":2}
+{"agent":"writer","effect":4,"mode":"step","run_id":"c-cfa3d9b6ec285b18f6193c28e254865b","seq":4,"step":"draft","type":"child_started","v":2}
+{"effect":4,"seq":5,"step":"draft","type":"step_started","v":2}
+{"call_id":"find","seq":6,"tool":"docs__search","type":"tool_called","v":2}
+{"effect":6,"seq":7,"step":"find","type":"step_started","v":2}
+{"effect":4,"output":"Green tea keeps best sealed and cool.","seq":8,"spent":{"model_calls":1,"steps":1,"tokens":66},"status":"completed","type":"child_returned","v":2}
+{"effect":6,"output":{"results":[{"snippet":"Store tea airtight, away from light.","title":"Storage"}]},"seq":9,"type":"tool_returned","v":2}
+{"call_id":"recap","seq":10,"tool":"echo","type":"tool_called","v":2}
+{"effect":10,"seq":11,"step":"recap","type":"step_started","v":2}
+{"effect":10,"output":{"text":"green tea"},"seq":12,"type":"tool_returned","v":2}
+{"output":"[\"Green tea keeps best sealed and cool.\",{\"results\":[{\"snippet\":\"Store tea airtight, away from light.\",\"title\":\"Storage\"}]}]","seq":13,"type":"run_completed","v":2}

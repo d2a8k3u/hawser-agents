@@ -1,0 +1,16 @@
+{
+  "id": "chatcmpl-local-7f3a9c",
+  "object": "chat.completion",
+  "created": 1765362360,
+  "model": "gpt-5.5",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Done."
+      },
+      "finish_reason": null
+    }
+  ]
+}

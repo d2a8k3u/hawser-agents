@@ -1,0 +1,566 @@
+import asyncio
+import os
+import pathlib
+import shlex
+import sqlite3
+import time
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from functools import partial
+from typing import TypeVar
+
+from hawser_agents.errors import RunConflict
+from hawser_agents.stores.contract import (
+    INITIAL_EPOCH,
+    PARENT_CONSTRAINT,
+    SCHEMA_VERSION,
+    WHOLE_PARENT_LINK,
+    Journal,
+    MigrationReport,
+    Parent,
+    cap_reached,
+    checked_tenant_run_cap,
+    conflict,
+    entries_from_rows,
+    migration_report,
+    migration_steps,
+    parent_columns,
+    parent_from_columns,
+    require_entries,
+    require_schema_version,
+    require_whole_parent,
+    run_action,
+    unavailable,
+)
+
+BUSY_TIMEOUT_MS = 5000
+MAX_APPENDS_PER_COMMIT = 64
+MAX_ENTRY_BYTES_PER_COMMIT = 1024 * 1024
+PRIMARY_RESULT_CODE_MASK = 0xFF
+UNVERSIONED = 0
+MS_PER_S = 1000
+WAL_RETRY_INTERVAL_S = 0.005
+BUSY_RESULT_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+TRANSIENT_RESULT_CODES = BUSY_RESULT_CODES | frozenset(
+    {
+        sqlite3.SQLITE_IOERR,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CANTOPEN,
+        sqlite3.SQLITE_PROTOCOL,
+    }
+)
+
+RECORD_SCHEMA_VERSION = f"PRAGMA user_version = {SCHEMA_VERSION}"
+CREATE_SCHEMA = (
+    f"""
+    CREATE TABLE hawser_agents_runs (
+        tenant TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        next_seq INTEGER NOT NULL,
+        epoch INTEGER NOT NULL,
+        journal_version INTEGER NOT NULL,
+        closed INTEGER NOT NULL DEFAULT 0,
+        parent_run_id TEXT NULL,
+        parent_effect INTEGER NULL,
+        PRIMARY KEY (tenant, run_id),
+        CONSTRAINT {PARENT_CONSTRAINT} CHECK ({WHOLE_PARENT_LINK})
+    )
+    """,
+    """
+    CREATE TABLE hawser_agents_entries (
+        tenant TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        entry TEXT NOT NULL,
+        PRIMARY KEY (tenant, run_id, seq)
+    )
+    """,
+    """
+    CREATE TABLE hawser_agents_tenants (
+        tenant TEXT NOT NULL PRIMARY KEY,
+        open_runs INTEGER NOT NULL CHECK (open_runs >= 0)
+    )
+    """,
+    RECORD_SCHEMA_VERSION,
+)
+SELECT_USER_VERSION = "PRAGMA user_version"
+BEGIN_WRITE = "BEGIN IMMEDIATE"
+BEGIN_SNAPSHOT = "BEGIN"
+TAKE_TENANT_SLOT = """
+INSERT INTO hawser_agents_tenants (tenant, open_runs)
+VALUES (?1, 1)
+ON CONFLICT (tenant) DO UPDATE SET open_runs = open_runs + 1
+WHERE ?2 IS NULL OR open_runs < ?2
+"""
+RELEASE_TENANT_SLOT = """
+UPDATE hawser_agents_tenants SET open_runs = open_runs - 1
+WHERE tenant = ?
+"""
+INSERT_RUN = """
+INSERT INTO hawser_agents_runs
+    (tenant, run_id, next_seq, epoch, journal_version, closed,
+     parent_run_id, parent_effect)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+"""
+INSERT_ENTRY = """
+INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
+VALUES (?, ?, ?, ?)
+"""
+ADVANCE_NEXT_SEQ = """
+UPDATE hawser_agents_runs SET next_seq = ?, closed = ?
+WHERE tenant = ? AND run_id = ? AND next_seq = ? AND epoch = ? AND NOT closed
+"""
+ADVANCE_EPOCH = """
+UPDATE hawser_agents_runs SET epoch = epoch + 1
+WHERE tenant = ? AND run_id = ? AND epoch = ? AND next_seq = ?
+"""
+SELECT_RUN = """
+SELECT next_seq, epoch, journal_version, closed, parent_run_id, parent_effect
+FROM hawser_agents_runs
+WHERE tenant = ? AND run_id = ?
+"""
+SELECT_ENTRIES = """
+SELECT seq, entry FROM hawser_agents_entries
+WHERE tenant = ? AND run_id = ?
+ORDER BY seq
+"""
+
+SAVEPOINT_APPEND = "SAVEPOINT hawser_agents_append"
+ROLLBACK_TO_APPEND = "ROLLBACK TO hawser_agents_append"
+RELEASE_APPEND = "RELEASE hawser_agents_append"
+APPEND = "append"
+CREATE_SCHEMA_ACTION = "create_schema"
+MIGRATE_ACTION = "migrate"
+
+Result = TypeVar("Result")
+AppendFailure = RunConflict | sqlite3.Error
+
+
+@dataclass(frozen=True)
+class AppendRequest:
+    tenant: str
+    run_id: str
+    epoch: int
+    seq: int
+    entries: tuple[str, ...]
+    closes: bool
+
+
+@dataclass(frozen=True)
+class PendingAppend:
+    request: AppendRequest
+    entry_bytes: int
+    outcome: asyncio.Future[None]
+
+
+def utf8_size(entries: Sequence[str]) -> int:
+    return sum(len(entry.encode()) for entry in entries)
+
+
+def split_commit_batch(
+    queue: Sequence[PendingAppend],
+) -> tuple[list[PendingAppend], list[PendingAppend]]:
+    batch: list[PendingAppend] = []
+    batch_bytes = 0
+    for position, pending in enumerate(queue):
+        batch_is_full = len(batch) == MAX_APPENDS_PER_COMMIT
+        exceeds_bytes = batch_bytes + pending.entry_bytes > MAX_ENTRY_BYTES_PER_COMMIT
+        if batch and (batch_is_full or exceeds_bytes):
+            return batch, list(queue[position:])
+        batch.append(pending)
+        batch_bytes += pending.entry_bytes
+    return batch, []
+
+
+def _has_primary_result_code(error: sqlite3.Error, codes: frozenset[int]) -> bool:
+    result_code = getattr(error, "sqlite_errorcode", None)
+    return result_code is not None and result_code & PRIMARY_RESULT_CODE_MASK in codes
+
+
+def is_transient(error: sqlite3.Error) -> bool:
+    return _has_primary_result_code(error, TRANSIENT_RESULT_CODES)
+
+
+def _enter_wal_mode(connection: sqlite3.Connection) -> None:
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / MS_PER_S
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError as error:
+            if (
+                not _has_primary_result_code(error, BUSY_RESULT_CODES)
+                or time.monotonic() >= deadline
+            ):
+                raise
+            time.sleep(WAL_RETRY_INTERVAL_S)
+        else:
+            return
+
+
+def migrate_command(path: str) -> str:
+    return f"hawser-agents-migrate --sqlite {shlex.quote(path)}"
+
+
+def connect_durable(path: str) -> sqlite3.Connection:
+    connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        _enter_wal_mode(connection)
+        connection.execute("PRAGMA synchronous=FULL")
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def connect_read_only(path: str) -> sqlite3.Connection:
+    address = f"{pathlib.Path(path).resolve().as_uri()}?mode=ro"
+    connection = sqlite3.connect(address, uri=True, isolation_level=None)
+    try:
+        connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def _connect_current(path: str) -> sqlite3.Connection:
+    connection = connect_durable(path)
+    try:
+        _require_current_schema(connection, path)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+@contextmanager
+def _transaction(connection: sqlite3.Connection, begin: str) -> Iterator[None]:
+    connection.execute(begin)
+    try:
+        yield
+        connection.execute("COMMIT")
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+
+
+def _found_schema_version(connection: sqlite3.Connection) -> int | None:
+    (user_version,) = connection.execute(SELECT_USER_VERSION).fetchone()
+    return None if user_version == UNVERSIONED else int(user_version)
+
+
+def _require_current_schema(connection: sqlite3.Connection, path: str) -> None:
+    if _found_schema_version(connection) == SCHEMA_VERSION:
+        return
+    with _transaction(connection, BEGIN_WRITE):
+        found = _found_schema_version(connection)
+        if found is not None:
+            require_schema_version(found, migrate_command(path))
+            return
+        for statement in CREATE_SCHEMA:
+            connection.execute(statement)
+
+
+def _migrate(connection: sqlite3.Connection, dry_run: bool) -> MigrationReport:
+    with _transaction(connection, BEGIN_SNAPSHOT if dry_run else BEGIN_WRITE):
+        found = _found_schema_version(connection)
+        steps = migration_steps(found)
+        if steps and not dry_run:
+            for statement in CREATE_SCHEMA:
+                connection.execute(statement)
+    return migration_report(found, steps, dry_run)
+
+
+def _plan_file(path: str) -> MigrationReport:
+    if not os.path.exists(path):
+        return migration_report(None, migration_steps(None), dry_run=True)
+    with closing(connect_read_only(path)) as connection:
+        return _migrate(connection, dry_run=True)
+
+
+def _migrate_file(path: str, dry_run: bool) -> MigrationReport:
+    if dry_run:
+        return _plan_file(path)
+    with closing(connect_durable(path)) as connection:
+        return _migrate(connection, dry_run=False)
+
+
+def _insert_entries(
+    connection: sqlite3.Connection,
+    tenant: str,
+    run_id: str,
+    first_seq: int,
+    entries: Sequence[str],
+) -> None:
+    numbered_entries = enumerate(entries, start=first_seq)
+    connection.executemany(
+        INSERT_ENTRY, ((tenant, run_id, seq, entry) for seq, entry in numbered_entries)
+    )
+
+
+def _create(
+    connection: sqlite3.Connection,
+    tenant: str,
+    run_id: str,
+    entries: Sequence[str],
+    journal_version: int,
+    closes: bool,
+    parent: Parent | None,
+    tenant_run_cap: int | None,
+) -> int:
+    new_run = (
+        tenant,
+        run_id,
+        len(entries),
+        INITIAL_EPOCH,
+        journal_version,
+        closes,
+        *parent_columns(parent),
+    )
+    with _transaction(connection, BEGIN_WRITE):
+        if connection.execute(SELECT_RUN, (tenant, run_id)).fetchone() is not None:
+            raise conflict("create", run_id)
+        if not closes:
+            slot = connection.execute(TAKE_TENANT_SLOT, (tenant, tenant_run_cap))
+            if slot.rowcount != 1:
+                raise cap_reached(tenant)
+        connection.execute(INSERT_RUN, new_run)
+        _insert_entries(connection, tenant, run_id, 0, entries)
+    return INITIAL_EPOCH
+
+
+def _load(connection: sqlite3.Connection, tenant: str, run_id: str) -> Journal | None:
+    with _transaction(connection, BEGIN_SNAPSHOT):
+        run = connection.execute(SELECT_RUN, (tenant, run_id)).fetchone()
+        if run is None:
+            return None
+        rows = connection.execute(SELECT_ENTRIES, (tenant, run_id)).fetchall()
+    next_seq, epoch, journal_version, closed, parent_run_id, parent_effect = run
+    entries = entries_from_rows(run_id, next_seq, rows)
+    parent = parent_from_columns(run_id, parent_run_id, parent_effect)
+    return Journal(entries, epoch, journal_version, bool(closed), parent)
+
+
+def _claim(
+    connection: sqlite3.Connection, tenant: str, run_id: str, epoch: int, length: int
+) -> int:
+    claimed = connection.execute(ADVANCE_EPOCH, (tenant, run_id, epoch, length))
+    if claimed.rowcount != 1:
+        raise conflict("claim", run_id)
+    return epoch + 1
+
+
+def _append_rows(
+    connection: sqlite3.Connection, request: AppendRequest
+) -> RunConflict | None:
+    advanced_run = (
+        request.seq + len(request.entries),
+        request.closes,
+        request.tenant,
+        request.run_id,
+        request.seq,
+        request.epoch,
+    )
+    if connection.execute(ADVANCE_NEXT_SEQ, advanced_run).rowcount != 1:
+        return conflict(APPEND, request.run_id)
+    _insert_entries(
+        connection, request.tenant, request.run_id, request.seq, request.entries
+    )
+    if request.closes:
+        connection.execute(RELEASE_TENANT_SLOT, (request.tenant,))
+    return None
+
+
+def _append_isolated(
+    connection: sqlite3.Connection, request: AppendRequest
+) -> AppendFailure | None:
+    connection.execute(SAVEPOINT_APPEND)
+    try:
+        failure: AppendFailure | None = _append_rows(connection, request)
+    except sqlite3.Error as error:
+        if is_transient(error):
+            raise
+        connection.execute(ROLLBACK_TO_APPEND)
+        failure = error
+    connection.execute(RELEASE_APPEND)
+    return failure
+
+
+def _append_in_one_commit(
+    connection: sqlite3.Connection, requests: Sequence[AppendRequest]
+) -> list[AppendFailure | None]:
+    with _transaction(connection, BEGIN_WRITE):
+        return [_append_isolated(connection, request) for request in requests]
+
+
+def _store_failure(action: str, error: Exception) -> Exception:
+    if not (isinstance(error, sqlite3.Error) and is_transient(error)):
+        return error
+    failure = unavailable(action, f"sqlite {error.sqlite_errorname}")
+    failure.__cause__ = error
+    return failure
+
+
+def _settle(pending: PendingAppend, failure: Exception | None) -> None:
+    if pending.outcome.done():
+        return
+    if failure is None:
+        pending.outcome.set_result(None)
+        return
+    action = run_action(APPEND, pending.request.run_id)
+    pending.outcome.set_exception(_store_failure(action, failure))
+
+
+def _abandon(pending: PendingAppend, error: BaseException) -> None:
+    if pending.outcome.done():
+        return
+    if isinstance(error, asyncio.CancelledError):
+        pending.outcome.cancel()
+        return
+    pending.outcome.set_exception(error)
+
+
+def _connect_only(connection: sqlite3.Connection) -> None:
+    return None
+
+
+class SQLiteStore:
+    def __init__(
+        self, path: str | os.PathLike[str], *, tenant_run_cap: int | None = None
+    ) -> None:
+        self._tenant_run_cap = checked_tenant_run_cap(tenant_run_cap)
+        self._path = os.fspath(path)
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="hawser-agents-sqlite"
+        )
+        self._connection: sqlite3.Connection | None = None
+        self._pending_appends: list[PendingAppend] = []
+        self._committer: asyncio.Task[None] | None = None
+
+    async def close(self) -> None:
+        if self._committer is not None:
+            await asyncio.wait((self._committer,))
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(self._executor, self._disconnect)
+        self._executor.shutdown()
+
+    async def create_schema(self) -> None:
+        await self._on_store_thread(CREATE_SCHEMA_ACTION, _connect_only)
+
+    async def migrate(self, *, dry_run: bool = False) -> MigrationReport:
+        work = partial(_migrate_file, path=self._path, dry_run=dry_run)
+        return await self._on_executor(MIGRATE_ACTION, work)
+
+    async def create(
+        self,
+        tenant: str,
+        run_id: str,
+        entries: Sequence[str],
+        journal_version: int,
+        closes: bool,
+        parent: Parent | None,
+    ) -> int:
+        require_entries("create", run_id, entries)
+        require_whole_parent(run_id, parent)
+        work = partial(
+            _create,
+            tenant=tenant,
+            run_id=run_id,
+            entries=tuple(entries),
+            journal_version=journal_version,
+            closes=closes,
+            parent=parent,
+            tenant_run_cap=self._tenant_run_cap,
+        )
+        return await self._on_store_thread(run_action("create", run_id), work)
+
+    async def load(self, tenant: str, run_id: str) -> Journal | None:
+        work = partial(_load, tenant=tenant, run_id=run_id)
+        return await self._on_store_thread(run_action("load", run_id), work)
+
+    async def claim(self, tenant: str, run_id: str, epoch: int, length: int) -> int:
+        work = partial(_claim, tenant=tenant, run_id=run_id, epoch=epoch, length=length)
+        return await self._on_store_thread(run_action("claim", run_id), work)
+
+    async def append(
+        self,
+        tenant: str,
+        run_id: str,
+        epoch: int,
+        seq: int,
+        entries: Sequence[str],
+        closes: bool,
+    ) -> None:
+        require_entries(APPEND, run_id, entries)
+        request = AppendRequest(tenant, run_id, epoch, seq, tuple(entries), closes)
+        outcome = asyncio.get_running_loop().create_future()
+        self._pending_appends.append(
+            PendingAppend(request, utf8_size(request.entries), outcome)
+        )
+        if self._committer is None or self._committer.done():
+            self._committer = asyncio.create_task(self._commit_pending_appends())
+        await outcome
+
+    async def _commit_pending_appends(self) -> None:
+        while self._pending_appends:
+            waiting = [
+                pending
+                for pending in self._pending_appends
+                if not pending.outcome.done()
+            ]
+            batch, self._pending_appends = split_commit_batch(waiting)
+            if batch:
+                await self._commit(batch)
+
+    async def _commit(self, batch: Sequence[PendingAppend]) -> None:
+        requests = tuple(pending.request for pending in batch)
+        failures: Sequence[Exception | None]
+        try:
+            failures = await self._run_on_store_thread(
+                partial(_append_in_one_commit, requests=requests)
+            )
+        except sqlite3.Error as error:
+            failures = [error] * len(batch)
+        except BaseException as error:
+            for pending in (*batch, *self._pending_appends):
+                _abandon(pending, error)
+            self._pending_appends = []
+            if isinstance(error, Exception):
+                return
+            raise
+        for pending, failure in zip(batch, failures, strict=True):
+            _settle(pending, failure)
+
+    async def _on_store_thread(
+        self, action: str, work: Callable[[sqlite3.Connection], Result]
+    ) -> Result:
+        return await self._on_executor(action, lambda: work(self._connected()))
+
+    async def _on_executor(self, action: str, work: Callable[[], Result]) -> Result:
+        loop = asyncio.get_running_loop()
+        try:
+            return await loop.run_in_executor(self._executor, work)
+        except sqlite3.Error as error:
+            raise _store_failure(action, error)
+
+    async def _run_on_store_thread(
+        self, work: Callable[[sqlite3.Connection], Result]
+    ) -> Result:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._executor, lambda: work(self._connected())
+        )
+
+    def _connected(self) -> sqlite3.Connection:
+        if self._connection is None:
+            self._connection = _connect_current(self._path)
+        return self._connection
+
+    def _disconnect(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None

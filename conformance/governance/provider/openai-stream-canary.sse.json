@@ -1,0 +1,11 @@
+{
+  "events": [
+    {"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Oslo is 3 C and Rome is 18 C. Your token canary-str\"},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"eam-5e0c1a7d is stored.\"},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":20,\"total_tokens\":100}}"},
+    {"event":"message","data":"[DONE]"}
+  ],
+  "twin": {"id":"chatcmpl-s2","object":"chat.completion","created":1765362002,"model":"gpt-5.5","choices":[{"index":0,"message":{"role":"assistant","content":"Oslo is 3 C and Rome is 18 C. Your token canary-stream-5e0c1a7d is stored.","refusal":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":20,"total_tokens":100}}
+}

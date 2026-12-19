@@ -1,0 +1,28 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "window_exceeded_stop",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {
+        "models": {"claude-haiku-4-5": {"context_window": 300, "max_output_tokens": 1}},
+        "trim_margin_pct": 0
+      }
+    },
+    "input": "Summarise this report. Revenue grew in every region this quarter, led by strong subscription renewals in the north and a recovering retail channel in the south. Costs stayed flat because the new warehouse contract offset higher freight prices. Hiring slowed to replace departures only, while the product roadmap moved the reporting dashboard ahead of the mobile release. Customer support response times improved after the queue changes, and the board asked for a fuller forecast of next year's cloud spending."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {}, "body_file": "anthropic-window-exceeded.json"}},
+    {"http": {"status": 200, "headers": {}, "body_file": "anthropic-window-exceeded.json"}}
+  ],
+  "random": 2147483648,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "stopped",
+    "reason": "context_too_large",
+    "tool_invocations": {}
+  }
+}

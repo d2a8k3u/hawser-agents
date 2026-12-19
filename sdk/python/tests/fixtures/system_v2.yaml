@@ -1,0 +1,26 @@
+schema_version: 2
+name: router
+model: gpt-5.5
+instructions: You route requests.
+as_tools:
+  - agent: researcher
+    description: Ask the researcher
+handoffs:
+  - closer
+memory:
+  name: notes
+  namespace: support
+permissions:
+  allow:
+    - tool: researcher
+    - tool: handoff__closer
+  deny: []
+agents:
+  researcher:
+    model: gpt-5.5
+    instructions: You research.
+    tools:
+      - search_docs
+  closer:
+    model: gpt-5.5
+    instructions: You close.

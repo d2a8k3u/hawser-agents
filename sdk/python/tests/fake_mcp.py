@@ -1,0 +1,425 @@
+import gzip
+import json
+import os
+import select
+import socket
+import sys
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+PROTOCOL_VERSION = "2026-07-28"
+META_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+TOOLS_CALL = "tools/call"
+TOOLS_LIST = "tools/list"
+DISCOVER = "server/discover"
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+HEADER_MISMATCH = -32020
+UNSUPPORTED_VERSION = -32022
+OVERSIZED_TEXT_BYTES = 1024 * 1024 + 1
+OVERSIZED_LINE_TEXT_BYTES = 2 * 1024 * 1024 + 1
+NAN = float("nan")
+CHILD_EXIT_CODE = 3
+HANG_S = 30.0
+CLIENT_POLL_S = 0.01
+SHUTDOWN_POLL_INTERVAL_S = 0.01
+LISTEN_BACKLOG = 128
+DROP = "drop"
+EXIT = "exit"
+HANG = "hang"
+MALFORMED = "malformed"
+NON_FINITE = "non_finite"
+OVERSIZE = "oversize"
+OVERSIZE_LINE = "oversize_line"
+INVALID_ARGUMENTS = "invalid_arguments"
+LONE_SURROGATE_TEXT = "lone_surrogate_text"
+LONE_SURROGATE_ERROR_TEXT = "lone_surrogate_error_text"
+LONE_SURROGATE_KEY = "lone_surrogate_key"
+TEXT_WITH_LONE_SURROGATE = "a\ud800b"
+ECHO_AUTHORIZATION = "echo_authorization"
+COMPRESSED = "compressed"
+STACKED_GZIP = "gzip, gzip"
+EVENT_STREAM = "text/event-stream"
+
+Message = dict[str, object]
+Record = dict[str, object]
+
+
+@dataclass
+class Script:
+    tools: list[Message] = field(default_factory=list)
+    faults: dict[str, str] = field(default_factory=dict)
+    delay_s: float = 0.0
+    legacy: bool = False
+    ttl_ms: int = 0
+    page_size: int | None = None
+    sse: bool = False
+    redirect_to: str = ""
+    texts: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Answer:
+    reply: Message | None
+    fault: str | None = None
+
+
+def text_tool(name: str, description: str = "Find documents") -> Message:
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {"q": {"type": "string"}},
+        },
+    }
+
+
+def result_of(request_id: object, result: Mapping[str, object]) -> Message:
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": {"resultType": "complete", **result},
+    }
+
+
+def error_of(request_id: object, code: int, message: str) -> Message:
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def text_result(request_id: object, text: str) -> Message:
+    return result_of(request_id, {"content": [{"type": "text", "text": text}]})
+
+
+def answer(script: Script, message: Message, authorization: str = "") -> Answer:
+    if "id" not in message:
+        return Answer(None)
+    request_id = message["id"]
+    params = message.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if script.legacy:
+        return Answer(error_of(request_id, METHOD_NOT_FOUND, "Method not found"))
+    if (
+        not isinstance(params, dict)
+        or not isinstance(meta, dict)
+        or meta.get(META_VERSION) != PROTOCOL_VERSION
+        or meta.get(META_CAPABILITIES) != {}
+    ):
+        return Answer(
+            error_of(request_id, UNSUPPORTED_VERSION, "Unsupported protocol version")
+        )
+    method = message.get("method")
+    if method == DISCOVER:
+        return Answer(
+            result_of(
+                request_id,
+                {
+                    "supportedVersions": [PROTOCOL_VERSION],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": script.ttl_ms,
+                    "cacheScope": "public",
+                },
+            )
+        )
+    if method == TOOLS_LIST:
+        return Answer(_page(script, request_id, params.get("cursor")))
+    if method == TOOLS_CALL:
+        return _call(script, request_id, params, authorization)
+    return Answer(error_of(request_id, METHOD_NOT_FOUND, "Method not found"))
+
+
+def _page(script: Script, request_id: object, cursor: object) -> Message:
+    first = int(cursor) if isinstance(cursor, str) else 0
+    size = script.page_size if script.page_size is not None else len(script.tools)
+    page: Message = {
+        "tools": script.tools[first : first + size],
+        "ttlMs": script.ttl_ms,
+        "cacheScope": "public",
+    }
+    if first + size < len(script.tools):
+        page["nextCursor"] = str(first + size)
+    return result_of(request_id, page)
+
+
+def _call(
+    script: Script, request_id: object, params: Message, authorization: str
+) -> Answer:
+    name = params.get("name")
+    if not any(tool.get("name") == name for tool in script.tools):
+        return Answer(error_of(request_id, INVALID_PARAMS, f"Unknown tool: {name}"))
+    fault = script.faults.get(str(name))
+    if fault in (DROP, EXIT, HANG):
+        return Answer(None, fault)
+    if fault == MALFORMED:
+        return Answer(result_of(request_id, {"content": 42}))
+    if fault == NON_FINITE:
+        return Answer(result_of(request_id, {"structuredContent": {"score": NAN}}))
+    if fault == OVERSIZE:
+        return Answer(text_result(request_id, "x" * OVERSIZED_TEXT_BYTES))
+    if fault == OVERSIZE_LINE:
+        return Answer(text_result(request_id, "x" * OVERSIZED_LINE_TEXT_BYTES))
+    if fault == INVALID_ARGUMENTS:
+        return Answer(error_of(request_id, INVALID_PARAMS, "Invalid params"))
+    if fault == LONE_SURROGATE_TEXT:
+        return Answer(text_result(request_id, TEXT_WITH_LONE_SURROGATE))
+    if fault == LONE_SURROGATE_ERROR_TEXT:
+        failed = {
+            "content": [{"type": "text", "text": TEXT_WITH_LONE_SURROGATE}],
+            "isError": True,
+        }
+        return Answer(result_of(request_id, failed))
+    if fault == LONE_SURROGATE_KEY:
+        structured = {"structuredContent": {TEXT_WITH_LONE_SURROGATE: 1}}
+        return Answer(result_of(request_id, structured))
+    if fault == ECHO_AUTHORIZATION:
+        return Answer(text_result(request_id, authorization))
+    if name in script.texts:
+        return Answer(text_result(request_id, script.texts[str(name)]))
+    arguments = params.get("arguments", {})
+    echoed = text_result(request_id, json.dumps(arguments, sort_keys=True))
+    return Answer(echoed, COMPRESSED if fault == COMPRESSED else None)
+
+
+def _event_stream(reply: Message) -> bytes:
+    progress = {
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {"progress": 1},
+    }
+    return (
+        f"event: message\r\ndata: {json.dumps(progress)}\r\n\r\n"
+        ": keep-alive\r\n\r\n"
+        f"event: message\ndata: {json.dumps(reply)}\n\n"
+    ).encode()
+
+
+def _recorded(message: Message) -> Record:
+    params = message.get("params")
+    visible = (
+        {key: value for key, value in params.items() if key != "_meta"}
+        if isinstance(params, dict)
+        else {}
+    )
+    return {"id": message.get("id"), "method": message.get("method"), "params": visible}
+
+
+class _BurstTolerantHTTPServer(ThreadingHTTPServer):
+    request_queue_size = LISTEN_BACKLOG
+    daemon_threads = True
+
+
+class FakeMcpHttp:
+    def __init__(self, script: Script) -> None:
+        self.script = script
+        self.records: list[Record] = []
+        self.max_concurrency = 0
+        self._in_flight = 0
+        self._lock = threading.Lock()
+        self._server = _BurstTolerantHTTPServer(("127.0.0.1", 0), self._handler_class())
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": SHUTDOWN_POLL_INTERVAL_S},
+            daemon=True,
+        )
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self._server.server_address[1]}/mcp"
+
+    def __enter__(self) -> Self:
+        self._thread.start()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+    def _record(self, record: Record) -> None:
+        with self._lock:
+            self.records.append(record)
+
+    def _begin_call(self) -> None:
+        with self._lock:
+            self._in_flight += 1
+            self.max_concurrency = max(self.max_concurrency, self._in_flight)
+
+    def _end_call(self) -> None:
+        with self._lock:
+            self._in_flight -= 1
+
+    def _handler_class(self) -> type[BaseHTTPRequestHandler]:
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                message: Message = json.loads(self.rfile.read(length))
+                headers = {name.lower(): value for name, value in self.headers.items()}
+                fake._record({**_recorded(message), "headers": headers})
+                if fake.script.legacy:
+                    self._send(404, "text/plain", b"Not Found")
+                    return
+                if fake.script.redirect_to:
+                    self.send_response(307)
+                    self.send_header("location", fake.script.redirect_to)
+                    self.send_header("content-length", "0")
+                    self.end_headers()
+                    return
+                if headers.get(
+                    "mcp-protocol-version"
+                ) != PROTOCOL_VERSION or headers.get("mcp-method") != message.get(
+                    "method"
+                ):
+                    mismatch = error_of(
+                        message.get("id"), HEADER_MISMATCH, "Header mismatch"
+                    )
+                    self._send_json(400, mismatch)
+                    return
+                answered = answer(
+                    fake.script, message, headers.get("authorization", "")
+                )
+                if message.get("method") != TOOLS_CALL:
+                    self._reply(answered)
+                    return
+                fake._begin_call()
+                try:
+                    self._reply(answered)
+                finally:
+                    fake._end_call()
+
+            def _reply(self, answered: Answer) -> None:
+                if answered.fault == DROP:
+                    self._disconnect()
+                    return
+                waited_s = HANG_S if answered.fault == HANG else fake.script.delay_s
+                if not self._client_stays(waited_s):
+                    fake._record({"event": "closed"})
+                    self.close_connection = True
+                    return
+                if answered.fault == HANG:
+                    self._disconnect()
+                elif answered.reply is None:
+                    self._send(202, "application/json", b"")
+                elif answered.fault == COMPRESSED:
+                    self._send_stacked_gzip(answered.reply)
+                elif fake.script.sse:
+                    self._send_sse(answered.reply)
+                else:
+                    self._send_json(200, answered.reply)
+
+            def _client_stays(self, seconds: float) -> bool:
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    readable, _, _ = select.select(
+                        [self.connection], [], [], CLIENT_POLL_S
+                    )
+                    if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                        return False
+                return True
+
+            def _disconnect(self) -> None:
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+
+            def _send_json(self, status: int, message: Message) -> None:
+                self._send(status, "application/json", json.dumps(message).encode())
+
+            def _send_stacked_gzip(self, reply: Message) -> None:
+                content_type, payload = (
+                    (EVENT_STREAM, _event_stream(reply))
+                    if fake.script.sse
+                    else ("application/json", json.dumps(reply).encode())
+                )
+                self._send(
+                    200,
+                    content_type,
+                    gzip.compress(gzip.compress(payload)),
+                    content_encoding=STACKED_GZIP,
+                )
+
+            def _send(
+                self,
+                status: int,
+                content_type: str,
+                payload: bytes,
+                content_encoding: str | None = None,
+            ) -> None:
+                self.send_response(status)
+                self.send_header("content-type", content_type)
+                if content_encoding is not None:
+                    self.send_header("content-encoding", content_encoding)
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def _send_sse(self, reply: Message) -> None:
+                events = _event_stream(reply)
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("content-type", EVENT_STREAM)
+                self.send_header("connection", "close")
+                self.end_headers()
+                midpoint = len(events) // 2
+                self.wfile.write(events[:midpoint])
+                self.wfile.flush()
+                self.wfile.write(events[midpoint:])
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        return Handler
+
+
+def _serve_stdio(script: Script, log_path: Path) -> None:
+    log_lock = threading.Lock()
+    out_lock = threading.Lock()
+
+    def record(entry: Record) -> None:
+        with log_lock, log_path.open("a") as log:
+            log.write(json.dumps(entry) + "\n")
+
+    def serve(message: Message) -> None:
+        answered = answer(script, message)
+        if answered.fault == EXIT:
+            os._exit(CHILD_EXIT_CODE)
+        if answered.fault == HANG or answered.reply is None:
+            return
+        time.sleep(script.delay_s)
+        with out_lock:
+            sys.stdout.write(json.dumps(answered.reply) + "\n")
+            sys.stdout.flush()
+
+    record({"event": "started", "pid": os.getpid(), "env": sorted(os.environ)})
+    for line in sys.stdin:
+        message: Message = json.loads(line)
+        record(_recorded(message))
+        threading.Thread(target=serve, args=(message,), daemon=True).start()
+
+
+def main(arguments: list[str]) -> None:
+    script_path, log_path = arguments
+    script = Script(**json.loads(Path(script_path).read_text()))
+    _serve_stdio(script, Path(log_path))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

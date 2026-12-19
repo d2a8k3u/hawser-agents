@@ -1,0 +1,14 @@
+{
+  "events": [
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Oslo\\\"}\"}}]},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}]},\"finish_reason\":null}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":null}"},
+    {"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":30,\"total_tokens\":70}}"},
+    {"event":"message","data":"[DONE]"}
+  ],
+  "twin": {"id":"chatcmpl-s1","object":"chat.completion","created":1765362000,"model":"gpt-5.5","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Oslo\"}"}},{"id":"call_b","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Rome\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":40,"completion_tokens":30,"total_tokens":70}}
+}

@@ -1,0 +1,30 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "answer",
+    "agent": {
+      "name": "assistant",
+      "model": "test-model",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        }
+      ]
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"content": [{"type": "text", "text": "Hello."}]}
+  ],
+  "expect": {
+    "output": "Hello.",
+    "tool_invocations": {}
+  }
+}

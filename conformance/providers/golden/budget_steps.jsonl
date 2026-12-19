@@ -1,0 +1,6 @@
+{"agent":{"instructions":"Answer briefly.","model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":1,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}}]},"input":"What is 2 + 3?","run_id":"budget_steps","seq":0,"type":"run_started","v":0}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":0}
+{"effect":1,"response":{"content":[{"arguments":{"a":2,"b":3},"id":"call_add","name":"add","type":"tool_call"}],"stop":"end","usage":{"input_tokens":88,"output_tokens":19}},"seq":2,"type":"model_responded","v":0}
+{"call_id":"call_add","seq":3,"tool":"add","type":"tool_called","v":0}
+{"effect":3,"output":5,"seq":4,"type":"tool_returned","v":0}
+{"reason":"budget_steps","seq":5,"type":"run_stopped","v":0}

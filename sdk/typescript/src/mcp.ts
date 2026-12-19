@@ -1,0 +1,1215 @@
+import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { Agent as HttpAgent, request as httpRequest, validateHeaderValue, type IncomingMessage } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { constants } from "node:os";
+import type { Readable, Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { untilAborted } from "./cancel.ts";
+import { callJson, CoreRejected, type JsonObject, type McpRoute } from "./core.ts";
+import { CoreDefect, McpLegacyServer, McpServerUnavailable, StartError } from "./errors.ts";
+import { BodyTooLarge, UNENCODED_REPLY_HEADERS, cappedChunks, isContentEncoded } from "./http-reply.ts";
+import { logWarning } from "./log.ts";
+import { baseUrlProblem, bearerAuthorization, requireMaxInFlight, requireTimeoutS } from "./providers.ts";
+import { SseFramer, SseTooLarge } from "./stream.ts";
+
+export type McpToolSettings = { readonly requiresApproval?: boolean; readonly redact?: readonly string[] };
+
+type ToolSettings = Readonly<Record<string, McpToolSettings>>;
+
+export type McpHttpOptions = {
+  readonly name: string;
+  readonly url: string;
+  readonly bearerEnv?: string;
+  readonly tools?: ToolSettings;
+  readonly callTimeoutS?: number;
+  readonly maxInFlight?: number;
+};
+
+export type McpStdioOptions = {
+  readonly name: string;
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
+  readonly tools?: ToolSettings;
+  readonly callTimeoutS?: number;
+  readonly maxInFlight?: number;
+};
+
+export type McpHttp = {
+  readonly name: string;
+  readonly url: string;
+  readonly bearerEnv: string | undefined;
+  readonly tools: ToolSettings;
+  readonly callTimeoutS: number;
+  readonly maxInFlight: number;
+};
+
+export type McpStdio = {
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly tools: ToolSettings;
+  readonly callTimeoutS: number;
+  readonly maxInFlight: number;
+};
+
+export type McpServer = McpHttp | McpStdio;
+
+export type McpResult =
+  | { readonly kind: "output"; readonly value: unknown }
+  | { readonly kind: "failure"; readonly message: string };
+
+export type McpOutcome = McpResult | { readonly kind: "timed_out" };
+
+export type Bearers = Readonly<Record<string, string>>;
+
+type Environment = Readonly<Record<string, string | undefined>>;
+
+type Reply = { readonly message: JsonObject; readonly size: number };
+
+type RpcError = { readonly code: number; readonly message: string };
+
+type Answer = { readonly result: JsonObject } | { readonly failure: RpcError };
+
+type Dropped = { readonly tool: string | undefined; readonly problem: string };
+
+type Listing = {
+  readonly docs: readonly JsonObject[];
+  readonly names: ReadonlySet<string>;
+  readonly dropped: ReadonlyMap<string, Dropped>;
+  readonly expiresAtMs: number;
+};
+
+type StdioChild = ChildProcessByStdio<Writable, Readable, null>;
+
+type Transport = {
+  request(
+    method: string,
+    params: JsonObject,
+    headers: Readonly<Record<string, string>>,
+    bearer: string | undefined,
+    signal: AbortSignal,
+  ): Promise<Reply>;
+  confirmModern(closed: AbortSignal): Promise<void>;
+  close(): Promise<void>;
+};
+
+export const PROTOCOL_VERSION = "2026-07-28";
+const REQUEST_META: JsonObject = {
+  "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+  "io.modelcontextprotocol/clientCapabilities": {},
+};
+const TOOLS_LIST = "tools/list";
+const TOOLS_CALL = "tools/call";
+const DISCOVER = "server/discover";
+const CANCELLED = "notifications/cancelled";
+const INVALID_PARAMS = -32602;
+const MODERN_ERROR_CODES: ReadonlySet<number> = new Set([-32020, -32021, -32022]);
+const LEGACY_STATUSES: ReadonlySet<number> = new Set([400, 404, 405]);
+const FIRST_SUCCESS_STATUS = 200;
+const FIRST_STATUS_PAST_SUCCESS = 300;
+const TOOL_UNAVAILABLE = "tool_unavailable";
+const METHOD_HEADER = "Mcp-Method";
+const ACCEPTED_MEDIA_TYPES = "application/json, text/event-stream";
+const EVENT_STREAM = "text/event-stream";
+const COMPLETE = "complete";
+const TEXT_BLOCK = "text";
+const MCP_TOOL_DROPPED = "mcp_tool_dropped";
+const MCP_SERVER_RESTARTED = "mcp_server_restarted";
+const DEFAULT_CALL_TIMEOUT_S = 60;
+const DEFAULT_MAX_IN_FLIGHT = 16;
+const RESPAWN_BACKOFF_BASE_S = 1;
+const RESPAWN_BACKOFF_CAP_S = 30;
+const MAX_LISTING_PAGES = 10;
+const MAX_LISTED_TOOLS = 500;
+const LISTING_TIMEOUT_MS = 10_000;
+const LISTING_CONNECTIONS = 1;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_LINE_BYTES = 2 * 1024 * 1024;
+const OVERSIZED_REPLY: Reply = { message: {}, size: MAX_LINE_BYTES + 1 };
+const MAX_RESULT_BYTES = 1024 * 1024;
+const MAX_REPLY_NESTING = 64;
+const MAX_ERROR_TEXT_BYTES = 1024;
+const MAX_LOGGED_TOOL_NAME_CHARS = 128;
+const EXIT_GRACE_MS = 2_000;
+const EXIT_ESCALATION = ["SIGTERM", "SIGKILL"] as const;
+const INHERITED_ENVIRONMENT = ["PATH", "HOME", "LANG"] as const;
+const MS_PER_S = 1000;
+const LINE_FEED = 0x0a;
+const UTF8_CONTINUATION_MASK = 0xc0;
+const UTF8_CONTINUATION_BITS = 0x80;
+const SERVER_UNAVAILABLE = "MCP server unavailable";
+const RESULT_INVALID = "MCP result invalid";
+const LISTING_TOO_LARGE = "MCP tool listing too large";
+const TOOL_FAILED = "MCP tool reported an error";
+const NO_HEADERS: Readonly<Record<string, string>> = Object.freeze({});
+const FACTORY_BUILT = new WeakSet<McpServer>();
+
+class Fault extends Error {
+  static {
+    this.prototype.name = "McpFault";
+  }
+}
+
+class Legacy extends Fault {
+  static {
+    this.prototype.name = "McpLegacy";
+  }
+
+  constructor() {
+    super(SERVER_UNAVAILABLE);
+  }
+}
+
+class CallTimedOut extends Error {
+  static {
+    this.prototype.name = "McpCallTimedOut";
+  }
+}
+
+function requireServer(name: string, callTimeoutS: number, maxInFlight: number): void {
+  try {
+    callJson({ type: "mcp_tools", server: name, tools: [] });
+  } catch (error) {
+    if (error instanceof CoreRejected) {
+      throw new RangeError(`MCP ${error.message}`, { cause: error });
+    }
+    throw error;
+  }
+  requireTimeoutS(callTimeoutS, "callTimeoutS");
+  requireMaxInFlight(maxInFlight);
+}
+
+function frozenSettings(tools: ToolSettings): ToolSettings {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(tools).map(([tool, { requiresApproval = false, redact = [] }]) => [
+        tool,
+        Object.freeze({ requiresApproval, redact: Object.freeze([...redact]) }),
+      ]),
+    ),
+  );
+}
+
+function factoryBuilt<Server extends McpServer>(server: Server): Server {
+  FACTORY_BUILT.add(server);
+  return Object.freeze(server);
+}
+
+export function McpHttp({
+  name,
+  url,
+  bearerEnv,
+  tools = {},
+  callTimeoutS = DEFAULT_CALL_TIMEOUT_S,
+  maxInFlight = DEFAULT_MAX_IN_FLIGHT,
+}: McpHttpOptions): McpHttp {
+  requireServer(name, callTimeoutS, maxInFlight);
+  const problem = baseUrlProblem(url);
+  if (problem !== undefined) {
+    throw new RangeError(`url: ${problem}`);
+  }
+  return factoryBuilt({ name, url, bearerEnv, tools: frozenSettings(tools), callTimeoutS, maxInFlight });
+}
+
+export function McpStdio({
+  name,
+  command,
+  args = [],
+  env = {},
+  tools = {},
+  callTimeoutS = DEFAULT_CALL_TIMEOUT_S,
+  maxInFlight = DEFAULT_MAX_IN_FLIGHT,
+}: McpStdioOptions): McpStdio {
+  requireServer(name, callTimeoutS, maxInFlight);
+  return factoryBuilt({
+    name,
+    command,
+    args: Object.freeze([...args]),
+    env: Object.freeze({ ...env }),
+    tools: frozenSettings(tools),
+    callTimeoutS,
+    maxInFlight,
+  });
+}
+
+function isHttp(server: McpServer): server is McpHttp {
+  return "url" in server;
+}
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function containersIn(values: readonly unknown[]): unknown[] {
+  return values.filter((value) => typeof value === "object" && value !== null);
+}
+
+function isNonFiniteNumber(value: unknown): boolean {
+  return typeof value === "number" && !Number.isFinite(value);
+}
+
+function isCoreRepresentable(root: unknown, maxNestingLevels: number): boolean {
+  let values: readonly unknown[] = [root];
+  for (let nesting = 0; values.length > 0; nesting += 1) {
+    if (values.some(isNonFiniteNumber)) {
+      return false;
+    }
+    const containers = containersIn(values);
+    if (containers.length > 0 && nesting >= maxNestingLevels) {
+      return false;
+    }
+    values = containers.flatMap((container) => Object.values(container as object));
+  }
+  return true;
+}
+
+function requestText(id: number, method: string, params: JsonObject): string {
+  return JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, _meta: REQUEST_META } });
+}
+
+function cancellationText(id: number): string {
+  return JSON.stringify({ jsonrpc: "2.0", method: CANCELLED, params: { requestId: id } });
+}
+
+function parsedJson(payload: Buffer): unknown {
+  try {
+    return JSON.parse(payload.toString("utf8")) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function responseIn(payload: Buffer): JsonObject | undefined {
+  const message = parsedJson(payload);
+  const isResponse = isObject(message) && ("result" in message || "error" in message);
+  return isResponse && isCoreRepresentable(message, MAX_REPLY_NESTING) ? message : undefined;
+}
+
+function isWellFormed(message: unknown): boolean {
+  const pending: unknown[] = [message];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      if (!value.isWellFormed()) {
+        return false;
+      }
+    } else if (Array.isArray(value)) {
+      for (const item of value as readonly unknown[]) {
+        pending.push(item);
+      }
+    } else if (isObject(value)) {
+      for (const [key, item] of Object.entries(value)) {
+        if (!key.isWellFormed()) {
+          return false;
+        }
+        pending.push(item);
+      }
+    }
+  }
+  return true;
+}
+
+function answer(reply: Reply): Answer {
+  if (!isWellFormed(reply.message)) {
+    throw new Fault(RESULT_INVALID);
+  }
+  if (!("error" in reply.message)) {
+    const result = reply.message.result;
+    if (!isObject(result)) {
+      throw new Fault(RESULT_INVALID);
+    }
+    return { result };
+  }
+  const error = reply.message.error;
+  if (!isObject(error) || !Number.isSafeInteger(error.code) || typeof error.message !== "string") {
+    throw new Fault(RESULT_INVALID);
+  }
+  return { failure: { code: error.code as number, message: error.message } };
+}
+
+function capped(text: string): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.byteLength <= MAX_ERROR_TEXT_BYTES) {
+    return text;
+  }
+  let end = MAX_ERROR_TEXT_BYTES;
+  while (end > 0 && (bytes[end] & UTF8_CONTINUATION_MASK) === UTF8_CONTINUATION_BITS) {
+    end -= 1;
+  }
+  return bytes.subarray(0, end).toString("utf8");
+}
+
+function contentText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const block of content as readonly unknown[]) {
+    const kind = isObject(block) ? block.type : undefined;
+    if (typeof kind !== "string") {
+      return undefined;
+    }
+    if (kind !== TEXT_BLOCK) {
+      parts.push(`[unsupported content: ${kind}]`);
+      continue;
+    }
+    const text = (block as JsonObject).text;
+    if (typeof text !== "string") {
+      return undefined;
+    }
+    parts.push(text);
+  }
+  return parts.join("\n");
+}
+
+export function toolOutcome(result: JsonObject): McpResult {
+  const failed = result.isError ?? false;
+  if ((result.resultType ?? COMPLETE) !== COMPLETE || typeof failed !== "boolean") {
+    return { kind: "failure", message: RESULT_INVALID };
+  }
+  const structured = result.structuredContent;
+  if (structured !== undefined && structured !== null && !failed) {
+    return { kind: "output", value: structured };
+  }
+  const text = contentText(result.content);
+  if (text === undefined) {
+    return { kind: "failure", message: RESULT_INVALID };
+  }
+  return failed ? { kind: "failure", message: capped(text) || TOOL_FAILED } : { kind: "output", value: text };
+}
+
+function toolDoc(spec: JsonObject, settings: ToolSettings): JsonObject {
+  const { tool } = spec.mcp as { readonly tool: string };
+  const { requiresApproval = false, redact = [] } = Object.hasOwn(settings, tool) ? settings[tool] : {};
+  const doc = { ...spec, requires_approval: requiresApproval };
+  return redact.length === 0 ? doc : { ...doc, redact: [...redact] };
+}
+
+type CoreDropped = { readonly tool?: string; readonly problem: string };
+
+function droppedTools(normalized: JsonObject): Map<string, Dropped> {
+  const dropped = new Map<string, Dropped>();
+  for (const { tool, problem } of normalized.dropped as readonly CoreDropped[]) {
+    const logged = { tool: tool?.slice(0, MAX_LOGGED_TOOL_NAME_CHARS), problem };
+    dropped.set(JSON.stringify([logged.tool ?? null, problem]), logged);
+  }
+  return dropped;
+}
+
+function listedNames(tools: readonly unknown[]): Set<string> {
+  return new Set(tools.flatMap((tool) => (isObject(tool) && typeof tool.name === "string" ? [tool.name] : [])));
+}
+
+function pageTools(page: JsonObject): readonly unknown[] {
+  if (!Array.isArray(page.tools)) {
+    throw new Fault(RESULT_INVALID);
+  }
+  return page.tools as readonly unknown[];
+}
+
+function nextCursor(page: JsonObject): string | undefined {
+  const cursor = page.nextCursor ?? undefined;
+  if (cursor !== undefined && typeof cursor !== "string") {
+    throw new Fault(RESULT_INVALID);
+  }
+  return cursor;
+}
+
+function ttlMs(page: JsonObject): number {
+  return typeof page.ttlMs === "number" && page.ttlMs >= 0 ? page.ttlMs : 0;
+}
+
+function transportFailure(error: unknown, signal: AbortSignal): unknown {
+  return signal.aborted ? signal.reason : new Fault(SERVER_UNAVAILABLE, { cause: error });
+}
+
+async function within<T>(
+  ms: number,
+  parent: AbortSignal,
+  expiry: Error,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(expiry), ms);
+  try {
+    return await work(AbortSignal.any([parent, deadline.signal]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function settlesWithin(settling: Promise<unknown>, ms: number): Promise<boolean> {
+  const waited = new AbortController();
+  try {
+    return await Promise.race([settling.then(() => true), sleep(ms, false, { signal: waited.signal })]);
+  } finally {
+    waited.abort();
+  }
+}
+
+async function* receivedChunks(response: IncomingMessage, signal: AbortSignal): AsyncGenerator<Buffer> {
+  try {
+    yield* cappedChunks(response as AsyncIterable<Buffer>, MAX_BODY_BYTES);
+  } catch (error) {
+    throw error instanceof BodyTooLarge ? new Fault(RESULT_INVALID) : transportFailure(error, signal);
+  }
+}
+
+async function receivedBody(response: IncomingMessage, signal: AbortSignal): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of receivedChunks(response, signal)) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function* eventStreamData(response: IncomingMessage, signal: AbortSignal): AsyncGenerator<Buffer> {
+  const framer = new SseFramer();
+  try {
+    for await (const chunk of receivedChunks(response, signal)) {
+      for (const { data } of framer.feed(chunk)) {
+        yield Buffer.from(data);
+      }
+    }
+  } catch (error) {
+    throw error instanceof SseTooLarge ? new Fault(RESULT_INVALID) : error;
+  }
+}
+
+function answersPost(message: JsonObject, id: number): boolean {
+  return message.id === id || ((message.id ?? undefined) === undefined && "error" in message);
+}
+
+async function httpReply(response: IncomingMessage, id: number, signal: AbortSignal): Promise<Reply> {
+  const status = response.statusCode ?? 0;
+  const succeeded = status >= FIRST_SUCCESS_STATUS && status < FIRST_STATUS_PAST_SUCCESS;
+  if (succeeded && isContentEncoded(response.headers["content-encoding"])) {
+    throw new Fault(RESULT_INVALID);
+  }
+  const mediaType = (response.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  if (succeeded && mediaType === EVENT_STREAM) {
+    for await (const payload of eventStreamData(response, signal)) {
+      const message = responseIn(payload);
+      if (message?.id === id) {
+        return { message, size: payload.byteLength };
+      }
+    }
+    throw new Fault(SERVER_UNAVAILABLE);
+  }
+  const body = await receivedBody(response, signal);
+  const message = responseIn(body);
+  if (message !== undefined && answersPost(message, id)) {
+    return { message, size: body.byteLength };
+  }
+  if (LEGACY_STATUSES.has(status)) {
+    throw new Legacy();
+  }
+  throw new Fault(succeeded ? RESULT_INVALID : SERVER_UNAVAILABLE);
+}
+
+class HttpTransport implements Transport {
+  readonly #url: URL;
+  readonly #sockets: HttpAgent;
+  readonly #send: typeof httpRequest;
+  #nextId = 1;
+
+  constructor(server: McpHttp) {
+    this.#url = new URL(server.url);
+    const pool = { keepAlive: true, maxSockets: server.maxInFlight + LISTING_CONNECTIONS };
+    const encrypted = this.#url.protocol === "https:";
+    this.#sockets = encrypted ? new HttpsAgent(pool) : new HttpAgent(pool);
+    this.#send = encrypted ? httpsRequest : httpRequest;
+  }
+
+  async request(
+    method: string,
+    params: JsonObject,
+    headers: Readonly<Record<string, string>>,
+    bearer: string | undefined,
+    signal: AbortSignal,
+  ): Promise<Reply> {
+    signal.throwIfAborted();
+    const id = this.#nextId;
+    this.#nextId += 1;
+    const response = await this.#posted(requestText(id, method, params), headers, bearer, signal);
+    try {
+      return await httpReply(response, id, signal);
+    } finally {
+      response.destroy();
+    }
+  }
+
+  async confirmModern(): Promise<void> {}
+
+  async close(): Promise<void> {
+    this.#sockets.destroy();
+  }
+
+  #posted(
+    body: string,
+    headers: Readonly<Record<string, string>>,
+    bearer: string | undefined,
+    signal: AbortSignal,
+  ): Promise<IncomingMessage> {
+    return new Promise((resolve, reject) => {
+      const request = this.#send(this.#url, {
+        method: "POST",
+        agent: this.#sockets,
+        signal,
+        headers: {
+          ...headers,
+          "content-type": "application/json",
+          accept: ACCEPTED_MEDIA_TYPES,
+          ...UNENCODED_REPLY_HEADERS,
+          "mcp-protocol-version": PROTOCOL_VERSION,
+          ...(bearer === undefined ? {} : { authorization: bearerAuthorization(bearer) }),
+        },
+      });
+      request.once("response", resolve);
+      request.on("error", (error) => reject(transportFailure(error, signal)));
+      request.end(body);
+    });
+  }
+}
+
+export const OVERSIZED_LINE: unique symbol = Symbol("oversized line");
+
+export type SplitLine = Buffer | typeof OVERSIZED_LINE;
+
+export class LineSplitter {
+  readonly #maxBytes: number;
+  #unread: Buffer = Buffer.alloc(0);
+  #insideOversizedLine = false;
+
+  constructor(maxBytes: number) {
+    this.#maxBytes = maxBytes;
+  }
+
+  push(chunk: Buffer): SplitLine[] {
+    const lines: SplitLine[] = [];
+    this.#unread = Buffer.concat([this.#unread, chunk]);
+    for (let end = this.#unread.indexOf(LINE_FEED); end >= 0; end = this.#unread.indexOf(LINE_FEED)) {
+      const line = this.#unread.subarray(0, end);
+      this.#unread = this.#unread.subarray(end + 1);
+      if (this.#insideOversizedLine) {
+        this.#insideOversizedLine = false;
+      } else if (line.byteLength > this.#maxBytes) {
+        lines.push(OVERSIZED_LINE);
+      } else {
+        lines.push(line);
+      }
+    }
+    if (this.#unread.byteLength > this.#maxBytes) {
+      this.#unread = Buffer.alloc(0);
+      if (!this.#insideOversizedLine) {
+        this.#insideOversizedLine = true;
+        lines.push(OVERSIZED_LINE);
+      }
+    }
+    return lines;
+  }
+}
+
+export function nextBackoffS(previousS: number, answered: boolean): number {
+  if (answered || previousS === 0) {
+    return RESPAWN_BACKOFF_BASE_S;
+  }
+  return Math.min(previousS * 2, RESPAWN_BACKOFF_CAP_S);
+}
+
+type Exit = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
+
+function exitStatus({ code, signal }: Exit): number {
+  if (code !== null) {
+    return code;
+  }
+  if (signal === null) {
+    throw new CoreDefect("MCP stdio child exited with neither an exit code nor a signal");
+  }
+  return -constants.signals[signal];
+}
+
+function childEnvironment(server: McpStdio, host: Environment): Record<string, string> {
+  const inherited = INHERITED_ENVIRONMENT.flatMap((name) => {
+    const value = host[name];
+    return value === undefined ? [] : [[name, value] as const];
+  });
+  return { ...Object.fromEntries(inherited), ...server.env };
+}
+
+function spawned(server: McpStdio): Promise<StdioChild> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(server.command, [...server.args], {
+      env: childEnvironment(server, process.env),
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    child.once("spawn", () => resolve(child));
+    child.once("error", (error) => reject(new Fault(SERVER_UNAVAILABLE, { cause: error })));
+  });
+}
+
+class Child {
+  gone = false;
+  goneAtMs = 0;
+  answered = false;
+  readonly #spawned: StdioChild;
+  readonly #exited: Promise<Exit>;
+  readonly #waiting = new Map<number, (reply: Reply | undefined) => void>();
+
+  constructor(child: StdioChild) {
+    this.#spawned = child;
+    const lines = new LineSplitter(MAX_LINE_BYTES);
+    this.#exited = new Promise((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      for (const line of lines.push(chunk)) {
+        if (line === OVERSIZED_LINE) {
+          this.#answerWaiting(OVERSIZED_REPLY);
+        } else {
+          this.#deliver(line);
+        }
+      }
+    });
+    child.stdout.once("close", () => this.#leave());
+    child.once("exit", () => this.#leave());
+    child.on("error", () => this.#leave());
+    child.stdin.on("error", () => this.#leave());
+  }
+
+  exchange(id: number, request: string, signal: AbortSignal): Promise<Reply> {
+    return new Promise((resolve, reject) => {
+      if (this.gone || signal.aborted) {
+        reject(signal.aborted ? signal.reason : new Fault(SERVER_UNAVAILABLE));
+        return;
+      }
+      const abandon = (): void => {
+        this.#waiting.delete(id);
+        this.#write(cancellationText(id));
+        reject(signal.reason);
+      };
+      this.#waiting.set(id, (reply) => {
+        signal.removeEventListener("abort", abandon);
+        if (reply === undefined) {
+          reject(new Fault(SERVER_UNAVAILABLE));
+        } else {
+          resolve(reply);
+        }
+      });
+      signal.addEventListener("abort", abandon, { once: true });
+      this.#write(request);
+    });
+  }
+
+  async retired(): Promise<number> {
+    this.#spawned.stdin.end();
+    for (const signal of EXIT_ESCALATION) {
+      if (await settlesWithin(this.#exited, EXIT_GRACE_MS)) {
+        break;
+      }
+      this.#spawned.kill(signal);
+    }
+    return exitStatus(await this.#exited);
+  }
+
+  #write(line: string): void {
+    if (this.#spawned.stdin.writable) {
+      this.#spawned.stdin.write(`${line}\n`);
+    }
+  }
+
+  #deliver(line: Buffer): void {
+    const message = responseIn(line);
+    const deliver = typeof message?.id === "number" ? this.#waiting.get(message.id) : undefined;
+    if (message === undefined || deliver === undefined) {
+      return;
+    }
+    this.answered = true;
+    this.#waiting.delete(message.id as number);
+    deliver({ message, size: line.byteLength });
+  }
+
+  #leave(): void {
+    if (this.gone) {
+      return;
+    }
+    this.gone = true;
+    this.goneAtMs = performance.now();
+    this.#answerWaiting(undefined);
+  }
+
+  #answerWaiting(reply: Reply | undefined): void {
+    const waiting = [...this.#waiting.values()];
+    this.#waiting.clear();
+    for (const deliver of waiting) {
+      deliver(reply);
+    }
+  }
+}
+
+class StdioTransport implements Transport {
+  readonly #server: McpStdio;
+  readonly #closed: AbortSignal;
+  #child: Child | undefined;
+  #reviving: Promise<Child> | undefined;
+  #backoffS = 0;
+  #respawnAtMs = 0;
+  #unreportedExit: number | undefined;
+  #confirmedModern = false;
+  #nextId = 1;
+
+  constructor(server: McpStdio, closed: AbortSignal) {
+    this.#server = server;
+    this.#closed = closed;
+  }
+
+  async request(
+    method: string,
+    params: JsonObject,
+    _headers: Readonly<Record<string, string>>,
+    _bearer: string | undefined,
+    signal: AbortSignal,
+  ): Promise<Reply> {
+    signal.throwIfAborted();
+    const child = await this.#liveChild(signal);
+    const id = this.#nextId;
+    this.#nextId += 1;
+    return child.exchange(id, requestText(id, method, params), signal);
+  }
+
+  async confirmModern(closed: AbortSignal): Promise<void> {
+    if (this.#confirmedModern) {
+      return;
+    }
+    const reply = await within(LISTING_TIMEOUT_MS, closed, new Legacy(), (signal) =>
+      this.request(DISCOVER, {}, NO_HEADERS, undefined, signal),
+    );
+    const discovered = answer(reply);
+    if ("failure" in discovered) {
+      throw MODERN_ERROR_CODES.has(discovered.failure.code) ? new Fault(SERVER_UNAVAILABLE) : new Legacy();
+    }
+    const supported = discovered.result.supportedVersions;
+    if (!Array.isArray(supported) || !supported.includes(PROTOCOL_VERSION)) {
+      throw new Fault(SERVER_UNAVAILABLE);
+    }
+    this.#confirmedModern = true;
+  }
+
+  async close(): Promise<void> {
+    await Promise.allSettled([this.#reviving]);
+    const child = this.#child;
+    this.#child = undefined;
+    await child?.retired();
+  }
+
+  #liveChild(signal: AbortSignal): Promise<Child> {
+    if (this.#child !== undefined && !this.#child.gone) {
+      return Promise.resolve(this.#child);
+    }
+    this.#reviving ??= this.#revived().finally(() => {
+      this.#reviving = undefined;
+    });
+    return untilAborted(this.#reviving, signal);
+  }
+
+  async #revived(): Promise<Child> {
+    if (this.#child !== undefined) {
+      await this.#bury(this.#child);
+    }
+    const remainingMs = this.#respawnAtMs - performance.now();
+    if (remainingMs > 0) {
+      await sleep(remainingMs, undefined, { signal: this.#closed }).catch((error: unknown) => {
+        throw transportFailure(error, this.#closed);
+      });
+    }
+    this.#closed.throwIfAborted();
+    this.#child = new Child(await spawned(this.#server));
+    this.#reportRestart();
+    return this.#child;
+  }
+
+  async #bury(exited: Child): Promise<void> {
+    const exitCode = await exited.retired();
+    this.#child = undefined;
+    this.#backoffS = nextBackoffS(this.#backoffS, exited.answered);
+    this.#respawnAtMs = exited.goneAtMs + this.#backoffS * MS_PER_S;
+    this.#unreportedExit = exitCode;
+  }
+
+  #reportRestart(): void {
+    const exitCode = this.#unreportedExit;
+    this.#unreportedExit = undefined;
+    if (exitCode !== undefined) {
+      logWarning(MCP_SERVER_RESTARTED, { server: this.#server.name, exit_code: exitCode });
+    }
+  }
+}
+
+export class ServerQueue {
+  readonly #maxInFlight: number;
+  readonly #waiting = new Map<string, (() => void)[]>();
+  #inFlight = 0;
+
+  constructor(maxInFlight: number) {
+    this.#maxInFlight = maxInFlight;
+  }
+
+  async run<T>(tenant: string, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    await this.#admitted(tenant, signal);
+    try {
+      return await work();
+    } finally {
+      this.#release();
+    }
+  }
+
+  #admitted(tenant: string, signal: AbortSignal): Promise<void> {
+    if (this.#inFlight < this.#maxInFlight && this.#waiting.size === 0) {
+      this.#inFlight += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const admit = (): void => {
+        signal.removeEventListener("abort", abandon);
+        this.#inFlight += 1;
+        resolve();
+      };
+      const abandon = (): void => {
+        this.#forget(tenant, admit);
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", abandon, { once: true });
+      const calls = this.#waiting.get(tenant);
+      if (calls === undefined) {
+        this.#waiting.set(tenant, [admit]);
+      } else {
+        calls.push(admit);
+      }
+    });
+  }
+
+  #forget(tenant: string, admit: () => void): void {
+    const calls = this.#waiting.get(tenant) ?? [];
+    const position = calls.indexOf(admit);
+    if (position >= 0) {
+      calls.splice(position, 1);
+    }
+    if (calls.length === 0) {
+      this.#waiting.delete(tenant);
+    }
+  }
+
+  #release(): void {
+    this.#inFlight -= 1;
+    while (this.#waiting.size > 0 && this.#inFlight < this.#maxInFlight) {
+      this.#admitNextInRotation();
+    }
+  }
+
+  #admitNextInRotation(): void {
+    for (const [tenant, calls] of this.#waiting) {
+      const admit = calls.shift();
+      if (admit === undefined) {
+        throw new CoreDefect(`MCP call queue holds tenant ${JSON.stringify(tenant)} with no waiting call`);
+      }
+      this.#waiting.delete(tenant);
+      if (calls.length > 0) {
+        this.#waiting.set(tenant, calls);
+      }
+      admit();
+      return;
+    }
+  }
+}
+
+function compareCodePoints(left: string, right: string): number {
+  const rightChars = right[Symbol.iterator]();
+  for (const leftChar of left) {
+    const rightChar = rightChars.next();
+    if (rightChar.done === true) {
+      return 1;
+    }
+    if (leftChar !== rightChar.value) {
+      return compareChars(leftChar, rightChar.value);
+    }
+  }
+  return rightChars.next().done === true ? 0 : -1;
+}
+
+function compareChars(left: string, right: string): number {
+  const astralAboveBmp = left.length - right.length;
+  if (astralAboveBmp !== 0) {
+    return astralAboveBmp;
+  }
+  return left < right ? -1 : 1;
+}
+
+class Connection {
+  readonly #server: McpServer;
+  readonly #closed = new AbortController();
+  readonly #transport: Transport;
+  readonly #queue: ServerQueue;
+  #listing: Listing | undefined;
+  #relisting: Promise<Listing> | undefined;
+
+  constructor(server: McpServer) {
+    this.#server = server;
+    this.#transport = isHttp(server) ? new HttpTransport(server) : new StdioTransport(server, this.#closed.signal);
+    this.#queue = new ServerQueue(server.maxInFlight);
+  }
+
+  async toolDocs(bearer: string | undefined): Promise<readonly JsonObject[]> {
+    const listing = await this.#currentListing(bearer);
+    const [unlisted] = Object.keys(this.#server.tools)
+      .filter((tool) => !listing.names.has(tool))
+      .sort(compareCodePoints);
+    if (unlisted !== undefined) {
+      throw new StartError(`mcp.${this.#server.name}.tools.${unlisted}: the server lists no such tool`);
+    }
+    return listing.docs;
+  }
+
+  async #currentListing(bearer: string | undefined): Promise<Listing> {
+    const held = this.#listing;
+    if (held !== undefined && performance.now() < held.expiresAtMs) {
+      return held;
+    }
+    try {
+      return await this.#relisted(bearer, this.#closed.signal);
+    } catch (error) {
+      if (error instanceof Legacy) {
+        throw new McpLegacyServer(this.#server.name, PROTOCOL_VERSION);
+      }
+      if (error instanceof Fault) {
+        throw new McpServerUnavailable(this.#server.name, { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  async call(
+    route: McpRoute,
+    args: JsonObject,
+    tenant: string,
+    bearer: string | undefined,
+    cancelled: AbortSignal,
+  ): Promise<McpOutcome> {
+    const stopped = AbortSignal.any([cancelled, this.#closed.signal]);
+    try {
+      return await within(this.#server.callTimeoutS * MS_PER_S, stopped, new CallTimedOut(), (signal) =>
+        this.#called(route, args, tenant, bearer, signal),
+      );
+    } catch (error) {
+      if (error instanceof CallTimedOut) {
+        return { kind: "timed_out" };
+      }
+      if (error instanceof Fault) {
+        return { kind: "failure", message: error.message };
+      }
+      if (cancelled.aborted && error === cancelled.reason) {
+        return { kind: "failure", message: SERVER_UNAVAILABLE };
+      }
+      throw error;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.#closed.abort(new Fault(SERVER_UNAVAILABLE));
+    await Promise.allSettled([this.#relisting]);
+    await this.#transport.close();
+  }
+
+  async #called(
+    route: McpRoute,
+    args: JsonObject,
+    tenant: string,
+    bearer: string | undefined,
+    signal: AbortSignal,
+  ): Promise<McpResult> {
+    const heldListsTool = this.#listing?.names.has(route.tool) ?? false;
+    if (!heldListsTool && !(await this.#relists(route.tool, bearer, signal))) {
+      return { kind: "failure", message: TOOL_UNAVAILABLE };
+    }
+    const reply = await this.#queue.run(tenant, signal, () =>
+      this.#transport.request(TOOLS_CALL, { name: route.tool, arguments: args }, route.headers, bearer, signal),
+    );
+    if (reply.size > MAX_RESULT_BYTES) {
+      return { kind: "failure", message: RESULT_INVALID };
+    }
+    const answered = answer(reply);
+    if ("result" in answered) {
+      return toolOutcome(answered.result);
+    }
+    const { code, message } = answered.failure;
+    if (code === INVALID_PARAMS && !(await this.#relists(route.tool, bearer, signal))) {
+      return { kind: "failure", message: TOOL_UNAVAILABLE };
+    }
+    return { kind: "failure", message: capped(`MCP error ${code}: ${message}`) };
+  }
+
+  async #relists(tool: string, bearer: string | undefined, signal: AbortSignal): Promise<boolean> {
+    return (await this.#relisted(bearer, signal)).names.has(tool);
+  }
+
+  #relisted(bearer: string | undefined, signal: AbortSignal): Promise<Listing> {
+    this.#relisting ??= this.#heldListing(bearer).finally(() => {
+      this.#relisting = undefined;
+    });
+    return untilAborted(this.#relisting, signal);
+  }
+
+  async #heldListing(bearer: string | undefined): Promise<Listing> {
+    const listing = await this.#fetchedListing(bearer);
+    const known = this.#listing?.dropped;
+    const newlyDropped = [...listing.dropped].filter(([key]) => known?.has(key) !== true);
+    for (const [, { tool, problem }] of newlyDropped.sort(([key], [other]) => (key < other ? -1 : 1))) {
+      logWarning(MCP_TOOL_DROPPED, { server: this.#server.name, problem, ...(tool === undefined ? {} : { tool }) });
+    }
+    this.#listing = listing;
+    return listing;
+  }
+
+  async #fetchedListing(bearer: string | undefined): Promise<Listing> {
+    await this.#transport.confirmModern(this.#closed.signal);
+    let tools: readonly unknown[] = [];
+    let shortestTtlMs = Infinity;
+    let cursor: string | undefined;
+    for (let pages = 0; pages < MAX_LISTING_PAGES; pages += 1) {
+      const page = await this.#listingPage(cursor, bearer);
+      tools = tools.concat(pageTools(page));
+      if (tools.length > MAX_LISTED_TOOLS) {
+        throw new Fault(LISTING_TOO_LARGE);
+      }
+      shortestTtlMs = Math.min(shortestTtlMs, ttlMs(page));
+      cursor = nextCursor(page);
+      if (cursor === undefined) {
+        return this.#listingOf(tools, shortestTtlMs);
+      }
+    }
+    throw new Fault(LISTING_TOO_LARGE);
+  }
+
+  #listingOf(tools: readonly unknown[], ttl: number): Listing {
+    const normalized = callJson({ type: "mcp_tools", server: this.#server.name, tools });
+    return {
+      docs: (normalized.tools as readonly JsonObject[]).map((spec) => toolDoc(spec, this.#server.tools)),
+      names: listedNames(tools),
+      dropped: droppedTools(normalized),
+      expiresAtMs: performance.now() + ttl,
+    };
+  }
+
+  async #listingPage(cursor: string | undefined, bearer: string | undefined): Promise<JsonObject> {
+    const params = cursor === undefined ? {} : { cursor };
+    const reply = await within(LISTING_TIMEOUT_MS, this.#closed.signal, new Fault(SERVER_UNAVAILABLE), (signal) =>
+      this.#transport.request(TOOLS_LIST, params, { [METHOD_HEADER]: TOOLS_LIST }, bearer, signal),
+    );
+    const page = answer(reply);
+    if ("failure" in page) {
+      throw new Fault(SERVER_UNAVAILABLE);
+    }
+    return page.result;
+  }
+}
+
+function isHeaderSafeBearer(bearer: string): boolean {
+  try {
+    validateHeaderValue("authorization", bearerAuthorization(bearer));
+  } catch (error) {
+    if (error instanceof TypeError) {
+      return false;
+    }
+    throw error;
+  }
+  return true;
+}
+
+function bearerOf(bearers: Bearers, server: string): string | undefined {
+  return Object.hasOwn(bearers, server) ? bearers[server] : undefined;
+}
+
+export class McpServers {
+  readonly #servers: ReadonlyMap<string, McpServer>;
+  readonly #connections = new Map<string, Connection>();
+
+  constructor(servers: readonly McpServer[]) {
+    if (!servers.every((server) => FACTORY_BUILT.has(server))) {
+      throw new TypeError("mcp servers must be built with McpHttp() or McpStdio()");
+    }
+    const names = servers.map((server) => server.name);
+    const duplicates = [...new Set(names.filter((name, index) => names.indexOf(name) !== index))].sort();
+    if (duplicates.length > 0) {
+      throw new RangeError(`duplicate MCP server name: ${duplicates.join(", ")}`);
+    }
+    this.#servers = new Map(servers.map((server) => [server.name, server]));
+  }
+
+  get names(): string[] {
+    return [...this.#servers.keys()].sort();
+  }
+
+  bearers(host: Environment = process.env): Bearers {
+    const bearers: Record<string, string> = {};
+    for (const server of this.#servers.values()) {
+      const variable = isHttp(server) ? server.bearerEnv : undefined;
+      if (variable === undefined) {
+        continue;
+      }
+      const source = `mcp.${server.name}.bearer`;
+      const bearer = host[variable];
+      if (bearer === undefined || bearer === "") {
+        throw new StartError(`${source}: set ${variable}`);
+      }
+      if (!isHeaderSafeBearer(bearer)) {
+        throw new StartError(`${source}: not a valid HTTP header value`);
+      }
+      bearers[server.name] = bearer;
+    }
+    return bearers;
+  }
+
+  async toolDocs(bearers: Bearers): Promise<JsonObject[]> {
+    const listings = await Promise.all(
+      [...this.#servers.keys()].map((name) => this.#connection(name).toolDocs(bearerOf(bearers, name))),
+    );
+    return listings.flat();
+  }
+
+  async call(
+    route: McpRoute,
+    args: JsonObject,
+    tenant: string,
+    bearers: Bearers,
+    cancelled: AbortSignal,
+  ): Promise<McpOutcome> {
+    const bearer = bearerOf(bearers, route.server);
+    return this.#connection(route.server).call(route, args, tenant, bearer, cancelled);
+  }
+
+  async close(): Promise<void> {
+    const connections = [...this.#connections.values()];
+    this.#connections.clear();
+    await Promise.all(connections.map((connection) => connection.close()));
+  }
+
+  #connection(name: string): Connection {
+    const held = this.#connections.get(name);
+    if (held !== undefined) {
+      return held;
+    }
+    const server = this.#servers.get(name);
+    if (server === undefined) {
+      throw new CoreDefect(`core dispatched a call to an MCP server this agent lacks: ${JSON.stringify(name)}`);
+    }
+    const connection = new Connection(server);
+    this.#connections.set(name, connection);
+    return connection;
+  }
+}

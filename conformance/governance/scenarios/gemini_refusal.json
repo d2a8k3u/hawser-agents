@@ -1,0 +1,27 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "gemini_refusal",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gemini-3.5-flash",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {"fallback": ["gpt-5.5"]}
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"candidates\":[{\"finishReason\":\"SAFETY\",\"index\":0,\"safetyRatings\":[{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"probability\":\"HIGH\",\"blocked\":true},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"probability\":\"NEGLIGIBLE\"}]}],\"usageMetadata\":{\"promptTokenCount\":27,\"totalTokenCount\":27},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"x6dHaYDqMNiTvdIP0Ji6uAs\"}"}},
+    {"http": {"status": 200, "headers": {}, "body_file": "openai-text.json"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Hello! How can I help you today?",
+    "tool_invocations": {}
+  }
+}

@@ -1,0 +1,12 @@
+{"agent":{"instructions":"Answer briefly.","model":"claude-haiku-4-5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":200000,"max_output_tokens":8192,"model":"claude-haiku-4-5","provider":"anthropic"},{"context_window":1048576,"max_output_tokens":8192,"model":"gemini-3.5-flash","provider":"gemini"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":1},"trim_margin_pct":15},"tools":[{"description":"Return the text unchanged","name":"echo","parameters":{"properties":{"text":{"type":"string"}},"required":["text"],"type":"object"}}]},"input":"Echo done, then tell me what came back.","run_id":"gemini_retry_fallback","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"claude-haiku-4-5","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"provider":"anthropic","type":"opaque","value":{"signature":"sig-anthropic-foreign-7c1e","thinking":"Echo the word before answering.","type":"thinking"}},{"arguments":{"text":"done"},"id":"toolu_echo","name":"echo","type":"tool_call"}],"stop":"end","usage":{"input_tokens":120,"output_tokens":40}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"toolu_echo","seq":3,"tool":"echo","type":"tool_called","v":1}
+{"effect":3,"output":{"text":"done"},"seq":4,"type":"tool_returned","v":1}
+{"attempt":0,"model":"claude-haiku-4-5","seq":5,"type":"model_called","v":1}
+{"class":"rate_limited","code":"rate_limit_error","effect":5,"random":0,"retry_after_ms":1000,"seq":6,"status":429,"type":"model_failed","v":1}
+{"attempt":1,"delay_ms":1000,"model":"claude-haiku-4-5","seq":7,"type":"model_called","v":1}
+{"class":"rate_limited","code":"rate_limit_error","effect":7,"random":0,"retry_after_ms":1000,"seq":8,"status":429,"type":"model_failed","v":1}
+{"attempt":0,"model":"gemini-3.5-flash","seq":9,"type":"model_called","v":1}
+{"effect":9,"response":{"content":[{"text":"The echo returned done.","type":"text"}],"stop":"end","usage":{"input_tokens":90,"output_tokens":6}},"seq":10,"type":"model_responded","v":1}
+{"output":"The echo returned done.","seq":11,"type":"run_completed","v":1}

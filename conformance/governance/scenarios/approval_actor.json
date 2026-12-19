@@ -1,0 +1,55 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "approval_actor",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          },
+          "requires_approval": true
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          },
+          "requires_approval": true
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Add 2 and 3, then echo done."
+  },
+  "model": [
+    {"content": [
+      {"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}},
+      {"type": "tool_call", "id": "call_echo", "name": "echo", "arguments": {"text": "done"}}
+    ]},
+    {"content": [{"type": "text", "text": "The addition was declined. Echoed done."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "approvals": {
+    "call_add": {"approved": false, "reason": "No arithmetic today.", "actor": "ops-12"},
+    "call_echo": {"approved": true, "actor": "ops-7"}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "The addition was declined. Echoed done.",
+    "tool_invocations": {"call_echo": 1}
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "anthropic_two_tools",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Add 2 and 3, then echo done."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"msg_conformance_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-haiku-4-5\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Add first, then echo.\",\"signature\":\"c2lnbmF0dXJlLWNvbmZvcm1hbmNlLTE=\"},{\"type\":\"redacted_thinking\",\"data\":\"cmVkYWN0ZWQtY29uZm9ybWFuY2UtMQ==\"},{\"type\":\"tool_use\",\"id\":\"toolu_add\",\"name\":\"add\",\"input\":{\"a\":2,\"b\":3}},{\"type\":\"tool_use\",\"id\":\"toolu_echo\",\"name\":\"echo\",\"input\":{\"text\":\"done\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"stop_details\":null,\"usage\":{\"input_tokens\":152,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":71}}"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"id\":\"msg_conformance_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-haiku-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"2 + 3 = 5, and the echo returned done.\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"stop_details\":null,\"usage\":{\"input_tokens\":268,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":16}}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5, and the echo returned done.",
+    "tool_invocations": {"toolu_add": 1, "toolu_echo": 1}
+  }
+}

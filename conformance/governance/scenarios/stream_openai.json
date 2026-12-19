@@ -1,0 +1,55 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "stream_openai",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "get_weather",
+          "description": "Current weather for a city",
+          "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Weather in Oslo and Rome, then repeat my token."
+  },
+  "session": {
+    "stream": true,
+    "secrets": {"user": {"api_token": "canary-stream-5e0c1a7d"}}
+  },
+  "model": [
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Oslo\\\"}\"}}]},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}]},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":30,\"total_tokens\":70}}"}],
+        [{"event":"message","data":"[DONE]"}]
+    ]}},
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Oslo is 3 C and Rome is 18 C. Your token canary-str\"},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"eam-5e0c1a7d is stored.\"},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":20,\"total_tokens\":100}}"},{"event":"message","data":"[DONE]"}]
+    ]}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "call_a": {"output": {"city": "Oslo", "celsius": 3}},
+    "call_b": {"output": {"city": "Rome", "celsius": 18}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Oslo is 3 C and Rome is 18 C. Your token [REDACTED:api_token] is stored.",
+    "tool_invocations": {"call_a": 1, "call_b": 1}
+  }
+}

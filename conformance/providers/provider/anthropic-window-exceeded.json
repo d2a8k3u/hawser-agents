@@ -1,0 +1,1 @@
+{"id":"msg_01Dd4mHs9pQ1xVb7","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Summarising the"}],"stop_reason":"model_context_window_exceeded","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":195000,"cache_creation_input_tokens":0,"cache_read_input_tokens":4000,"output_tokens":1000,"service_tier":"standard"}}

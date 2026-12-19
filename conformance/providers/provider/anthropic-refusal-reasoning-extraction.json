@@ -1,0 +1,1 @@
+{"id":"msg_01Ff2pKu5tU4zXd9","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":"refusal","stop_sequence":null,"stop_details":{"type":"refusal","category":"reasoning_extraction","explanation":"This request was declined because it asks the model to reproduce its internal reasoning."},"usage":{"input_tokens":256,"output_tokens":0}}

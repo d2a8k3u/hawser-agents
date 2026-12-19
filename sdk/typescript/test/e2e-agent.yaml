@@ -1,0 +1,16 @@
+schema_version: 1
+name: order-desk
+model: gemini-3.5-flash
+fallback:
+  - claude-haiku-4-5
+instructions: Look orders up and keep notes.
+tools:
+  - notes
+mcp_servers:
+  - srv
+permissions:
+  allow:
+    - tool: srv__lookup
+  deny: []
+retry:
+  max_retries: 0

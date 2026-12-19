@@ -1,0 +1,6 @@
+{"agent":{"instructions":"Answer briefly.","model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Look up a customer","name":"lookup","parameters":{"properties":{"customer":{"type":"string"}},"required":["customer"],"type":"object"},"redact":["/ssn"]}]},"input":"What is on file for customer c-17?","run_id":"redaction_mark_failure","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"customer":"c-17"},"id":"call_lookup","name":"lookup","type":"tool_call"}],"usage":{"estimated":true,"input_tokens":86,"output_tokens":40}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"call_lookup","seq":3,"tool":"lookup","type":"tool_called","v":1}
+{"call_id":"call_lookup","effect":3,"pointer":"/ssn","seq":4,"type":"redaction_failed","v":1}
+{"reason":"redaction_failed","seq":5,"tool":"lookup","type":"run_stopped","v":1}

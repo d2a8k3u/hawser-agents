@@ -1,0 +1,51 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "wf_parallel_cap",
+    "tenant": "acme",
+    "input": {"text": "Name one tea."},
+    "workflow": {
+      "name": "survey",
+      "max_concurrency": 2,
+      "steps": [
+        {
+          "kind": "parallel",
+          "id": "ask",
+          "steps": [
+            {"kind": "agent", "id": "first", "agent": "writer", "input": "/input/text"},
+            {"kind": "agent", "id": "second", "agent": "writer", "input": "/input/text"},
+            {"kind": "agent", "id": "third", "agent": "writer", "input": "/input/text"},
+            {"kind": "agent", "id": "fourth", "agent": "writer", "input": "/input/text"}
+          ]
+        }
+      ]
+    },
+    "agents": {
+      "writer": {
+        "name": "writer",
+        "model": "gpt-5.5",
+        "instructions": "Answer with one word.",
+        "tools": [],
+        "runtime": {}
+      }
+    },
+    "tools": []
+  },
+  "model": [],
+  "agents_model": {
+    "writer": [
+      {"content": [{"type": "text", "text": "Sencha"}]},
+      {"content": [{"type": "text", "text": "Assam"}]},
+      {"content": [{"type": "text", "text": "Oolong"}]},
+      {"content": [{"type": "text", "text": "Rooibos"}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "[\"Sencha\",\"Assam\",\"Oolong\",\"Rooibos\"]",
+    "tool_invocations": {}
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "gemini_two_tools",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gemini-3.5-flash",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Add 2 and 3, then echo done."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"add\",\"args\":{\"a\":2,\"b\":3},\"id\":\"fc_add\"},\"thoughtSignature\":\"CuQBAdHtim9yNnX1c3pKbW1aT2V4ZkFQd0xuS3RqYlpGc0dRa2xZcE5mZ1dPaVh3\"},{\"functionCall\":{\"name\":\"echo\",\"args\":{\"text\":\"done\"},\"id\":\"fc_echo\"}}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":84,\"candidatesTokenCount\":42,\"totalTokenCount\":238,\"thoughtsTokenCount\":112},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"r9dHaZ_aBrWNvdIP7c2KsQo\"}"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"2 + 3 = 5, and the echo returned done.\"},{\"text\":\"\",\"thoughtSignature\":\"EsYBCsMBAdHtim8zQ0FvYkR6VmJ5T3JxSWlGc2hQbXlUd0hKcGVnY1E\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":160,\"candidatesTokenCount\":11,\"totalTokenCount\":171},\"modelVersion\":\"gemini-3.5-flash\",\"responseId\":\"t1dHaY-LDp2RvdIPqP3e2Qk\"}"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5, and the echo returned done.",
+    "tool_invocations": {"fc_add": 1, "fc_echo": 1}
+  }
+}

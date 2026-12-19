@@ -1,0 +1,50 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "permission_mcp_default_deny",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "mcp": {"server": "docs", "tool": "search"},
+          "description": "Search the documentation",
+          "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+          }
+        }
+      ],
+      "runtime": {},
+      "mcp_servers": ["docs"]
+    },
+    "input": "Look up the rate limits and add 2 and 3."
+  },
+  "model": [
+    {"content": [
+      {"type": "tool_call", "id": "call_search", "name": "docs__search", "arguments": {"query": "rate limits"}},
+      {"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}}
+    ]},
+    {"content": [{"type": "text", "text": "2 + 3 = 5. Search is not permitted."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5. Search is not permitted.",
+    "tool_invocations": {"call_add": 1}
+  }
+}

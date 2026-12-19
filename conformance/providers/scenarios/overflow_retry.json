@@ -1,0 +1,25 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "overflow_retry",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {}
+    },
+    "input": "Say hello."
+  },
+  "model": [
+    {"http": {"status": 400, "headers": {}, "body_file": "openai-error-context-code.json"}},
+    {"http": {"status": 200, "headers": {}, "body_file": "openai-text.json"}}
+  ],
+  "random": 1073741824,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Hello! How can I help you today?",
+    "tool_invocations": {}
+  }
+}

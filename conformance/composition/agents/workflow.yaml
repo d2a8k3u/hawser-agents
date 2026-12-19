@@ -1,0 +1,45 @@
+schema_version: 2
+agents:
+  writer:
+    model: gpt-5.5
+    instructions: Write one sentence about the topic.
+  auditor:
+    model: gpt-5.5
+    instructions: Audit the sentence.
+workflows:
+  brief:
+    max_concurrency: 2
+    output: /steps/gather
+    mcp_servers:
+      - docs
+    permissions:
+      allow:
+        - tool: echo
+        - tool: docs/*
+      deny: []
+    steps:
+      - kind: tool
+        id: lookup
+        tool: echo
+        input: /input/topic
+      - kind: parallel
+        id: gather
+        steps:
+          - kind: agent
+            id: draft
+            agent: writer
+            input: /steps/lookup/text
+          - kind: tool
+            id: find
+            tool: docs__search
+            input: /input/query
+      - kind: tool
+        id: recap
+        tool: echo
+        input: /input/topic
+  audit:
+    steps:
+      - kind: agent
+        id: check
+        agent: auditor
+        input: /input/text

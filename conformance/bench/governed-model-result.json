@@ -1,0 +1,11 @@
+{
+  "effect": 1,
+  "http": {
+    "body": "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"index\":0,\"message\":{\"content\":null,\"refusal\":null,\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"a\\\":39,\\\"b\\\":39}\",\"name\":\"add\"},\"id\":\"call_0\",\"type\":\"function\"}]}}],\"created\":1765362000,\"id\":\"chatcmpl-bench-history\",\"model\":\"gpt-5.5\",\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":1344,\"prompt_tokens\":60,\"total_tokens\":1404}}",
+    "headers": {},
+    "status": 200
+  },
+  "now_ms": 0,
+  "random": 0,
+  "type": "model_result"
+}

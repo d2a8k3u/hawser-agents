@@ -1,0 +1,52 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "stream_local",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "local:llama3",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "get_weather",
+          "description": "Current weather for a city",
+          "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"]
+          }
+        }
+      ],
+      "runtime": {"models": {"local:llama3": {"context_window": 8192, "max_output_tokens": 2048}}}
+    },
+    "input": "Weather in Oslo and Rome, then repeat my token."
+  },
+  "session": {
+    "stream": true,
+    "secrets": {"user": {"api_token": "canary-stream-5e0c1a7d"}}
+  },
+  "model": [
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\"}},{\"index\":1,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}]},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"llama3\",\"choices\":[],\"usage\":{\"prompt_tokens\":96,\"completion_tokens\":42,\"total_tokens\":138}}"},{"event":"message","data":"[DONE]"}]
+    ]}},
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Oslo is 3 C and Rome is 18 C. Your token canary-str\"},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"eam-5e0c1a7d is stored.\"},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"llama3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-s2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"llama3\",\"choices\":[],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":20,\"total_tokens\":100}}"},{"event":"message","data":"[DONE]"}]
+    ]}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "call_0": {"output": {"city": "Oslo", "celsius": 3}},
+    "call_1": {"output": {"city": "Rome", "celsius": 18}}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Oslo is 3 C and Rome is 18 C. Your token [REDACTED:api_token] is stored.",
+    "tool_invocations": {"call_0": 1, "call_1": 1}
+  }
+}

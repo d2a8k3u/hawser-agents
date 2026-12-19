@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_weather","args":{"city":"Oslo"}},"thoughtSignature":"CtwBAdHtim9WcFhLb0pZTmRrRnhQUXJHdUVj"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":7,"totalTokenCount":47},"modelVersion":"gemini-3.5-flash","responseId":"d5hHaZ6-YbWYvdIPnKKe6Aw"}

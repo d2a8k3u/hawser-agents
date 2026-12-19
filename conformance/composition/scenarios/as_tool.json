@@ -1,0 +1,55 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "as_tool",
+    "tenant": "acme",
+    "agent": {
+      "name": "lead",
+      "model": "gpt-5.5",
+      "instructions": "Delegate research, then answer briefly.",
+      "tools": [],
+      "runtime": {},
+      "as_tools": [
+        {
+          "agent": "researcher",
+          "name": "ask_researcher",
+          "description": "Ask the researcher one question",
+          "parameters": {
+            "type": "object",
+            "properties": {"input": {"type": "string"}},
+            "required": ["input"],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "permissions": {"allow": [{"tool": "ask_researcher"}], "deny": []}
+    },
+    "agents": {
+      "researcher": {
+        "name": "researcher",
+        "model": "gpt-5.5",
+        "instructions": "Answer with one fact.",
+        "tools": [],
+        "runtime": {}
+      }
+    },
+    "input": "Tell me one fact about tea."
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_ask", "name": "ask_researcher", "arguments": {"input": "One fact about tea."}}]},
+    {"content": [{"type": "text", "text": "Tea comes from Camellia sinensis."}]}
+  ],
+  "agents_model": {
+    "researcher": [
+      {"content": [{"type": "text", "text": "All true tea comes from Camellia sinensis."}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Tea comes from Camellia sinensis.",
+    "tool_invocations": {}
+  }
+}

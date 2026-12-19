@@ -1,0 +1,4 @@
+{"agent":{"instructions":"Answer briefly.","model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]},"input":"Say hello.","run_id":"invalid_response","seq":0,"type":"run_started","v":0}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":0}
+{"class":"invalid_response","effect":1,"random":0,"seq":2,"status":200,"type":"model_failed","v":0}
+{"reason":"provider_response_invalid","seq":3,"type":"run_suspended","v":0}

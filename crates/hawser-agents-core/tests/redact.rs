@@ -1,0 +1,937 @@
+use hawser_agents_core::Run;
+use hawser_agents_core::redact::{Pointer, Secrets, StreamRedactor, redact_output, redact_text};
+use serde_json::{Value, json};
+
+const OPENAI_MODEL: &str = "gpt-5.5";
+const ANTHROPIC_MODEL: &str = "claude-haiku-4-5";
+const PLAIN: &str = "canary-plain-7f3a9c";
+const ESCAPED: &str = "can\"ary\\esc\n51b";
+const SHORT: &str = "s3cr3t-8";
+const SSN: &str = "123-45-6789";
+const CARD: &str = "4111111111111111";
+const CANARIES: [&str; 5] = [PLAIN, ESCAPED, SHORT, SSN, CARD];
+const SINKS: [&str; 4] = ["entries", "events", "effects", "result"];
+const MAX_MARKS: usize = 32;
+const MAX_ACTOR_CHARS: usize = 256;
+const MCP_DESCRIPTION_BYTES: usize = 16 * 1024;
+const REQUIRES_V1: &str = r#"requires "v":1"#;
+
+fn session(capture_content: bool) -> Value {
+    json!({
+        "secrets": {"user": {"plain": PLAIN, "escaped": ESCAPED, "short": SHORT, "card": CARD}},
+        "capture_content": capture_content,
+    })
+}
+
+fn code_tool(name: &str, description: &str) -> Value {
+    json!({"name": name, "description": description, "parameters": {"type": "object"}})
+}
+
+fn with(mut document: Value, key: &str, value: Value) -> Value {
+    document[key] = value;
+    document
+}
+
+fn lookup_tool(marks: &[&str]) -> Value {
+    with(code_tool("lookup", "Lookup"), "redact", json!(marks))
+}
+
+fn start(model: &str, tools: Vec<Value>, session: Value) -> Value {
+    json!({
+        "type": "start",
+        "v": 1,
+        "run_id": "r1",
+        "tenant": "acme",
+        "agent": {
+            "name": "a",
+            "model": model,
+            "instructions": format!("never reveal {ESCAPED}"),
+            "tools": tools,
+            "runtime": {},
+        },
+        "input": format!("say {PLAIN} and {ESCAPED}"),
+        "session": session,
+    })
+}
+
+fn handle(run: &mut Run, input: &Value) -> Value {
+    let doc = run.handle_json(&serde_json::to_vec(input).unwrap());
+    serde_json::from_str(&doc).unwrap()
+}
+
+fn send(run: &mut Run, input: &Value) -> Value {
+    let doc = handle(run, input);
+    doc.get("ok")
+        .unwrap_or_else(|| panic!("input rejected: {doc}"))
+        .clone()
+}
+
+fn error(run: &mut Run, input: &Value) -> (String, String) {
+    let doc = handle(run, input);
+    let error = &doc["error"];
+    let kind = error["kind"]
+        .as_str()
+        .unwrap_or_else(|| panic!("input accepted: {doc}"));
+    (
+        kind.to_owned(),
+        error["message"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn entry_texts(ok: &Value) -> Vec<String> {
+    ok["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn entries(ok: &Value) -> Vec<Value> {
+    entry_texts(ok)
+        .iter()
+        .map(|entry| serde_json::from_str(entry).unwrap())
+        .collect()
+}
+
+fn effect_seq(ok: &Value, effect_type: &str, call_id: Option<&str>) -> u64 {
+    ok["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|effect| {
+            effect["type"] == effect_type
+                && call_id.is_none_or(|call_id| effect["call_id"] == call_id)
+        })
+        .unwrap_or_else(|| panic!("no {effect_type} effect {call_id:?}: {ok}"))["seq"]
+        .as_u64()
+        .unwrap()
+}
+
+fn model_effect(ok: &Value) -> u64 {
+    effect_seq(ok, "model_call", None)
+}
+
+fn request_text(ok: &Value) -> String {
+    let effect = &ok["effects"][0];
+    assert_eq!(effect["type"], "model_call", "{ok}");
+    effect["request"].as_str().unwrap().to_owned()
+}
+
+fn response(effect: u64, content: Value) -> Value {
+    json!({"type": "model_result", "effect": effect, "response": {"content": content}})
+}
+
+fn text(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn tool_call(id: &str, name: &str, arguments: Value) -> Value {
+    json!({"type": "tool_call", "id": id, "name": name, "arguments": arguments})
+}
+
+fn http(effect: u64, status: u16, body: &Value) -> Value {
+    json!({
+        "type": "model_result",
+        "effect": effect,
+        "http": {"status": status, "headers": {}, "body": body.to_string()},
+        "now_ms": 0,
+        "random": 0,
+    })
+}
+
+fn openai_reply(content: &str, tool_calls: Value) -> Value {
+    json!({
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": content, "tool_calls": tool_calls},
+        }],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+    })
+}
+
+fn tool_output(effect: u64, output: Value) -> Value {
+    json!({"type": "tool_result", "effect": effect, "output": output})
+}
+
+fn resume(journal: &[String]) -> Value {
+    json!({"type": "resume", "v": 1, "journal": journal, "session": session(false)})
+}
+
+fn holds(value: &Value, canary: &str) -> bool {
+    match value {
+        Value::String(text) => {
+            text.contains(canary)
+                || serde_json::from_str::<Value>(text).is_ok_and(|nested| holds(&nested, canary))
+        }
+        Value::Array(items) => items.iter().any(|item| holds(item, canary)),
+        Value::Object(members) => members
+            .iter()
+            .any(|(key, member)| key.contains(canary) || holds(member, canary)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.to_string().contains(canary),
+    }
+}
+
+fn assert_clean(ok: &Value) {
+    for sink in SINKS {
+        for canary in CANARIES {
+            assert!(!holds(&ok[sink], canary), "{canary:?} in {sink}: {ok}");
+        }
+    }
+}
+
+struct CanaryRun {
+    started: Value,
+    dispatched: Value,
+    echoed: Value,
+    looked_up: Value,
+    decided: Value,
+    failed: Value,
+    continued: Value,
+    answered: Value,
+}
+
+impl CanaryRun {
+    fn docs(&self) -> [&Value; 8] {
+        [
+            &self.started,
+            &self.dispatched,
+            &self.echoed,
+            &self.looked_up,
+            &self.decided,
+            &self.failed,
+            &self.continued,
+            &self.answered,
+        ]
+    }
+}
+
+fn canary_run(capture_content: bool) -> CanaryRun {
+    let mut run = Run::new();
+    let tools = vec![
+        code_tool("echo", &format!("Echo {PLAIN}")),
+        lookup_tool(&["/ssn"]),
+        with(code_tool("pay", "Pay"), "requires_approval", json!(true)),
+    ];
+    let started = send(
+        &mut run,
+        &start(OPENAI_MODEL, tools, session(capture_content)),
+    );
+    let dispatched = send(
+        &mut run,
+        &response(
+            model_effect(&started),
+            json!([
+                text(&format!("I know {PLAIN}")),
+                tool_call("c1", "echo", json!({"text": ESCAPED})),
+                tool_call("c2", "lookup", json!({})),
+                tool_call("c3", "pay", json!({"memo": PLAIN})),
+            ]),
+        ),
+    );
+    let echoed = send(
+        &mut run,
+        &json!({
+            "type": "tool_result",
+            "effect": effect_seq(&dispatched, "tool_call", Some("c1")),
+            "error": {"message": format!("failed with {PLAIN}")},
+        }),
+    );
+    let looked_up = send(
+        &mut run,
+        &tool_output(
+            effect_seq(&dispatched, "tool_call", Some("c2")),
+            json!({"ssn": SSN, "note": PLAIN, ESCAPED: 1}),
+        ),
+    );
+    let decided = send(
+        &mut run,
+        &json!({
+            "type": "approval",
+            "effect": effect_seq(&dispatched, "approval_request", Some("c3")),
+            "approved": false,
+            "reason": format!("no: {ESCAPED}"),
+            "actor": format!("ops {PLAIN}"),
+        }),
+    );
+    let failed = send(
+        &mut run,
+        &http(
+            model_effect(&decided),
+            401,
+            &json!({"error": {"code": PLAIN, "message": "bad key"}}),
+        ),
+    );
+    let continued = send(&mut run, &json!({"type": "continue"}));
+    let answered = send(
+        &mut run,
+        &http(
+            model_effect(&continued),
+            200,
+            &openai_reply(&format!("final {ESCAPED} {PLAIN}"), json!([])),
+        ),
+    );
+    assert_eq!(answered["status"], "completed", "{answered}");
+    CanaryRun {
+        started,
+        dispatched,
+        echoed,
+        looked_up,
+        decided,
+        failed,
+        continued,
+        answered,
+    }
+}
+
+#[test]
+fn inputs_redacted_before_validate() {
+    let run = canary_run(false);
+
+    for doc in run.docs() {
+        assert_clean(doc);
+    }
+    let run_started = &entries(&run.started)[0];
+    assert_eq!(
+        run_started["input"],
+        "say [REDACTED:plain] and [REDACTED:escaped]"
+    );
+    assert_eq!(
+        run_started["agent"]["instructions"],
+        "never reveal [REDACTED:escaped]"
+    );
+    assert_eq!(
+        run_started["agent"]["tools"][0]["description"],
+        "Echo [REDACTED:plain]"
+    );
+    let first_request = request_text(&run.started);
+    for placeholder in [
+        "say [REDACTED:plain] and [REDACTED:escaped]",
+        "never reveal [REDACTED:escaped]",
+        "Echo [REDACTED:plain]",
+    ] {
+        assert!(first_request.contains(placeholder), "{first_request}");
+    }
+    assert_eq!(
+        entries(&run.dispatched)[0]["response"]["content"],
+        json!([
+            text("I know [REDACTED:plain]"),
+            tool_call("c1", "echo", json!({"text": "[REDACTED:escaped]"})),
+            tool_call("c2", "lookup", json!({})),
+            tool_call("c3", "pay", json!({"memo": "[REDACTED:plain]"})),
+        ])
+    );
+    assert_eq!(
+        run.dispatched["effects"][0]["arguments"],
+        json!({"text": "[REDACTED:escaped]"})
+    );
+    assert_eq!(
+        entries(&run.echoed)[0]["error"]["message"],
+        "failed with [REDACTED:plain]"
+    );
+    assert_eq!(
+        entries(&run.looked_up)[0]["output"],
+        json!({"ssn": "[REDACTED:/ssn]", "note": "[REDACTED:plain]", "[REDACTED:escaped]": 1})
+    );
+    let approval_decided = &entries(&run.decided)[0];
+    assert_eq!(approval_decided["reason"], "no: [REDACTED:escaped]");
+    assert_eq!(approval_decided["actor"], "ops [REDACTED:plain]");
+    let second_request = request_text(&run.decided);
+    for placeholder in [
+        "failed with [REDACTED:plain]",
+        "[REDACTED:/ssn]",
+        "no: [REDACTED:escaped]",
+    ] {
+        assert!(second_request.contains(placeholder), "{second_request}");
+    }
+}
+
+#[test]
+fn close_actor_redacted() {
+    let mut run = Run::new();
+    send(&mut run, &start(OPENAI_MODEL, Vec::new(), session(false)));
+
+    let closed = send(
+        &mut run,
+        &json!({"type": "close", "actor": format!("ops {PLAIN}")}),
+    );
+
+    assert_clean(&closed);
+    assert_eq!(entries(&closed)[0]["actor"], "ops [REDACTED:plain]");
+}
+
+#[test]
+fn json_escaped_canary_in_http_body() {
+    let mut run = Run::new();
+    let tools = vec![code_tool("echo", "Echo")];
+    let started = send(&mut run, &start(OPENAI_MODEL, tools, session(false)));
+    let arguments = json!({"text": format!("{ESCAPED} {PLAIN}")}).to_string();
+    let body = openai_reply(
+        &format!("leak {ESCAPED}"),
+        json!([{"id": "c1", "type": "function", "function": {"name": "echo", "arguments": arguments}}]),
+    );
+    assert!(!body.to_string().contains(ESCAPED));
+
+    let responded = send(&mut run, &http(model_effect(&started), 200, &body));
+
+    assert_clean(&responded);
+    assert_eq!(
+        entries(&responded)[0]["response"]["content"],
+        json!([
+            text("leak [REDACTED:escaped]"),
+            tool_call(
+                "c1",
+                "echo",
+                json!({"text": "[REDACTED:escaped] [REDACTED:plain]"})
+            ),
+        ])
+    );
+    assert_eq!(
+        responded["effects"][0]["arguments"],
+        json!({"text": "[REDACTED:escaped] [REDACTED:plain]"})
+    );
+}
+
+#[test]
+fn error_code_canary_redacted() {
+    let run = canary_run(false);
+
+    let model_failed = &entries(&run.failed)[0];
+    assert_eq!(model_failed["type"], "model_failed");
+    assert_eq!(model_failed["code"], "[REDACTED:plain]");
+    assert_eq!(run.failed["events"][0]["code"], "[REDACTED:plain]");
+}
+
+#[test]
+fn opaque_reasoning_redacted() {
+    let mut run = Run::new();
+    let tools = vec![code_tool("echo", "Echo")];
+    let started = send(&mut run, &start(ANTHROPIC_MODEL, tools, session(false)));
+    let body = json!({
+        "content": [
+            {"type": "thinking", "thinking": format!("the key is {PLAIN}"), "signature": "s"},
+            {"type": "tool_use", "id": "c1", "name": "echo", "input": {}},
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    });
+
+    let responded = send(&mut run, &http(model_effect(&started), 200, &body));
+    let returned = send(
+        &mut run,
+        &tool_output(effect_seq(&responded, "tool_call", Some("c1")), json!("ok")),
+    );
+
+    assert_clean(&responded);
+    assert_clean(&returned);
+    assert_eq!(
+        entries(&responded)[0]["response"]["content"][0]["value"]["thinking"],
+        "the key is [REDACTED:plain]"
+    );
+    assert!(
+        request_text(&returned).contains("the key is [REDACTED:plain]"),
+        "{returned}"
+    );
+}
+
+#[test]
+fn number_equal_to_a_secret_is_redacted() {
+    let card_number = json!(CARD.parse::<u64>().unwrap());
+    let mut run = Run::new();
+    let tools = vec![code_tool("echo", "Echo")];
+    let started = send(&mut run, &start(OPENAI_MODEL, tools, session(true)));
+
+    let dispatched = send(
+        &mut run,
+        &response(
+            model_effect(&started),
+            json!([tool_call("c1", "echo", json!({"card": card_number}))]),
+        ),
+    );
+    let returned = send(
+        &mut run,
+        &tool_output(
+            effect_seq(&dispatched, "tool_call", Some("c1")),
+            json!({"card": card_number, "copy": CARD, "count": 7}),
+        ),
+    );
+
+    assert_clean(&dispatched);
+    assert_clean(&returned);
+    let redacted_arguments = json!({"card": "[REDACTED:card]"});
+    assert_eq!(
+        entries(&dispatched)[0]["response"]["content"],
+        json!([tool_call("c1", "echo", redacted_arguments.clone())])
+    );
+    assert_eq!(dispatched["effects"][0]["arguments"], redacted_arguments);
+    let redacted_output = json!({"card": "[REDACTED:card]", "copy": "[REDACTED:card]", "count": 7});
+    assert_eq!(entries(&returned)[0]["output"], redacted_output);
+    assert_eq!(returned["events"][0]["output"], redacted_output);
+    assert!(
+        request_text(&returned).contains("[REDACTED:card]"),
+        "{returned}"
+    );
+}
+
+#[test]
+fn capture_content_events_redacted() {
+    let captured = canary_run(true);
+    let plain = canary_run(false);
+
+    for doc in captured.docs() {
+        assert_clean(doc);
+    }
+    for responded in [&captured.dispatched, &captured.answered] {
+        assert_eq!(
+            responded["events"][0]["content"],
+            entries(responded)[0]["response"]["content"]
+        );
+    }
+    let tool_effect = effect_seq(&plain.dispatched, "tool_call", Some("c2"));
+    let returned =
+        json!({"effect": tool_effect, "error": false, "seq": 7, "type": "tool_returned"});
+    assert_eq!(plain.looked_up["events"][0], returned);
+    assert_eq!(
+        captured.looked_up["events"][0],
+        with(
+            returned,
+            "output",
+            json!({"ssn": "[REDACTED:/ssn]", "note": "[REDACTED:plain]", "[REDACTED:escaped]": 1})
+        )
+    );
+    assert_eq!(
+        plain.answered["events"][0],
+        json!({
+            "effect": model_effect(&plain.continued),
+            "seq": 14,
+            "stop": "end",
+            "type": "model_responded",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+    );
+    for (with_content, without_content) in captured.docs().into_iter().zip(plain.docs()) {
+        assert_eq!(with_content["entries"], without_content["entries"]);
+    }
+}
+
+#[test]
+fn live_equals_resumed_journal() {
+    let run = canary_run(false);
+    let journal: Vec<String> = run.docs().into_iter().flat_map(entry_texts).collect();
+
+    for length in 1..=journal.len() {
+        let resumed = send(&mut Run::new(), &resume(&journal[..length]));
+        let produced = entry_texts(&resumed);
+        assert_clean(&resumed);
+        assert_eq!(
+            [&journal[..length], &produced[..]].concat(),
+            journal[..length + produced.len()],
+            "prefix {length}"
+        );
+    }
+    let mut boundary = 0;
+    for doc in run.docs() {
+        boundary += entry_texts(doc).len();
+        let resumed = send(&mut Run::new(), &resume(&journal[..boundary]));
+        if doc["effects"][0]["type"] == "model_call" {
+            assert_eq!(resumed["effects"], doc["effects"], "boundary {boundary}");
+        }
+        assert_eq!(resumed["status"], doc["status"], "boundary {boundary}");
+        assert_eq!(resumed["result"], doc["result"], "boundary {boundary}");
+    }
+}
+
+#[test]
+fn resumed_run_redacts_with_the_resume_session() {
+    let run = canary_run(false);
+    let journal: Vec<String> = [&run.started, &run.dispatched]
+        .into_iter()
+        .flat_map(entry_texts)
+        .collect();
+    let mut resumed = Run::new();
+    send(
+        &mut resumed,
+        &with(resume(&journal), "session", session(true)),
+    );
+
+    let echoed = send(
+        &mut resumed,
+        &tool_output(
+            effect_seq(&run.dispatched, "tool_call", Some("c1")),
+            json!(format!("echo {PLAIN}")),
+        ),
+    );
+
+    assert_clean(&echoed);
+    assert_eq!(entries(&echoed)[0]["output"], "echo [REDACTED:plain]");
+    assert_eq!(echoed["events"][0]["output"], "echo [REDACTED:plain]");
+}
+
+fn awaiting_lookups(marks: &[&str], call_ids: &[&str]) -> (Run, Value) {
+    let mut run = Run::new();
+    let started = send(
+        &mut run,
+        &start(OPENAI_MODEL, vec![lookup_tool(marks)], session(false)),
+    );
+    let calls: Vec<Value> = call_ids
+        .iter()
+        .map(|call_id| tool_call(call_id, "lookup", json!({})))
+        .collect();
+    let dispatched = send(&mut run, &response(model_effect(&started), json!(calls)));
+    (run, dispatched)
+}
+
+#[test]
+fn mark_failure_stops_run() {
+    let unmarkable = [
+        (json!(format!("{SSN} is not JSON")), "/ssn"),
+        (json!({"ssn": SSN, "cards": "flat"}), "/cards/*/number"),
+    ];
+    for (output, pointer) in unmarkable {
+        let (mut run, dispatched) = awaiting_lookups(&["/ssn", "/cards/*/number"], &["c1"]);
+        let effect = effect_seq(&dispatched, "tool_call", Some("c1"));
+        let journal_before: Vec<String> = [
+            entry_texts(&send(
+                &mut Run::new(),
+                &start(
+                    OPENAI_MODEL,
+                    vec![lookup_tool(&["/ssn", "/cards/*/number"])],
+                    session(false),
+                ),
+            )),
+            entry_texts(&dispatched),
+        ]
+        .concat();
+
+        let stopped = send(&mut run, &tool_output(effect, output));
+
+        assert_eq!(
+            entries(&stopped),
+            [
+                json!({
+                    "call_id": "c1",
+                    "effect": effect,
+                    "pointer": pointer,
+                    "seq": 4,
+                    "type": "redaction_failed",
+                    "v": 1,
+                }),
+                json!({
+                    "reason": "redaction_failed",
+                    "seq": 5,
+                    "tool": "lookup",
+                    "type": "run_stopped",
+                    "v": 1,
+                }),
+            ]
+        );
+        assert_eq!(stopped["status"], "stopped");
+        assert_eq!(stopped["result"]["reason"], "redaction_failed");
+        assert_eq!(stopped["effects"], json!([]));
+        assert!(!stopped.to_string().contains(SSN), "{stopped}");
+
+        let journal = [journal_before, entry_texts(&stopped)].concat();
+        let resumed = send(&mut Run::new(), &resume(&journal));
+        assert_eq!(resumed["status"], "stopped");
+        assert_eq!(resumed["effects"], json!([]));
+        assert_eq!(resumed["entries"], json!([]));
+        let cut_after_input = send(&mut Run::new(), &resume(&journal[..journal.len() - 1]));
+        assert_eq!(entry_texts(&cut_after_input), journal[journal.len() - 1..]);
+        assert_eq!(cut_after_input["effects"], json!([]));
+    }
+}
+
+#[test]
+fn mark_failure_with_parallel_sibling() {
+    let (mut run, dispatched) = awaiting_lookups(&["/ssn"], &["c1", "c2"]);
+    let failing = effect_seq(&dispatched, "tool_call", Some("c1"));
+    let sibling = effect_seq(&dispatched, "tool_call", Some("c2"));
+
+    let stopped = send(&mut run, &tool_output(failing, json!([SSN])));
+    let (kind, message) = error(&mut run, &tool_output(sibling, json!({"ssn": SSN})));
+
+    assert_eq!(stopped["status"], "stopped");
+    assert_eq!(stopped["effects"], json!([]));
+    assert_eq!(kind, "unexpected_input", "{message}");
+    assert!(!message.contains(SSN), "{message}");
+}
+
+fn mcp_tool(marks: Value) -> Value {
+    json!({
+        "mcp": {"server": "docs", "tool": "search"},
+        "description": "Find",
+        "parameters": {"type": "object"},
+        "redact": marks,
+    })
+}
+
+fn start_with_mcp(tools: Vec<Value>) -> Value {
+    let mut start = start(OPENAI_MODEL, tools, session(false));
+    start["agent"]["mcp_servers"] = json!(["docs"]);
+    start
+}
+
+#[test]
+fn tool_marks_validated_at_start() {
+    let pointers = |count: usize| -> Vec<String> {
+        (0..count).map(|index| format!("/field{index}")).collect()
+    };
+    let lookup = |marks: Value| with(code_tool("lookup", "Lookup"), "redact", marks);
+    let mut version_0 = start(OPENAI_MODEL, vec![lookup(json!(["/ssn"]))], json!({}));
+    for version_1_key in ["v", "tenant", "session"] {
+        version_0.as_object_mut().unwrap().remove(version_1_key);
+    }
+    let version_0_problem = format!("agent.tools[0].redact: {REQUIRES_V1}");
+    let rejected = [
+        (
+            start(
+                OPENAI_MODEL,
+                vec![lookup(json!(pointers(MAX_MARKS + 1)))],
+                session(false),
+            ),
+            "agent.tools[0].redact: must hold at most 32 pointers",
+        ),
+        (
+            start(
+                OPENAI_MODEL,
+                vec![lookup(json!(["/ssn", "ssn"]))],
+                session(false),
+            ),
+            "agent.tools[0].redact[1]: must be a JSON Pointer",
+        ),
+        (
+            start(OPENAI_MODEL, vec![lookup(json!("/ssn"))], session(false)),
+            "agent.tools[0].redact: must be an array",
+        ),
+        (
+            start_with_mcp(vec![mcp_tool(json!(["/a~2"]))]),
+            "agent.tools[0].redact[0]: must be a JSON Pointer",
+        ),
+        (version_0, version_0_problem.as_str()),
+    ];
+    for (start, expected) in rejected {
+        let (kind, message) = error(&mut Run::new(), &start);
+        assert_eq!(
+            (kind.as_str(), message.as_str()),
+            ("invalid_input", expected)
+        );
+    }
+
+    send(
+        &mut Run::new(),
+        &start(
+            OPENAI_MODEL,
+            vec![lookup(json!(pointers(MAX_MARKS)))],
+            session(false),
+        ),
+    );
+    send(
+        &mut Run::new(),
+        &start_with_mcp(vec![mcp_tool(json!(["/hits/*/email"]))]),
+    );
+}
+
+#[test]
+fn redacted_value_over_its_bound_is_rejected() {
+    let padded = |total: usize| format!("{}{SHORT}", "a".repeat(total - SHORT.len()));
+    let mut long_description = mcp_tool(json!([]));
+    long_description["description"] = json!(padded(MCP_DESCRIPTION_BYTES));
+    let mut awaiting_approval = Run::new();
+    let pay = with(code_tool("pay", "Pay"), "requires_approval", json!(true));
+    let started = send(
+        &mut awaiting_approval,
+        &start(OPENAI_MODEL, vec![pay], session(false)),
+    );
+    let requested = send(
+        &mut awaiting_approval,
+        &response(
+            model_effect(&started),
+            json!([tool_call("c1", "pay", json!({}))]),
+        ),
+    );
+    let approval = json!({
+        "type": "approval",
+        "effect": effect_seq(&requested, "approval_request", Some("c1")),
+        "approved": true,
+        "actor": padded(MAX_ACTOR_CHARS),
+    });
+    let mut closing = Run::new();
+    send(
+        &mut closing,
+        &start(OPENAI_MODEL, Vec::new(), session(false)),
+    );
+    let rejected = [
+        (
+            Run::new(),
+            start_with_mcp(vec![long_description]),
+            "agent.tools[0].description",
+        ),
+        (awaiting_approval, approval, "actor"),
+        (
+            closing,
+            json!({"type": "close", "actor": padded(MAX_ACTOR_CHARS)}),
+            "actor",
+        ),
+    ];
+
+    for (mut run, input, path) in rejected {
+        let (kind, message) = error(&mut run, &input);
+        assert_eq!(kind, "invalid_input", "{message}");
+        assert!(message.starts_with(&format!("{path}: ")), "{message}");
+        assert!(!message.contains(SHORT), "{message}");
+    }
+}
+
+fn secrets(pairs: &[(&str, &str)]) -> Secrets {
+    Secrets::new(
+        pairs
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
+    )
+}
+
+fn pointers(texts: &[&str]) -> Vec<Pointer> {
+    texts
+        .iter()
+        .map(|text| Pointer::parse(text).unwrap_or_else(|| panic!("pointer {text} rejected")))
+        .collect()
+}
+
+#[test]
+fn leftmost_longest_overlapping() {
+    let overlapping = secrets(&[("short", "ab"), ("long", "abc"), ("late", "bcd")]);
+    let twice_registered = secrets(&[("b-name", "same-value"), ("a-name", "same-value")]);
+
+    assert_eq!(redact_text(&overlapping, "xabcd"), "x[REDACTED:long]d");
+    assert_eq!(
+        redact_text(&overlapping, "xabd bcd"),
+        "x[REDACTED:short]d [REDACTED:late]"
+    );
+    assert_eq!(
+        redact_text(&twice_registered, "same-value"),
+        "[REDACTED:a-name]"
+    );
+}
+
+const STREAM_TEXT: &str = "a sk-live-1234 b sk-live-1234-extended c token-9876 sk-live-12 tok";
+const STREAM_REDACTED: &str =
+    "a [REDACTED:key] b [REDACTED:long-key] c [REDACTED:tok] sk-live-12 tok";
+
+fn stream_secrets() -> Secrets {
+    secrets(&[
+        ("key", "sk-live-1234"),
+        ("long-key", "sk-live-1234-extended"),
+        ("tok", "token-9876"),
+    ])
+}
+
+fn streamed(secrets: &Secrets, chunks: &[&str]) -> String {
+    let mut redactor = StreamRedactor::default();
+    let mut output = String::new();
+    for chunk in chunks {
+        output.push_str(&redactor.push(secrets, chunk));
+    }
+    output.push_str(&redactor.finish(secrets));
+    output
+}
+
+#[test]
+fn stream_split_at_every_byte_equals_batch() {
+    let secrets = stream_secrets();
+
+    assert_eq!(redact_text(&secrets, STREAM_TEXT), STREAM_REDACTED);
+    for split in 0..=STREAM_TEXT.len() {
+        let (head, tail) = STREAM_TEXT.split_at(split);
+        assert_eq!(
+            streamed(&secrets, &[head, tail]),
+            STREAM_REDACTED,
+            "split {split}"
+        );
+    }
+    let bytes: Vec<&str> = (0..STREAM_TEXT.len())
+        .map(|at| &STREAM_TEXT[at..=at])
+        .collect();
+    assert_eq!(streamed(&secrets, &bytes), STREAM_REDACTED);
+}
+
+#[test]
+fn hold_back_zero_without_shared_prefix() {
+    let secrets = stream_secrets();
+    let mut redactor = StreamRedactor::default();
+
+    assert_eq!(
+        redactor.push(&secrets, "plain words, no overlap"),
+        "plain words, no overlap"
+    );
+    assert_eq!(redactor.push(&secrets, " then s"), " then ");
+    assert_eq!(redactor.push(&secrets, "k-live-12"), "");
+    assert_eq!(redactor.push(&secrets, "34"), "");
+    assert_eq!(redactor.push(&secrets, "!"), "[REDACTED:key]!");
+    assert_eq!(redactor.push(&secrets, " toke"), " ");
+    assert_eq!(redactor.finish(&secrets), "toke");
+}
+
+#[test]
+fn pointers_incl_wildcard() {
+    let no_secrets = Secrets::default();
+    let marks = pointers(&[
+        "/ssn",
+        "/cards/*/number",
+        "/a~1b",
+        "/m~0n",
+        "/missing/deeper",
+        "/cards/7/number",
+        "/count",
+        "/nested",
+        "/nested/x/0",
+    ]);
+    let output = json!({
+        "ssn": "123-45-6789",
+        "cards": [{"number": "4111", "exp": "12/30"}, {"number": 4242}],
+        "a/b": true,
+        "m~n": null,
+        "count": 7,
+        "nested": {"x": [1]},
+        "keep": "visible",
+    });
+
+    assert_eq!(
+        redact_output(&output, &marks, &no_secrets),
+        Ok(json!({
+            "ssn": "[REDACTED:/ssn]",
+            "cards": [
+                {"number": "[REDACTED:/cards/*/number]", "exp": "12/30"},
+                {"number": "[REDACTED:/cards/*/number]"},
+            ],
+            "a/b": "[REDACTED:/a~1b]",
+            "m~n": "[REDACTED:/m~0n]",
+            "count": "[REDACTED:/count]",
+            "nested": "[REDACTED:/nested]",
+            "keep": "visible",
+        }))
+    );
+    assert_eq!(
+        redact_output(
+            &json!(r#"{"ssn": "123-45-6789", "keep": 1}"#),
+            &pointers(&["/ssn"]),
+            &no_secrets
+        ),
+        Ok(json!(r#"{"keep":1,"ssn":"[REDACTED:/ssn]"}"#))
+    );
+    let failing: [(Value, &str); 5] = [
+        (json!("123-45-6789 is not JSON"), "/ssn"),
+        (json!({"cards": "flat"}), "/cards/*/number"),
+        (json!({"cards": [1]}), "/cards/*/number"),
+        (json!([{"ssn": "123-45-6789"}]), "/ssn"),
+        (json!({"cards": null}), "/cards/0"),
+    ];
+    for (output, mark) in failing {
+        let error = redact_output(&output, &pointers(&[mark]), &no_secrets)
+            .expect_err(&format!("{mark} applied to {output}"));
+        assert_eq!(error.pointer.to_string(), mark);
+    }
+    for malformed in ["ssn", "/a~2", "/a~"] {
+        assert_eq!(Pointer::parse(malformed), None, "{malformed}");
+    }
+}

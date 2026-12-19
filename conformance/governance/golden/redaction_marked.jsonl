@@ -1,0 +1,8 @@
+{"agent":{"instructions":"Answer briefly.","model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Look up a customer","name":"lookup","parameters":{"properties":{"customer":{"type":"string"}},"required":["customer"],"type":"object"},"redact":["/ssn","/cards/*/number"]}]},"input":"Which card brand does customer c-17 use?","run_id":"redaction_marked","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"customer":"c-17"},"id":"call_lookup","name":"lookup","type":"tool_call"}],"usage":{"estimated":true,"input_tokens":88,"output_tokens":40}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"call_lookup","seq":3,"tool":"lookup","type":"tool_called","v":1}
+{"effect":3,"output":{"cards":[{"brand":"visa","number":"[REDACTED:/cards/*/number]"}],"name":"Test Customer","ssn":"[REDACTED:/ssn]"},"seq":4,"type":"tool_returned","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":5,"type":"model_called","v":1}
+{"effect":5,"response":{"content":[{"text":"Customer c-17 uses a visa card.","type":"text"}],"usage":{"estimated":true,"input_tokens":182,"output_tokens":30}},"seq":6,"type":"model_responded","v":1}
+{"output":"Customer c-17 uses a visa card.","seq":7,"type":"run_completed","v":1}

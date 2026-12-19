@@ -1,0 +1,36 @@
+{
+  "name": "hawser-agents-darwin-arm64",
+  "version": "0.1.0",
+  "cpu": [
+    "arm64"
+  ],
+  "main": "hawser_agents_native.darwin-arm64.node",
+  "files": [
+    "hawser_agents_native.darwin-arm64.node",
+    "THIRD_PARTY_NOTICES"
+  ],
+  "description": "Run agents against OpenAI, Anthropic, Gemini or a local model and resume them after a crash, a restart or an approval.",
+  "keywords": [
+    "agents",
+    "llm",
+    "openai",
+    "anthropic",
+    "gemini",
+    "durable-execution"
+  ],
+  "author": "David Kulhánek",
+  "homepage": "https://github.com/d2a8k3u/hawser-agents",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24.20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/d2a8k3u/hawser-agents.git",
+    "directory": "sdk/typescript"
+  },
+  "bugs": "https://github.com/d2a8k3u/hawser-agents/issues",
+  "os": [
+    "darwin"
+  ]
+}

@@ -1,0 +1,195 @@
+import os
+import sqlite3
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, closing
+from dataclasses import dataclass
+from typing import Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+import asyncpg
+from crash_child import SchemaStore, StoreLocation
+
+from hawser_agents.stores import (
+    InMemoryStore,
+    Journal,
+    PostgresStore,
+    SQLiteStore,
+    Store,
+)
+
+ENTRY_SIZE_CHARS = 4096
+JOURNAL_VERSION = 0
+NEXT_JOURNAL_VERSION = 1
+
+Row = tuple[object, ...]
+StorePath = str | os.PathLike[str]
+StorePair = tuple[Store, Store]
+StoreOperation = Callable[[SchemaStore], Awaitable[object]]
+
+
+class OpenStores(Protocol):
+    def __call__(
+        self, *, tenant_run_cap: int | None = None
+    ) -> AbstractAsyncContextManager[StorePair]: ...
+
+
+def entry_of_4_kib(members: str) -> str:
+    head = "{" + members + ',"pad":"'
+    tail = '"}'
+    return head + "x" * (ENTRY_SIZE_CHARS - len(head) - len(tail)) + tail
+
+
+ENTRIES = (
+    entry_of_4_kib('"b":1,"a":2'),
+    entry_of_4_kib('"text":"žluťoučký kůň 🐎 日本語"'),
+    entry_of_4_kib('"seq":2'),
+)
+NEXT_ENTRY = '{"type":"next"}'
+
+CURRENT_SCHEMA_VERSION = 1
+NEWER_SCHEMA_VERSION = 2
+UNWRITTEN_SCHEMA_VERSION = -1
+SCHEMA_VERSION: Mapping[str, str] = {
+    "sqlite": "PRAGMA user_version",
+    "postgres": "SELECT version FROM hawser_agents_schema",
+}
+MARK_SCHEMA_NEWER: Mapping[str, str] = {
+    "sqlite": f"PRAGMA user_version = {NEWER_SCHEMA_VERSION}",
+    "postgres": f"UPDATE hawser_agents_schema SET version = {NEWER_SCHEMA_VERSION}",
+}
+SCHEMA_DESCRIPTION: Mapping[str, str] = {
+    "sqlite": (
+        "SELECT name, sql FROM sqlite_master "
+        "WHERE name LIKE 'hawser_agents_%' ORDER BY name"
+    ),
+    "postgres": (
+        "SELECT table_name, column_name, data_type, is_nullable, column_default "
+        "FROM information_schema.columns WHERE table_schema = current_schema() "
+        "ORDER BY table_name, column_name"
+    ),
+}
+
+JOURNAL_TABLES = (
+    "hawser_agents_runs",
+    "hawser_agents_entries",
+    "hawser_agents_tenants",
+)
+SELECT_RUNS = (
+    "SELECT tenant, run_id, next_seq, epoch, journal_version, closed, "
+    "parent_run_id, parent_effect FROM hawser_agents_runs ORDER BY tenant, run_id"
+)
+ROWS_IN_KEY_ORDER: Mapping[str, str] = {
+    "hawser_agents_runs": "SELECT * FROM hawser_agents_runs ORDER BY tenant, run_id",
+    "hawser_agents_entries": (
+        "SELECT * FROM hawser_agents_entries ORDER BY tenant, run_id, seq"
+    ),
+    "hawser_agents_tenants": "SELECT * FROM hawser_agents_tenants ORDER BY tenant",
+}
+
+STORE_OPERATIONS: Mapping[str, StoreOperation] = {
+    "create_schema": lambda store: store.create_schema(),
+    "create": lambda store: store.create(
+        "a", "new-run", ENTRIES, JOURNAL_VERSION, closes=False, parent=None
+    ),
+    "load": lambda store: store.load("a", "new-run"),
+    "claim": lambda store: store.claim("a", "new-run", 1, len(ENTRIES)),
+    "append": lambda store: store.append(
+        "a", "new-run", 1, len(ENTRIES), (NEXT_ENTRY,), closes=True
+    ),
+}
+
+
+def open_journal(entries: Sequence[str], epoch: int) -> Journal:
+    return Journal(tuple(entries), epoch, JOURNAL_VERSION, closed=False, parent=None)
+
+
+@asynccontextmanager
+async def open_memory_stores(
+    *, tenant_run_cap: int | None = None
+) -> AsyncIterator[StorePair]:
+    store = InMemoryStore(tenant_run_cap=tenant_run_cap)
+    yield store, store
+
+
+@asynccontextmanager
+async def open_sqlite_stores(
+    path: StorePath, *, tenant_run_cap: int | None = None
+) -> AsyncIterator[StorePair]:
+    first, second = (
+        SQLiteStore(path, tenant_run_cap=tenant_run_cap),
+        SQLiteStore(path, tenant_run_cap=tenant_run_cap),
+    )
+    try:
+        yield first, second
+    finally:
+        await first.close()
+        await second.close()
+
+
+@asynccontextmanager
+async def open_postgres_pool(
+    dsn: str, size: int = 2, **server_settings: str
+) -> AsyncIterator[asyncpg.Pool]:
+    pool = await asyncpg.create_pool(
+        dsn, min_size=size, max_size=size, server_settings=server_settings
+    )
+    try:
+        yield pool
+    finally:
+        await pool.close()
+
+
+@asynccontextmanager
+async def open_postgres_stores(
+    dsn: str, *, tenant_run_cap: int | None = None
+) -> AsyncIterator[StorePair]:
+    async with open_postgres_pool(dsn) as pool:
+        store = PostgresStore(pool, tenant_run_cap=tenant_run_cap)
+        await store.create_schema()
+        yield store, store
+
+
+async def query_sqlite(path: StorePath, sql: str) -> list[Row]:
+    with closing(sqlite3.connect(path)) as connection, connection:
+        return connection.execute(sql).fetchall()
+
+
+async def query_postgres(dsn: str, sql: str) -> list[Row]:
+    connection = await asyncpg.connect(dsn)
+    try:
+        return [tuple(record) for record in await connection.fetch(sql)]
+    finally:
+        await connection.close()
+
+
+async def in_fresh_postgres_schema(dsn: str) -> str:
+    schema = f"isolated_{uuid.uuid4().hex}"
+    await query_postgres(dsn, f'CREATE SCHEMA "{schema}"')
+    address = urlsplit(dsn)
+    settings = [*parse_qsl(address.query), ("search_path", schema)]
+    return address._replace(query=urlencode(settings)).geturl()
+
+
+@dataclass(frozen=True)
+class DurableBackend:
+    location: StoreLocation
+
+    def open_stores(
+        self, *, tenant_run_cap: int | None = None
+    ) -> AbstractAsyncContextManager[StorePair]:
+        if self.location.kind == "sqlite":
+            return open_sqlite_stores(
+                self.location.address, tenant_run_cap=tenant_run_cap
+            )
+        return open_postgres_stores(
+            self.location.address, tenant_run_cap=tenant_run_cap
+        )
+
+    async def query(self, sql: str) -> list[Row]:
+        if self.location.kind == "sqlite":
+            return await query_sqlite(self.location.address, sql)
+        return await query_postgres(self.location.address, sql)
+
+    async def rows_in_key_order(self, tables: Sequence[str]) -> list[list[Row]]:
+        return [await self.query(ROWS_IN_KEY_ORDER[table]) for table in tables]

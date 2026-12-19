@@ -1,0 +1,28 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "fallback",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {"fallback": ["claude-haiku-4-5"]}
+    },
+    "input": "What is the weather in Prague?"
+  },
+  "model": [
+    {"http": {"status": 503, "headers": {}, "body": "{\"error\":{\"message\":\"The server is overloaded. Please retry.\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"}},
+    {"http": {"status": 503, "headers": {}, "body": "{\"error\":{\"message\":\"The server is overloaded. Please retry.\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"}},
+    {"http": {"status": 503, "headers": {}, "body": "{\"error\":{\"message\":\"The server is overloaded. Please retry.\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"}},
+    {"http": {"status": 503, "headers": {}, "body": "{\"error\":{\"message\":\"The server is overloaded. Please retry.\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"}},
+    {"http": {"status": 200, "headers": {}, "body_file": "anthropic-text.json"}}
+  ],
+  "random": 2147483648,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "It is 18 degrees and sunny in Prague.",
+    "tool_invocations": {}
+  }
+}

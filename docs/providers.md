@@ -1,0 +1,116 @@
+# Providers and models
+
+The agent's `model` decides which provider a run calls. Keys and addresses come from environment variables unless you pass a `Providers` object.
+
+## Choose a model
+
+`model` selects the provider:
+
+- `openai:NAME`, `anthropic:NAME`, `gemini:NAME` and `local:NAME` name the provider explicitly.
+- `gpt-...` and names starting with `o` and a digit go to OpenAI.
+- `claude-...` goes to Anthropic.
+- `gemini-...` goes to Gemini.
+- Anything else raises `StartError`. Use the prefix form.
+
+`fallback` lists further models. After a model exhausts its retries, or refuses, the next one is tried.
+
+| Model | Context window | Max output |
+| --- | --- | --- |
+| `claude-fable-5`, `claude-opus-5`, `claude-sonnet-5`, `claude-haiku-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-sonnet-4-6` | 1,000,000 | 128,000 |
+| `claude-opus-4-5`, `claude-sonnet-4-5`, `claude-haiku-4-5` | 200,000 | 64,000 |
+| `gpt-5.5`, `gpt-6-luna`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`, `gpt-6.2-sol` | 1,050,000 | 128,000 |
+| `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.5-flash`, `gemini-3.1-pro-preview` | 1,048,576 | 65,536 |
+
+Claude names also match with a suffix after a hyphen. OpenAI names match exactly or with a `-YYYY-MM-DD` suffix, so `gpt-5.5-pro` is not `gpt-5.5`. Gemini names match exactly. The SDK requests `min(8192, max output)` tokens unless the model's settings say otherwise.
+
+OpenAI models are called through Chat Completions. Tool calling works there only on `gpt-5.5` and `gpt-6-luna`, and the SDK sends `reasoning_effort: "none"` for them. The other OpenAI models in the table need the Responses API for tools: with tools set they fail the start with `StartError`, without tools they work.
+
+Gemini ids are 1 to 64 characters of `a-z 0-9 . -`. `gemini-4-live...` models are for the Live API and raise `StartError`.
+
+## Describe other models
+
+A model that is not in the table raises `StartError` unless you describe it in `models`. That is always the case for `local:` models.
+
+```python
+from hawser_agents import Agent, ModelSettings
+
+agent = Agent(
+    "Assistant",
+    "openai:my-fine-tune",
+    models={
+        "my-fine-tune": ModelSettings(context_window=128_000, max_output_tokens=4_096)
+    },
+)
+```
+
+```ts
+import { Agent } from "hawser-agents";
+
+const agent = new Agent({
+  name: "Assistant",
+  model: "openai:my-fine-tune",
+  models: { "my-fine-tune": { contextWindow: 128_000, maxOutputTokens: 4_096 } },
+});
+```
+
+`ModelSettings` also takes `timeout_s` (`timeoutS`), which overrides the provider timeout for that model.
+
+## Use a local model server
+
+`local:NAME` talks to a server that implements the OpenAI Chat Completions API. It has no environment default for its address, so set one:
+
+```python
+from hawser_agents import Agent, ModelSettings, ProviderConfig, Providers
+
+providers = Providers(local=ProviderConfig(base_url="http://127.0.0.1:8080/v1"))
+agent = Agent(
+    "Local Agent",
+    "local:llama",
+    models={"llama": ModelSettings(context_window=32_768, max_output_tokens=2_048)},
+    providers=providers,
+)
+```
+
+```ts
+import { Agent, Providers } from "hawser-agents";
+
+const providers = new Providers({ local: { baseUrl: "http://127.0.0.1:8080/v1" } });
+const agent = new Agent({
+  name: "Local Agent",
+  model: "local:llama",
+  models: { llama: { contextWindow: 32_768, maxOutputTokens: 2_048 } },
+  providers,
+});
+```
+
+A missing base URL raises `StartError`. The API key is optional when the address is on loopback or when you set `auth` to `"none"`; off loopback without either, a missing key raises `MissingApiKey`. `auth` is an `Auth` (`ProviderAuth` in TypeScript), `"bearer"` by default, and `"none"` is accepted for `local` only. A key you do pass must be at least 8 bytes (see [Journal](journal.md#secrets)), so leave it out instead of passing a placeholder.
+
+## Configure providers
+
+```text
+Providers(*, openai, anthropic, gemini, local, max_in_flight=64, clock)
+ProviderConfig(base_url=None, api_key=None, timeout_s=180, connect_timeout_s=5, auth="bearer")
+
+new Providers({ openai, anthropic, gemini, local, maxInFlight: 64, clock })
+provider options: { baseUrl, apiKey, timeoutS, auth }
+```
+
+Python's `Providers` takes keyword arguments only. Without a provider's configuration the SDK reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`, and the optional `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL`. The default addresses are `https://api.openai.com/v1`, `https://api.anthropic.com` and `https://generativelanguage.googleapis.com`. A missing key raises `MissingApiKey` before anything is stored.
+
+A base URL must use `https`. Plain `http` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`, so a key is never sent in clear text to another host. Anything else, and any URL with credentials, raises `StartError`. Redirects are not followed: a 3xx reply suspends the run with `provider_rejected`.
+
+`timeout_s` (`timeoutS`, default 180) limits one request including reading the body, and a timeout is retried. Python also has `connect_timeout_s` (default 5); TypeScript has no separate connect timeout. A reply body larger than 16 MiB, or a streamed event larger than 1 MiB, suspends the run with `provider_response_invalid`.
+
+## Throughput
+
+`max_in_flight` (`maxInFlight`, default 64) caps concurrent model calls; further calls wait in order. Throughput is about `max_in_flight / model latency`: 64 calls in flight at 0.5 s per call is about 128 calls per second.
+
+The cap belongs to one `Providers` instance, so create one per process and pass it to every `Agent`; two instances each allow their own 64. In Python the cap applies per running event loop, and `await providers.aclose()` closes the HTTP connections before the loop ends.
+
+## Retries
+
+A model call that fails with a rate limit, an overload, a server error, a timeout, a connection error, a conflict or a context overflow is retried up to `max_retries` times (default 3). The delay is random between 0 and `min(cap_ms, base_ms * 2**attempt)` (defaults 500 ms and 30,000 ms), or the provider's `Retry-After` when it sends one. A `Retry-After` above `cap_ms` skips the remaining retries.
+
+## Control time in tests
+
+`Providers(clock=Clock(now_ms, sleep, random_u32))` in Python and `new Providers({ clock: { nowMs, sleep, randomU32 } })` in TypeScript replace the wall clock, sleeping and randomness, for deterministic tests of retries and timeouts.

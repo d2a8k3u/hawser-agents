@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"text":"Hello! "},{"text":"How can I help you today?"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":9,"totalTokenCount":21,"promptTokensDetails":[{"modality":"TEXT","tokenCount":12}]},"modelVersion":"gemini-3.5-flash","responseId":"q3dHaZ7uKvKZvdIPw4ejmA0"}

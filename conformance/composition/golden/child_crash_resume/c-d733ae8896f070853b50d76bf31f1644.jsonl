@@ -1,0 +1,8 @@
+{"agent":{"instructions":"Use add, then answer with the sum.","model":"gpt-5.5","name":"calculator","permissions":{"allow":[{"tool":"add"}],"deny":[]},"runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}}]},"agents":{},"input":"2 + 3","lineage":{"budget":{"model_calls":49,"steps":24,"tool_calls_per_tool":20},"depth":1,"effect":3,"hops":0,"parent":"child_crash_resume"},"run_id":"c-d733ae8896f070853b50d76bf31f1644","seq":0,"tenant":"acme","type":"run_started","v":2}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":2}
+{"effect":1,"response":{"content":[{"arguments":{"a":2,"b":3},"id":"call_add","name":"add","type":"tool_call"}],"usage":{"estimated":true,"input_tokens":86,"output_tokens":36}},"seq":2,"type":"model_responded","v":2}
+{"call_id":"call_add","seq":3,"tool":"add","type":"tool_called","v":2}
+{"effect":3,"output":5,"seq":4,"type":"tool_returned","v":2}
+{"attempt":0,"model":"gpt-5.5","seq":5,"type":"model_called","v":2}
+{"effect":5,"response":{"content":[{"text":"5","type":"text"}],"usage":{"estimated":true,"input_tokens":137,"output_tokens":20}},"seq":6,"type":"model_responded","v":2}
+{"output":"5","seq":7,"type":"run_completed","v":2}

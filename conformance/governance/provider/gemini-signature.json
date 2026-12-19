@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"text":"It is 3 degrees in Oslo."},{"text":"","thoughtSignature":"EsYBCsMBAdHtim8zQ0FvYkR6VmJ5T3JxSWlGc2hQbXlUd0hKcGVnY1E"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":160,"candidatesTokenCount":11,"totalTokenCount":171},"modelVersion":"gemini-3.5-flash","responseId":"t1dHaY-LDp2RvdIPqP3e2Qk"}

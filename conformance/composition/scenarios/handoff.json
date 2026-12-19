@@ -1,0 +1,42 @@
+{
+  "start": {
+    "type": "start",
+    "v": 2,
+    "run_id": "handoff",
+    "tenant": "acme",
+    "agent": {
+      "name": "triage",
+      "model": "gpt-5.5",
+      "instructions": "Route billing questions to billing.",
+      "tools": [],
+      "runtime": {},
+      "handoffs": ["billing"],
+      "permissions": {"allow": [{"tool": "handoff__billing"}], "deny": []}
+    },
+    "agents": {
+      "billing": {
+        "name": "billing",
+        "model": "gpt-5.5",
+        "instructions": "Answer billing questions briefly.",
+        "tools": [],
+        "runtime": {}
+      }
+    },
+    "input": "Why was I charged twice?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_handoff", "name": "handoff__billing", "arguments": {}}]}
+  ],
+  "agents_model": {
+    "billing": [
+      {"content": [{"type": "text", "text": "The second charge is a pending authorization and will drop off."}]}
+    ]
+  },
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "The second charge is a pending authorization and will drop off.",
+    "tool_invocations": {}
+  }
+}

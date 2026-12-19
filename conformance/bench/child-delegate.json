@@ -1,0 +1,16 @@
+{
+  "effect": 1,
+  "response": {
+    "content": [
+      {
+        "arguments": {
+          "input": "Sum the numbers."
+        },
+        "id": "call_hub",
+        "name": "ask_hub",
+        "type": "tool_call"
+      }
+    ]
+  },
+  "type": "model_result"
+}
