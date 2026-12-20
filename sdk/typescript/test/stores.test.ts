@@ -475,6 +475,7 @@ test("sdk errors are named after their class", () => {
     MissingApiKey: new errors.MissingApiKey("message"),
     RunConflict: new errors.RunConflict("message"),
     RunNotFound: new errors.RunNotFound("message"),
+    RunNotDeletable: new errors.RunNotDeletable("run-1", "open_run"),
     ApprovalNotPending: new errors.ApprovalNotPending("message"),
     AmbiguousApproval: new errors.AmbiguousApproval("call-1", ["run-1", "run-2"]),
     AgentMismatch: new errors.AgentMismatch("message"),

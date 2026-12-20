@@ -1,9 +1,16 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
-import { JournalError, RunConflict, StoreSchemaNewer, StoreSchemaOutdated, TenantRunCap } from "../errors.ts";
+import {
+  JournalError,
+  RunConflict,
+  RunNotDeletable,
+  StoreSchemaNewer,
+  StoreSchemaOutdated,
+  TenantRunCap,
+} from "../errors.ts";
 import { runConflict, tenantRunCapReached } from "./failures.ts";
-import { journalFromRows, runSummaryFromRow } from "./journal-rows.ts";
+import { isStoredTrue, journalFromRows, purgeCandidateFromRow, runSummaryFromRow } from "./journal-rows.ts";
 import {
   EMPTY_STORE_SCHEMA_VERSION,
   PARENT_LINK_CHECK,
@@ -15,7 +22,17 @@ import {
   type MigrationReport,
 } from "./schema-version.ts";
 import type { AppendRequest, Failure, Reply, Request, WorkerSettings } from "./sqlite-protocol.ts";
-import { INITIAL_EPOCH, type Journal, type Parent, type RunQuery, type RunState, type RunSummary } from "./store.ts";
+import {
+  INITIAL_EPOCH,
+  purgeBatch,
+  type Journal,
+  type Parent,
+  type PurgeBatch,
+  type PurgeCursor,
+  type RunQuery,
+  type RunState,
+  type RunSummary,
+} from "./store.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
 const SQLITE_BUSY = 5;
@@ -28,6 +45,10 @@ const WAL_RETRY_INTERVAL_MS = 5;
 const SET_BUSY_TIMEOUT = `PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`;
 const ENTER_WAL_MODE = "PRAGMA journal_mode = WAL";
 const SET_SYNCHRONOUS_FULL = "PRAGMA synchronous = FULL";
+const OVERWRITE_DELETED_CONTENT = "PRAGMA secure_delete = ON";
+const CHECKPOINT_WAIT_MS = 1000;
+const SET_CHECKPOINT_WAIT = `PRAGMA busy_timeout = ${CHECKPOINT_WAIT_MS}`;
+const TRUNCATE_WAL = "PRAGMA wal_checkpoint(TRUNCATE)";
 
 const ADD_COLUMN_PLACEHOLDER_MS = 0;
 const CREATED_AT_COLUMN = `created_at INTEGER NOT NULL DEFAULT ${ADD_COLUMN_PLACEHOLDER_MS}`;
@@ -79,8 +100,40 @@ const RUN_STATE_INDEXES: Readonly<Record<RunState, string>> = {
   all: "",
 };
 const CLOSURE =
-  "run_tree (tenant, root_run_id, run_id) AS (SELECT tenant, run_id, run_id FROM hawser_agents_runs WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM start_runs) UNION SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t JOIN hawser_agents_runs c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id AND c.parent_run_id IS NOT NULL)";
-const SELECT_TREE = `WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), ${CLOSURE} SELECT r.run_id FROM run_tree t CROSS JOIN hawser_agents_runs r WHERE r.tenant = t.tenant AND r.run_id = t.run_id ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
+  "run_tree (tenant, root_run_id, run_id) AS (SELECT tenant, run_id, run_id FROM hawser_agents_runs WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM start_runs) UNION SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t CROSS JOIN hawser_agents_runs c WHERE c.tenant = t.tenant AND c.parent_run_id = t.run_id AND c.parent_run_id IS NOT NULL)";
+const TREE_OF_ONE_RUN = `WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), ${CLOSURE}`;
+const RUNS_PRIMARY_KEY = "sqlite_autoindex_hawser_agents_runs_1";
+const ENTRIES_PRIMARY_KEY = "sqlite_autoindex_hawser_agents_entries_1";
+const TREE_MEMBER_ROWS = `run_tree t CROSS JOIN hawser_agents_runs r INDEXED BY ${RUNS_PRIMARY_KEY} WHERE r.tenant = t.tenant AND r.run_id = t.run_id`;
+const SELECT_TREE = `${TREE_OF_ONE_RUN} SELECT r.run_id FROM ${TREE_MEMBER_ROWS} ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
+const SELECT_PARENT_ROW =
+  "SELECT EXISTS (SELECT 1 FROM hawser_agents_runs p WHERE p.tenant = r.tenant AND p.run_id = r.parent_run_id) AS has_parent_row FROM hawser_agents_runs r WHERE r.tenant = ? AND r.run_id = ?";
+const SELECT_FIRST_OPEN_MEMBER = `${TREE_OF_ONE_RUN} SELECT r.run_id FROM ${TREE_MEMBER_ROWS} AND r.closed = ${OPEN} ORDER BY r.created_at, r.run_id LIMIT 1`;
+const ENTRIES_BY_KEY = `hawser_agents_entries INDEXED BY ${ENTRIES_PRIMARY_KEY}`;
+const RUNS_BY_KEY = `hawser_agents_runs INDEXED BY ${RUNS_PRIMARY_KEY}`;
+const DELETE_TREE_ENTRIES = `${TREE_OF_ONE_RUN} DELETE FROM ${ENTRIES_BY_KEY} WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM run_tree)`;
+const DELETE_TREE_RUNS = `${TREE_OF_ONE_RUN} DELETE FROM ${RUNS_BY_KEY} WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM run_tree)`;
+
+const CANDIDATE_ROOTS = "tenant = ?1 AND parent_run_id IS NULL AND closed_at IS NOT NULL AND closed_at < ?2";
+const NO_CURSOR_TERM = "";
+const AFTER_CURSOR_TERM = " AND (closed_at, run_id) > (?4, ?5)";
+const MEMBER_CLOSED_BEFORE_CUTOFF = `r.closed = ${CLOSED} AND r.closed_at < ?2`;
+const ELIGIBLE_MEMBERS = "SELECT run_id FROM run_tree WHERE root_run_id IN (SELECT root_run_id FROM eligible)";
+
+type PurgeTexts = {
+  readonly selectCandidates: string;
+  readonly deleteEntries: string;
+  readonly deleteRuns: string;
+};
+
+function purgeTexts(cursorTerm: string): PurgeTexts {
+  const candidateTrees = `WITH RECURSIVE candidates (run_id, closed_at) AS (SELECT run_id, closed_at FROM hawser_agents_runs WHERE ${CANDIDATE_ROOTS}${cursorTerm} ORDER BY closed_at, run_id LIMIT ?3), start_runs (run_id) AS (SELECT run_id FROM candidates), ${CLOSURE}, eligible (root_run_id) AS (SELECT t.root_run_id FROM ${TREE_MEMBER_ROWS} GROUP BY t.root_run_id HAVING min(coalesce(${MEMBER_CLOSED_BEFORE_CUTOFF}, 0)) = 1)`;
+  return {
+    selectCandidates: `${candidateTrees} SELECT run_id, closed_at AS closed_at_ms, run_id IN (SELECT root_run_id FROM eligible) AS purgeable FROM candidates ORDER BY closed_at, run_id`,
+    deleteEntries: `${candidateTrees} DELETE FROM ${ENTRIES_BY_KEY} WHERE tenant = ?1 AND run_id IN (${ELIGIBLE_MEMBERS})`,
+    deleteRuns: `${candidateTrees} DELETE FROM ${RUNS_BY_KEY} WHERE tenant = ?1 AND run_id IN (${ELIGIBLE_MEMBERS})`,
+  };
+}
 
 function listRunsText(state: RunState, rootOnly: boolean): string {
   const terms = ["tenant = ?", ...RUN_STATE_TERMS[state], ...(rootOnly ? ROOT_TERMS : []), "run_id > ?"];
@@ -103,11 +156,23 @@ type Statements = {
   readonly selectEntries: StatementSync;
   readonly listRuns: Readonly<Record<RunState, ListStatements>>;
   readonly selectTree: StatementSync;
+  readonly selectParentRow: StatementSync;
+  readonly selectFirstOpenMember: StatementSync;
+  readonly deleteTreeEntries: StatementSync;
+  readonly deleteTreeRuns: StatementSync;
+  readonly purgeFromStart: PurgeStatements;
+  readonly purgeAfterCursor: PurgeStatements;
 };
 
 type ListStatements = {
   readonly anyRuns: StatementSync;
   readonly rootRuns: StatementSync;
+};
+
+type PurgeStatements = {
+  readonly selectCandidates: StatementSync;
+  readonly deleteEntries: StatementSync;
+  readonly deleteRuns: StatementSync;
 };
 
 function enterWalMode(database: DatabaseSync): void {
@@ -131,11 +196,21 @@ export function openJournalDatabase(path: string): DatabaseSync {
     database.exec(SET_BUSY_TIMEOUT);
     enterWalMode(database);
     database.exec(SET_SYNCHRONOUS_FULL);
+    database.exec(OVERWRITE_DELETED_CONTENT);
   } catch (error) {
     database.close();
     throw error;
   }
   return database;
+}
+
+function truncateWal(database: DatabaseSync): void {
+  database.exec(SET_CHECKPOINT_WAIT);
+  try {
+    database.exec(TRUNCATE_WAL);
+  } finally {
+    database.exec(SET_BUSY_TIMEOUT);
+  }
 }
 
 function isBusyOrLocked(error: unknown): error is Error {
@@ -158,6 +233,9 @@ export function failureOf(error: unknown): Failure {
   }
   if (error instanceof JournalError) {
     return { kind: "domain", errorClass: "JournalError", message: error.message };
+  }
+  if (error instanceof RunNotDeletable) {
+    return { kind: "notDeletable", runId: error.runId, reason: error.reason };
   }
   if (error instanceof StoreSchemaNewer) {
     return { kind: "schemaNewer", found: error.found, expected: error.expected };
@@ -209,6 +287,12 @@ function prepareStatements(database: DatabaseSync): Statements {
       all: prepareListStatements(database, "all"),
     },
     selectTree: database.prepare(SELECT_TREE),
+    selectParentRow: database.prepare(SELECT_PARENT_ROW),
+    selectFirstOpenMember: database.prepare(SELECT_FIRST_OPEN_MEMBER),
+    deleteTreeEntries: database.prepare(DELETE_TREE_ENTRIES),
+    deleteTreeRuns: database.prepare(DELETE_TREE_RUNS),
+    purgeFromStart: preparePurgeStatements(database, NO_CURSOR_TERM),
+    purgeAfterCursor: preparePurgeStatements(database, AFTER_CURSOR_TERM),
   };
 }
 
@@ -216,6 +300,15 @@ function prepareListStatements(database: DatabaseSync, state: RunState): ListSta
   return {
     anyRuns: database.prepare(listRunsText(state, false)),
     rootRuns: database.prepare(listRunsText(state, true)),
+  };
+}
+
+function preparePurgeStatements(database: DatabaseSync, cursorTerm: string): PurgeStatements {
+  const texts = purgeTexts(cursorTerm);
+  return {
+    selectCandidates: database.prepare(texts.selectCandidates),
+    deleteEntries: database.prepare(texts.deleteEntries),
+    deleteRuns: database.prepare(texts.deleteRuns),
   };
 }
 
@@ -309,6 +402,13 @@ export class SqliteJournal {
         return { kind: "listed", runs: this.#listRuns(request.tenant, request.query) };
       case "runTree":
         return { kind: "tree", runIds: this.#runTree(request.tenant, request.runId) };
+      case "deleteTree":
+        return { kind: "deleted", found: this.#deleteTree(request.tenant, request.runId) };
+      case "purgeClosed":
+        return {
+          kind: "purged",
+          batch: this.#purgeClosed(request.tenant, request.closedBeforeMs, request.after, request.limit),
+        };
       case "createSchema":
         this.#onCurrentSchema();
         return { kind: "schemaReady" };
@@ -382,6 +482,47 @@ export class SqliteJournal {
   #runTree(tenant: string, runId: string): readonly string[] | undefined {
     const members = this.#onCurrentSchema().selectTree.all(tenant, runId);
     return members.length === 0 ? undefined : members.map((member) => String(member["run_id"]));
+  }
+
+  #deleteTree(tenant: string, runId: string): boolean {
+    const statements = this.#onCurrentSchema();
+    return this.#erasing(() => {
+      const run = statements.selectParentRow.get(tenant, runId);
+      if (run === undefined) {
+        return false;
+      }
+      if (isStoredTrue(run["has_parent_row"])) {
+        throw new RunNotDeletable(runId, "child_run");
+      }
+      const openMember = statements.selectFirstOpenMember.get(tenant, runId);
+      if (openMember !== undefined) {
+        throw new RunNotDeletable(String(openMember["run_id"]), "open_run");
+      }
+      statements.deleteTreeEntries.run(tenant, runId);
+      statements.deleteTreeRuns.run(tenant, runId);
+      return true;
+    });
+  }
+
+  #purgeClosed(tenant: string, closedBeforeMs: number, after: PurgeCursor | undefined, limit: number): PurgeBatch {
+    const statements = this.#onCurrentSchema();
+    const purge = after === undefined ? statements.purgeFromStart : statements.purgeAfterCursor;
+    const parameters = [tenant, closedBeforeMs, limit, ...(after === undefined ? [] : [after.closedAtMs, after.runId])];
+    return this.#erasing(() => {
+      const candidates = purge.selectCandidates.all(...parameters).map(purgeCandidateFromRow);
+      if (candidates.some(({ purged }) => purged)) {
+        purge.deleteEntries.run(...parameters);
+        purge.deleteRuns.run(...parameters);
+      }
+      return purgeBatch(candidates, limit);
+    });
+  }
+
+  #erasing<T>(work: () => T): T {
+    const database = this.#connected();
+    const result = inTransaction(database, "BEGIN IMMEDIATE", work);
+    truncateWal(database);
+    return result;
   }
 
   #appendBatch(batch: readonly AppendRequest[]): readonly (Failure | undefined)[] {

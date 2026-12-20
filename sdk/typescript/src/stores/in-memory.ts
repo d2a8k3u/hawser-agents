@@ -1,7 +1,9 @@
+import { RunNotDeletable } from "../errors.ts";
 import { runConflict, tenantRunCapReached, type RunOperation } from "./failures.ts";
 import { SCHEMA_VERSION, migrationReport, type MigrationReport } from "./schema-version.ts";
 import {
   INITIAL_EPOCH,
+  purgeBatch,
   requireEntries,
   requireJournalVersion,
   requireWholeParent,
@@ -9,6 +11,8 @@ import {
   runSummary,
   type Journal,
   type Parent,
+  type PurgeBatch,
+  type PurgeCursor,
   type RunCatalog,
   type RunQuery,
   type RunState,
@@ -25,7 +29,7 @@ type StoredRun = {
 
 type TreeMember = {
   readonly runId: string;
-  readonly createdAtMs: number;
+  readonly run: StoredRun;
 };
 
 function inState(closed: boolean, state: RunState): boolean {
@@ -40,7 +44,15 @@ function byRunId(first: string, second: string): number {
 }
 
 function byCreation(first: TreeMember, second: TreeMember): number {
-  return first.createdAtMs - second.createdAtMs || byRunId(first.runId, second.runId);
+  return first.run.createdAtMs - second.run.createdAtMs || byRunId(first.runId, second.runId);
+}
+
+function byPurgeKey(first: PurgeCursor, second: PurgeCursor): number {
+  return first.closedAtMs - second.closedAtMs || byRunId(first.runId, second.runId);
+}
+
+function closedBefore({ run }: TreeMember, closedBeforeMs: number): boolean {
+  return run.closedAtMs !== undefined && run.closedAtMs < closedBeforeMs;
 }
 
 function summaryOf(runId: string, { journal, createdAtMs, closedAtMs }: StoredRun): RunSummary {
@@ -113,23 +125,51 @@ export class InMemoryStore implements Store, RunCatalog {
   }
 
   async runTree(tenant: string, runId: string): Promise<readonly string[] | undefined> {
-    const runs = this.#runsByTenant.get(tenant);
-    if (runs?.has(runId) !== true) {
+    const [root, ...descendants] = this.#tree(tenant, runId);
+    if (root === undefined) {
       return undefined;
     }
-    const children = this.#childrenByTenant.get(tenant);
-    const members = new Set([runId]);
-    for (const member of members) {
-      for (const child of children?.get(member) ?? []) {
-        members.add(child);
+    return [root, ...descendants.sort(byCreation)].map((member) => member.runId);
+  }
+
+  async deleteTree(tenant: string, runId: string): Promise<boolean> {
+    const members = this.#tree(tenant, runId);
+    const [root] = members;
+    if (root === undefined) {
+      return false;
+    }
+    const parentRunId = root.run.journal.parent?.runId;
+    if (parentRunId !== undefined && this.#runsByTenant.get(tenant)?.has(parentRunId) === true) {
+      throw new RunNotDeletable(runId, "child_run");
+    }
+    const openMember = members.filter(({ run }) => !run.journal.closed).sort(byCreation).at(0);
+    if (openMember !== undefined) {
+      throw new RunNotDeletable(openMember.runId, "open_run");
+    }
+    this.#forget(tenant, members);
+    return true;
+  }
+
+  async purgeClosed(
+    tenant: string,
+    closedBeforeMs: number,
+    after: PurgeCursor | undefined,
+    limit: number,
+  ): Promise<PurgeBatch> {
+    const candidates = this.#rootsClosedBefore(tenant, closedBeforeMs)
+      .filter((key) => after === undefined || byPurgeKey(key, after) > 0)
+      .sort(byPurgeKey)
+      .slice(0, limit)
+      .map((key) => {
+        const members = this.#tree(tenant, key.runId);
+        return { key, members, purged: members.every((member) => closedBefore(member, closedBeforeMs)) };
+      });
+    for (const { members, purged } of candidates) {
+      if (purged) {
+        this.#forget(tenant, members);
       }
     }
-    members.delete(runId);
-    const descendants = [...members].flatMap((member): TreeMember[] => {
-      const run = runs.get(member);
-      return run === undefined ? [] : [{ runId: member, createdAtMs: run.createdAtMs }];
-    });
-    return [runId, ...descendants.sort(byCreation).map((member) => member.runId)];
+    return purgeBatch(candidates, limit);
   }
 
   async load(tenant: string, runId: string): Promise<Journal | undefined> {
@@ -168,6 +208,51 @@ export class InMemoryStore implements Store, RunCatalog {
 
   async migrate(): Promise<MigrationReport> {
     return migrationReport(SCHEMA_VERSION, [], false);
+  }
+
+  #rootsClosedBefore(tenant: string, closedBeforeMs: number): PurgeCursor[] {
+    return [...(this.#runsByTenant.get(tenant) ?? [])].flatMap(([runId, { journal, closedAtMs }]) =>
+      journal.parent === undefined && closedAtMs !== undefined && closedAtMs < closedBeforeMs
+        ? [{ closedAtMs, runId }]
+        : [],
+    );
+  }
+
+  #tree(tenant: string, runId: string): TreeMember[] {
+    const runs = this.#runsByTenant.get(tenant);
+    if (runs?.has(runId) !== true) {
+      return [];
+    }
+    const children = this.#childrenByTenant.get(tenant);
+    const memberIds = new Set([runId]);
+    for (const member of memberIds) {
+      for (const child of children?.get(member) ?? []) {
+        memberIds.add(child);
+      }
+    }
+    return [...memberIds].flatMap((member): TreeMember[] => {
+      const run = runs.get(member);
+      return run === undefined ? [] : [{ runId: member, run }];
+    });
+  }
+
+  #forget(tenant: string, [root, ...descendants]: readonly TreeMember[]): void {
+    const runs = this.#runsByTenant.get(tenant);
+    const children = this.#childrenByTenant.get(tenant);
+    if (root === undefined || runs === undefined) {
+      return;
+    }
+    const parentRunId = root.run.journal.parent?.runId;
+    if (children !== undefined && parentRunId !== undefined) {
+      children.set(
+        parentRunId,
+        (children.get(parentRunId) ?? []).filter((sibling) => sibling !== root.runId),
+      );
+    }
+    for (const { runId } of [root, ...descendants]) {
+      runs.delete(runId);
+      children?.delete(runId);
+    }
   }
 
   #linkChild(tenant: string, parentRunId: string, runId: string): void {

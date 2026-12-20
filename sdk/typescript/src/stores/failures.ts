@@ -1,6 +1,6 @@
 import { RunConflict, StoreUnavailable, TenantRunCap } from "../errors.ts";
 
-export type RunOperation = "create" | "load" | "claim" | "append" | "runTree";
+export type RunOperation = "create" | "load" | "claim" | "append" | "runTree" | "deleteTree";
 
 export function runConflict(operation: RunOperation, runId: string): RunConflict {
   return new RunConflict(`${operation} conflict on run ${runId}`);

@@ -1,5 +1,5 @@
 import { JournalError } from "../errors.ts";
-import { runSummary, type Journal, type Parent, type RunSummary } from "./store.ts";
+import { runSummary, type Journal, type Parent, type PurgeCandidate, type RunSummary } from "./store.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
 
@@ -43,8 +43,19 @@ export function runSummaryFromRow(run: Row): RunSummary {
   );
 }
 
+export function purgeCandidateFromRow(root: Row): PurgeCandidate {
+  return {
+    key: { closedAtMs: Number(root["closed_at_ms"]), runId: String(root["run_id"]) },
+    purged: isStoredTrue(root["purgeable"]),
+  };
+}
+
+export function isStoredTrue(stored: unknown): boolean {
+  return stored === true || stored === SQLITE_TRUE;
+}
+
 function isClosed(run: Row): boolean {
-  return run["closed"] === true || run["closed"] === SQLITE_TRUE;
+  return isStoredTrue(run["closed"]);
 }
 
 function parentFromRow(runId: string, run: Row): Parent | undefined {

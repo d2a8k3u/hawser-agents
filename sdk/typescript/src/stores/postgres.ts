@@ -1,6 +1,12 @@
-import { StoreMisconfigured, StoreUnavailable } from "../errors.ts";
+import { RunNotDeletable, StoreMisconfigured, StoreUnavailable } from "../errors.ts";
 import { runConflict, storeUnavailable, tenantRunCapReached, type RunOperation } from "./failures.ts";
-import { journalFromRows, runSummaryFromRow, type Row } from "./journal-rows.ts";
+import {
+  isStoredTrue,
+  journalFromRows,
+  purgeCandidateFromRow,
+  runSummaryFromRow,
+  type Row,
+} from "./journal-rows.ts";
 import {
   EMPTY_STORE_SCHEMA_VERSION,
   PARENT_LINK_CHECK,
@@ -14,12 +20,15 @@ import {
 } from "./schema-version.ts";
 import {
   INITIAL_EPOCH,
+  purgeBatch,
   requireEntries,
   requireJournalVersion,
   requireWholeParent,
   validTenantRunCap,
   type Journal,
   type Parent,
+  type PurgeBatch,
+  type PurgeCursor,
   type RunCatalog,
   type RunQuery,
   type RunState,
@@ -56,6 +65,14 @@ const MIGRATE_COMMAND = "hawser-agents-migrate --postgres-env <ENV_VAR_WITH_DSN>
 
 const NOW_MS = "date_trunc('milliseconds', now())";
 const MIGRATE_LOCK_TIMEOUT = "2s";
+
+function msOfTime(time: string): string {
+  return `round(extract(epoch from ${time}) * 1000)::bigint`;
+}
+
+function timeOfMs(ms: string): string {
+  return `timestamptz 'epoch' + ${ms}::bigint * interval '1 millisecond'`;
+}
 
 const LOCK_SCHEMA = "SELECT pg_advisory_xact_lock(hashtext('hawser_agents_schema'))";
 const BOUND_MIGRATE_LOCK_WAIT = `SET LOCAL lock_timeout = '${MIGRATE_LOCK_TIMEOUT}'`;
@@ -134,8 +151,7 @@ const SELECT_RUN =
   "SELECT next_seq, epoch, journal_version, closed, parent_run_id, parent_effect FROM hawser_agents_runs WHERE tenant=$1 AND run_id=$2";
 const SELECT_ENTRIES = "SELECT seq, entry FROM hawser_agents_entries WHERE tenant=$1 AND run_id=$2 ORDER BY seq";
 const NO_RUN_BEFORE_THE_FIRST = "";
-const RUN_SUMMARY_COLUMNS =
-  "run_id, closed, parent_run_id, round(extract(epoch from created_at) * 1000)::bigint AS created_at_ms, round(extract(epoch from closed_at) * 1000)::bigint AS closed_at_ms";
+const RUN_SUMMARY_COLUMNS = `run_id, closed, parent_run_id, ${msOfTime("created_at")} AS created_at_ms, ${msOfTime("closed_at")} AS closed_at_ms`;
 const RUN_STATE_TERMS: Readonly<Record<RunState, readonly string[]>> = {
   open: ["NOT closed"],
   closed: ["closed"],
@@ -144,7 +160,26 @@ const RUN_STATE_TERMS: Readonly<Record<RunState, readonly string[]>> = {
 const ROOT_TERMS: readonly string[] = ["parent_run_id IS NULL"];
 const CLOSURE =
   "run_tree (tenant, root_run_id, run_id) AS (SELECT tenant, run_id, run_id FROM hawser_agents_runs WHERE tenant = $1 AND run_id IN (SELECT run_id FROM start_runs) UNION SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t JOIN hawser_agents_runs c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id AND c.parent_run_id IS NOT NULL)";
-const SELECT_TREE = `WITH RECURSIVE start_runs (run_id) AS (SELECT $2::text), ${CLOSURE} SELECT r.run_id FROM run_tree t JOIN hawser_agents_runs r ON r.tenant = t.tenant AND r.run_id = t.run_id ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
+const TREE_OF_ONE_RUN = `WITH RECURSIVE start_runs (run_id) AS (SELECT $2::text), ${CLOSURE}`;
+const TREE_MEMBER_ROWS = "run_tree t JOIN hawser_agents_runs r ON r.tenant = t.tenant AND r.run_id = t.run_id";
+const SELECT_TREE = `${TREE_OF_ONE_RUN} SELECT r.run_id FROM ${TREE_MEMBER_ROWS} ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
+const LOCK_RUN =
+  "SELECT EXISTS (SELECT 1 FROM hawser_agents_runs p WHERE p.tenant = r.tenant AND p.run_id = r.parent_run_id) AS has_parent_row FROM hawser_agents_runs r WHERE r.tenant = $1 AND r.run_id = $2 FOR UPDATE OF r";
+const SELECT_TREE_MEMBERS = `${TREE_OF_ONE_RUN} SELECT r.run_id, r.closed FROM ${TREE_MEMBER_ROWS} ORDER BY r.created_at, r.run_id`;
+const DELETE_ENTRIES_OF_RUNS = "DELETE FROM hawser_agents_entries WHERE tenant = $1 AND run_id = ANY($2::text[])";
+const DELETE_RUNS = "DELETE FROM hawser_agents_runs WHERE tenant = $1 AND run_id = ANY($2::text[])";
+
+const PURGE_CUTOFF = timeOfMs("$2");
+const NO_CURSOR_TERM = "";
+const AFTER_CURSOR_TERM = ` AND (closed_at, run_id) > (${timeOfMs("$4")}, $5)`;
+const MEMBER_CLOSED_BEFORE_CUTOFF = `SELECT r.closed AND r.closed_at < ${PURGE_CUTOFF} FROM hawser_agents_runs r WHERE r.tenant = t.tenant AND r.run_id = t.run_id`;
+
+function selectPurgeTrees(cursorTerm: string): string {
+  return `WITH RECURSIVE candidates AS (SELECT run_id, closed_at FROM hawser_agents_runs WHERE tenant = $1 AND parent_run_id IS NULL AND closed_at IS NOT NULL AND closed_at < ${PURGE_CUTOFF}${cursorTerm} ORDER BY closed_at, run_id LIMIT $3 FOR UPDATE SKIP LOCKED), start_runs (run_id) AS (SELECT run_id FROM candidates), ${CLOSURE}, eligible AS (SELECT t.root_run_id, array_agg(t.run_id) AS member_ids FROM run_tree t GROUP BY t.root_run_id HAVING bool_and(coalesce((${MEMBER_CLOSED_BEFORE_CUTOFF}), false))) SELECT c.run_id, ${msOfTime("c.closed_at")} AS closed_at_ms, e.root_run_id IS NOT NULL AS purgeable, e.member_ids FROM candidates c LEFT JOIN eligible e ON e.root_run_id = c.run_id ORDER BY c.closed_at, c.run_id`;
+}
+
+const SELECT_PURGE_TREES_FROM_START = selectPurgeTrees(NO_CURSOR_TERM);
+const SELECT_PURGE_TREES_AFTER_CURSOR = selectPurgeTrees(AFTER_CURSOR_TERM);
 const SELECT_SESSION_SETTINGS =
   "SELECT current_setting('synchronous_commit') AS synchronous_commit, current_setting('default_transaction_isolation') AS default_transaction_isolation";
 
@@ -242,8 +277,21 @@ export async function inTransaction<T>(
   return result;
 }
 
+function memberIdsOf(tree: Row): string[] {
+  const memberIds = tree["member_ids"];
+  if (!Array.isArray(memberIds)) {
+    throw new TypeError(`purge tree ${String(tree["run_id"])} came back without its member ids`);
+  }
+  return memberIds.map(String);
+}
+
+async function deleteRuns(client: Queryable, tenant: string, runIds: readonly string[]): Promise<void> {
+  await client.query(DELETE_ENTRIES_OF_RUNS, [tenant, runIds]);
+  await client.query(DELETE_RUNS, [tenant, runIds]);
+}
+
 async function unavailableWhenTransient<T>(
-  operation: "createSchema" | "migrate" | "listRuns",
+  operation: "createSchema" | "migrate" | "listRuns" | "purgeClosed",
   work: () => Promise<T>,
 ): Promise<T> {
   try {
@@ -428,6 +476,52 @@ export class PostgresStore implements Store, RunCatalog {
   async runTree(tenant: string, runId: string): Promise<readonly string[] | undefined> {
     const members = await this.#onRun("runTree", runId, () => this.#pool.query(SELECT_TREE, [tenant, runId]));
     return members.rows.length === 0 ? undefined : members.rows.map((member) => String(member["run_id"]));
+  }
+
+  async deleteTree(tenant: string, runId: string): Promise<boolean> {
+    return this.#onRun("deleteTree", runId, () =>
+      inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+        const run = (await client.query(LOCK_RUN, [tenant, runId])).rows.at(0);
+        if (run === undefined) {
+          return false;
+        }
+        if (isStoredTrue(run["has_parent_row"])) {
+          throw new RunNotDeletable(runId, "child_run");
+        }
+        const members = (await client.query(SELECT_TREE_MEMBERS, [tenant, runId])).rows;
+        const firstOpenMember = members.find((member) => !isStoredTrue(member["closed"]));
+        if (firstOpenMember !== undefined) {
+          throw new RunNotDeletable(String(firstOpenMember["run_id"]), "open_run");
+        }
+        await deleteRuns(
+          client,
+          tenant,
+          members.map((member) => String(member["run_id"])),
+        );
+        return true;
+      }),
+    );
+  }
+
+  async purgeClosed(
+    tenant: string,
+    closedBeforeMs: number,
+    after: PurgeCursor | undefined,
+    limit: number,
+  ): Promise<PurgeBatch> {
+    const selectTrees = after === undefined ? SELECT_PURGE_TREES_FROM_START : SELECT_PURGE_TREES_AFTER_CURSOR;
+    const values = [tenant, closedBeforeMs, limit, ...(after === undefined ? [] : [after.closedAtMs, after.runId])];
+    return unavailableWhenTransient("purgeClosed", async () => {
+      await this.#requireReady();
+      return inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+        const trees = (await client.query(selectTrees, values)).rows;
+        const purgedRunIds = trees.filter((tree) => isStoredTrue(tree["purgeable"])).flatMap(memberIdsOf);
+        if (purgedRunIds.length > 0) {
+          await deleteRuns(client, tenant, purgedRunIds);
+        }
+        return purgeBatch(trees.map(purgeCandidateFromRow), limit);
+      });
+    });
   }
 
   async #requireReady(): Promise<void> {

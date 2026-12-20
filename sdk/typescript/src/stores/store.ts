@@ -2,10 +2,13 @@ export const INITIAL_EPOCH = 1;
 export const DEFAULT_TENANT = "default";
 export const DEFAULT_RUN_PAGE = 100;
 export const MAX_RUN_PAGE = 1000;
+export const DEFAULT_PURGE_BATCH = 50;
+export const MAX_PURGE_BATCH = 1000;
 
 const SMALLEST_TENANT_RUN_CAP = 1;
 const LARGEST_JOURNAL_VERSION = 32767;
 const SMALLEST_RUN_PAGE = 1;
+const SMALLEST_PURGE_BATCH = 1;
 const RUN_STATES: ReadonlySet<string> = new Set(["open", "closed", "all"]);
 
 export type Parent = {
@@ -85,6 +88,44 @@ export function runPage(rows: readonly RunSummary[], limit: number): RunPage {
   return { runs, nextAfter: rows.length > limit ? runs.at(-1)?.runId : undefined };
 }
 
+export type PurgeCursor = {
+  readonly closedAtMs: number;
+  readonly runId: string;
+};
+
+export type PurgeBatch = {
+  readonly deleted: number;
+  readonly nextAfter: PurgeCursor | undefined;
+};
+
+export type PurgeCandidate = {
+  readonly key: PurgeCursor;
+  readonly purged: boolean;
+};
+
+export function purgeCutoffMs(closedBefore: Date): number {
+  if (!(closedBefore instanceof Date) || Number.isNaN(closedBefore.getTime())) {
+    throw new RangeError(`closedBefore must be a valid Date, got ${String(closedBefore)}`);
+  }
+  return closedBefore.getTime();
+}
+
+export function checkedPurgeBatch(batchSize: number): number {
+  if (!Number.isInteger(batchSize) || batchSize < SMALLEST_PURGE_BATCH || batchSize > MAX_PURGE_BATCH) {
+    throw new RangeError(
+      `batchSize must be an integer from ${SMALLEST_PURGE_BATCH} to ${MAX_PURGE_BATCH}, got ${batchSize}`,
+    );
+  }
+  return batchSize;
+}
+
+export function purgeBatch(candidatesByKey: readonly PurgeCandidate[], limit: number): PurgeBatch {
+  return {
+    deleted: candidatesByKey.filter(({ purged }) => purged).length,
+    nextAfter: candidatesByKey.length < limit ? undefined : candidatesByKey.at(-1)?.key,
+  };
+}
+
 export function requireEntries(operation: "create" | "append", runId: string, entries: readonly string[]): void {
   if (entries.length === 0) {
     throw new RangeError(`${operation} of run ${runId} needs at least one entry`);
@@ -146,13 +187,17 @@ export interface Store {
 export interface RunCatalog {
   listRuns(tenant: string, query: RunQuery): Promise<readonly RunSummary[]>;
   runTree(tenant: string, runId: string): Promise<readonly string[] | undefined>;
+  deleteTree(tenant: string, runId: string): Promise<boolean>;
+  purgeClosed(
+    tenant: string,
+    closedBeforeMs: number,
+    after: PurgeCursor | undefined,
+    limit: number,
+  ): Promise<PurgeBatch>;
 }
 
+const RUN_CATALOG_METHODS: readonly (keyof RunCatalog)[] = ["listRuns", "runTree", "deleteTree", "purgeClosed"];
+
 export function isRunCatalog(store: Store): store is Store & RunCatalog {
-  return (
-    "listRuns" in store &&
-    typeof store.listRuns === "function" &&
-    "runTree" in store &&
-    typeof store.runTree === "function"
-  );
+  return RUN_CATALOG_METHODS.every((method) => typeof Reflect.get(store, method) === "function");
 }
