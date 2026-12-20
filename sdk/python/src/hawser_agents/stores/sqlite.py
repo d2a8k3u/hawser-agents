@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TypeVar
 
-from hawser_agents.errors import RunConflict
+from hawser_agents.errors import RunConflict, RunNotDeletable
 from hawser_agents.stores.contract import (
     INITIAL_EPOCH,
     OPEN_RUNS_INDEX,
@@ -22,11 +22,14 @@ from hawser_agents.stores.contract import (
     Journal,
     MigrationReport,
     Parent,
+    PurgeBatch,
+    PurgeCursor,
     RunQuery,
     RunState,
     RunSummary,
     cap_reached,
     checked_tenant_run_cap,
+    closed_root_candidates,
     conflict,
     create_runs_indexes,
     entries_from_rows,
@@ -35,6 +38,8 @@ from hawser_agents.stores.contract import (
     migration_steps,
     parent_columns,
     parent_from_columns,
+    purge_batch,
+    purge_params,
     require_entries,
     require_schema_version,
     require_whole_parent,
@@ -46,6 +51,10 @@ from hawser_agents.stores.contract import (
 )
 
 BUSY_TIMEOUT_MS = 5000
+CHECKPOINT_WAIT_MS = 1000
+WAIT_FOR_LOCKS = f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}"
+WAIT_FOR_CHECKPOINT = f"PRAGMA busy_timeout = {CHECKPOINT_WAIT_MS}"
+CHECKPOINT_TRUNCATE = "PRAGMA wal_checkpoint(TRUNCATE)"
 MAX_APPENDS_PER_COMMIT = 64
 MAX_ENTRY_BYTES_PER_COMMIT = 1024 * 1024
 PRIMARY_RESULT_CODE_MASK = 0xFF
@@ -85,13 +94,94 @@ LIST_RUNS = {
     (state, root_only): list_runs_statement(state, filters)
     for (state, root_only), filters in run_list_filters(OPEN_RUN, CLOSED_RUN).items()
 }
-SELECT_RUN_TREE = f"""
-WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), {CLOSURE}
-SELECT r.run_id FROM run_tree t
+TREE_OF_RUN = f"WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), {CLOSURE}"
+TREE_MEMBER_ROWS = f"""
+run_tree t
 CROSS JOIN {RUNS_TABLE} r
 WHERE r.tenant = t.tenant AND r.run_id = t.run_id
+"""
+SELECT_RUN_TREE = f"""
+{TREE_OF_RUN}
+SELECT r.run_id FROM {TREE_MEMBER_ROWS}
 ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id
 """
+SELECT_PARENT_ROW = f"""
+SELECT EXISTS (
+    SELECT 1 FROM {RUNS_TABLE} p
+    WHERE p.tenant = r.tenant AND p.run_id = r.parent_run_id
+)
+FROM {RUNS_TABLE} r
+WHERE r.tenant = ?1 AND r.run_id = ?2
+"""
+SELECT_FIRST_OPEN_MEMBER = f"""
+{TREE_OF_RUN}
+SELECT r.run_id FROM {TREE_MEMBER_ROWS} AND NOT r.closed
+ORDER BY r.created_at, r.run_id LIMIT 1
+"""
+ENTRIES_BY_KEY = (
+    "hawser_agents_entries INDEXED BY sqlite_autoindex_hawser_agents_entries_1"
+)
+RUNS_BY_KEY = f"{RUNS_TABLE} INDEXED BY sqlite_autoindex_{RUNS_TABLE}_1"
+DELETE_TREE_ENTRIES = f"""
+{TREE_OF_RUN}
+DELETE FROM {ENTRIES_BY_KEY}
+WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM run_tree)
+"""
+DELETE_TREE_RUNS = f"""
+{TREE_OF_RUN}
+DELETE FROM {RUNS_BY_KEY}
+WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM run_tree)
+"""
+PURGE_CUTOFF = "?2"
+PURGE_CANDIDATES = {
+    after_cursor: closed_root_candidates(
+        tenant_param="?1",
+        cutoff=PURGE_CUTOFF,
+        after="(?4, ?5)" if after_cursor else None,
+        limit_param="?3",
+    )
+    for after_cursor in (False, True)
+}
+TREES_OF_CANDIDATES = {
+    after_cursor: f"""
+    WITH RECURSIVE candidates (run_id, closed_at) AS ({candidates}),
+    start_runs (run_id) AS (SELECT run_id FROM candidates), {CLOSURE},
+    eligible (root_run_id) AS (
+        SELECT t.root_run_id FROM {TREE_MEMBER_ROWS}
+        GROUP BY t.root_run_id
+        HAVING min(coalesce(r.closed AND r.closed_at < {PURGE_CUTOFF}, 0)) = 1
+    )"""
+    for after_cursor, candidates in PURGE_CANDIDATES.items()
+}
+ELIGIBLE_MEMBERS = """
+SELECT run_id FROM run_tree
+WHERE root_run_id IN (SELECT root_run_id FROM eligible)
+"""
+SELECT_PURGE_CANDIDATES = {
+    after_cursor: f"""
+    {trees}
+    SELECT run_id, closed_at, run_id IN (SELECT root_run_id FROM eligible)
+    FROM candidates
+    ORDER BY closed_at, run_id
+    """
+    for after_cursor, trees in TREES_OF_CANDIDATES.items()
+}
+DELETE_PURGED_ENTRIES = {
+    after_cursor: f"""
+    {trees}
+    DELETE FROM {ENTRIES_BY_KEY}
+    WHERE tenant = ?1 AND run_id IN ({ELIGIBLE_MEMBERS})
+    """
+    for after_cursor, trees in TREES_OF_CANDIDATES.items()
+}
+DELETE_PURGED_RUNS = {
+    after_cursor: f"""
+    {trees}
+    DELETE FROM {RUNS_BY_KEY}
+    WHERE tenant = ?1 AND run_id IN ({ELIGIBLE_MEMBERS})
+    """
+    for after_cursor, trees in TREES_OF_CANDIDATES.items()
+}
 CREATE_SCHEMA = (
     f"""
     CREATE TABLE {RUNS_TABLE} (
@@ -186,6 +276,7 @@ APPEND = "append"
 CREATE_SCHEMA_ACTION = "create_schema"
 MIGRATE_ACTION = "migrate"
 LIST_RUNS_ACTION = "list_runs"
+PURGE_CLOSED_ACTION = "purge_closed"
 
 Result = TypeVar("Result")
 AppendFailure = RunConflict | sqlite3.Error
@@ -259,9 +350,10 @@ def migrate_command(path: str) -> str:
 def connect_durable(path: str) -> sqlite3.Connection:
     connection = sqlite3.connect(path, isolation_level=None)
     try:
-        connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        connection.execute(WAIT_FOR_LOCKS)
         _enter_wal_mode(connection)
         connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA secure_delete = ON")
     except BaseException:
         connection.close()
         raise
@@ -272,7 +364,7 @@ def connect_read_only(path: str) -> sqlite3.Connection:
     address = f"{pathlib.Path(path).resolve().as_uri()}?mode=ro"
     connection = sqlite3.connect(address, uri=True, isolation_level=None)
     try:
-        connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        connection.execute(WAIT_FOR_LOCKS)
     except BaseException:
         connection.close()
         raise
@@ -433,6 +525,62 @@ def _run_tree(
     return tuple(member for (member,) in rows) or None
 
 
+def _delete_closed_tree(
+    connection: sqlite3.Connection, tenant: str, run_id: str
+) -> bool:
+    run = (tenant, run_id)
+    parent_row = connection.execute(SELECT_PARENT_ROW, run).fetchone()
+    if parent_row is None:
+        return False
+    (has_parent_row,) = parent_row
+    if has_parent_row:
+        raise RunNotDeletable(run_id, "child_run")
+    open_member = connection.execute(SELECT_FIRST_OPEN_MEMBER, run).fetchone()
+    if open_member is not None:
+        (open_run_id,) = open_member
+        raise RunNotDeletable(open_run_id, "open_run")
+    connection.execute(DELETE_TREE_ENTRIES, run)
+    connection.execute(DELETE_TREE_RUNS, run)
+    return True
+
+
+def _checkpoint_truncate(connection: sqlite3.Connection) -> None:
+    connection.execute(WAIT_FOR_CHECKPOINT)
+    try:
+        connection.execute(CHECKPOINT_TRUNCATE).fetchall()
+    finally:
+        connection.execute(WAIT_FOR_LOCKS)
+
+
+def _delete_tree(connection: sqlite3.Connection, tenant: str, run_id: str) -> bool:
+    with _transaction(connection, BEGIN_WRITE):
+        deleted = _delete_closed_tree(connection, tenant, run_id)
+    _checkpoint_truncate(connection)
+    return deleted
+
+
+def _purge_closed(
+    connection: sqlite3.Connection,
+    tenant: str,
+    closed_before_ms: int,
+    after: PurgeCursor | None,
+    limit: int,
+) -> PurgeBatch:
+    after_cursor = after is not None
+    params = purge_params(tenant, closed_before_ms, after, limit)
+    with _transaction(connection, BEGIN_WRITE):
+        rows = connection.execute(
+            SELECT_PURGE_CANDIDATES[after_cursor], params
+        ).fetchall()
+        deleted = sum(eligible for _, _, eligible in rows)
+        if deleted:
+            connection.execute(DELETE_PURGED_ENTRIES[after_cursor], params)
+            connection.execute(DELETE_PURGED_RUNS[after_cursor], params)
+    _checkpoint_truncate(connection)
+    candidates = [PurgeCursor(closed_at_ms, root) for root, closed_at_ms, _ in rows]
+    return purge_batch(deleted, candidates, limit)
+
+
 def _claim(
     connection: sqlite3.Connection, tenant: str, run_id: str, epoch: int, length: int
 ) -> int:
@@ -588,6 +736,26 @@ class SQLiteStore:
     async def run_tree(self, tenant: str, run_id: str) -> tuple[str, ...] | None:
         work = partial(_run_tree, tenant=tenant, run_id=run_id)
         return await self._on_store_thread(run_action("run_tree", run_id), work)
+
+    async def delete_tree(self, tenant: str, run_id: str) -> bool:
+        work = partial(_delete_tree, tenant=tenant, run_id=run_id)
+        return await self._on_store_thread(run_action("delete_tree", run_id), work)
+
+    async def purge_closed(
+        self,
+        tenant: str,
+        closed_before_ms: int,
+        after: PurgeCursor | None,
+        limit: int,
+    ) -> PurgeBatch:
+        work = partial(
+            _purge_closed,
+            tenant=tenant,
+            closed_before_ms=closed_before_ms,
+            after=after,
+            limit=limit,
+        )
+        return await self._on_store_thread(PURGE_CLOSED_ACTION, work)
 
     async def append(
         self,

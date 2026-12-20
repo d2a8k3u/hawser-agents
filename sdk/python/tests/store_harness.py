@@ -278,14 +278,42 @@ def single_spaced(value: object) -> object:
     return " ".join(value.split()) if isinstance(value, str) else value
 
 
+class RecordingConnection:
+    def __init__(self, connection: postgres_store.Connection, calls: list[str]) -> None:
+        self._connection = connection
+        self._calls = calls
+
+    def transaction(
+        self, *, isolation: str, readonly: bool
+    ) -> AbstractAsyncContextManager[Any]:
+        return self._connection.transaction(isolation=isolation, readonly=readonly)
+
+    async def execute(self, query: str, *args: Any) -> str:
+        self._calls.append(query)
+        return await self._connection.execute(query, *args)
+
+    async def fetchrow(self, query: str, *args: Any) -> Any:
+        self._calls.append(query)
+        return await self._connection.fetchrow(query, *args)
+
+    async def fetchval(self, query: str, *args: Any) -> Any:
+        self._calls.append(query)
+        return await self._connection.fetchval(query, *args)
+
+    async def fetch(self, query: str, *args: Any) -> Sequence[Any]:
+        self._calls.append(query)
+        return await self._connection.fetch(query, *args)
+
+
 class RecordingPool:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
         self.calls: list[str] = []
 
-    def acquire(self) -> AbstractAsyncContextManager[postgres_store.Connection]:
-        self.calls.append("acquire")
-        return self._pool.acquire()
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[postgres_store.Connection]:
+        async with self._pool.acquire() as connection:
+            yield RecordingConnection(connection, self.calls)
 
     async def execute(self, query: str, *args: Any) -> str:
         self.calls.append(query)

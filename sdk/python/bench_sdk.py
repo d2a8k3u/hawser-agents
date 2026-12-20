@@ -27,6 +27,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Literal
@@ -81,8 +82,17 @@ from hawser_agents import (
     tool,
     tool_step,
 )
+from hawser_agents.core import JOURNAL_V2
 from hawser_agents.memory import EXACT_SCAN_MAX_ITEMS
-from hawser_agents.stores.contract import DEFAULT_TENANT, Journal, Parent, Store
+from hawser_agents.stores.contract import (
+    DEFAULT_PURGE_BATCH,
+    DEFAULT_TENANT,
+    Journal,
+    Parent,
+    RunCatalog,
+    Store,
+    purge_cutoff_ms,
+)
 from hawser_agents.tools import Tool
 from hawser_agents.tracing import MCP_SERVER_ATTRIBUTE, TENANT_ATTRIBUTE
 from postgres_database import temporary_database
@@ -109,6 +119,7 @@ MEASUREMENTS = (
     "tree_resume",
     "workflow_scheduling",
     "streams_beside_children",
+    "purge",
 )
 STEADY_LOAD_MEASUREMENTS = frozenset(
     {"append_latency", "append_throughput", "entry_overhead", "append_cost"}
@@ -195,6 +206,11 @@ METRICS_BY_MEASUREMENT: Mapping[str, tuple[str, ...]] = {
         "child_stream_order_defects",
         "child_stream_cpu_ms_per_stream",
     ),
+    "purge": (
+        "sqlite_purge_batch_ms",
+        "sqlite_tree_delete_ms",
+        "pg_purge_batch_ms",
+    ),
 }
 
 CONCURRENT_RUNS = 1_000
@@ -241,6 +257,9 @@ CEILINGS: Mapping[str, float] = {
     "child_stream_first_delta_overhead_p99_ms": 5.0,
     "child_stream_rss_kib_per_active": 256.0,
     "child_stream_order_defects": 0.0,
+    "sqlite_purge_batch_ms": 1_000.0,
+    "sqlite_tree_delete_ms": 1_000.0,
+    "pg_purge_batch_ms": 2_000.0,
 }
 TARGET_ENTRIES_PER_S = 1_900.0
 FLOORS: Mapping[str, float] = {
@@ -295,6 +314,15 @@ RESUME_STEPS = 334
 RESUME_MIN_ENTRIES = 1_000
 RESUMES = 100
 TRACING_STEPS = 2_000
+PURGE_TREES = 2 * DEFAULT_PURGE_BATCH
+PURGE_CHILDREN_PER_TREE = 9
+PURGE_ENTRIES_PER_RUN = 200
+PURGE_ENTRY_BYTES = 1_024
+PURGE_ENTRY_FRAME = '{{"pad":"{}"}}'
+PURGE_ENTRY = PURGE_ENTRY_FRAME.format(
+    "x" * (PURGE_ENTRY_BYTES - len(PURGE_ENTRY_FRAME.format("")))
+)
+PURGE_CUTOFF_AHEAD = timedelta(days=1)
 COMPLETED = "completed"
 SUSPENDED = "suspended"
 TOOL_CALLED = "tool_called"
@@ -2252,6 +2280,68 @@ async def measure_streams_beside_children(bench: Bench) -> dict[str, float]:
     return {f"child_{name}": value for name, value in measured.items()}
 
 
+async def fill_closed_trees(store: Store) -> list[str]:
+    entries = (PURGE_ENTRY,) * PURGE_ENTRIES_PER_RUN
+    root_ids = [f"root-{tree:03d}" for tree in range(PURGE_TREES)]
+    for root_id in root_ids:
+        await store.create(
+            DEFAULT_TENANT, root_id, entries, JOURNAL_V2, closes=True, parent=None
+        )
+        for effect in range(PURGE_CHILDREN_PER_TREE):
+            await store.create(
+                DEFAULT_TENANT,
+                f"{root_id}-child-{effect}",
+                entries,
+                JOURNAL_V2,
+                closes=True,
+                parent=Parent(root_id, effect),
+            )
+    return root_ids
+
+
+async def purge_batch_ms(catalog: RunCatalog, cutoff_ms: int) -> float:
+    began_ns = time.perf_counter_ns()
+    batch = await catalog.purge_closed(
+        DEFAULT_TENANT, cutoff_ms, None, DEFAULT_PURGE_BATCH
+    )
+    elapsed_ns = time.perf_counter_ns() - began_ns
+    if batch.deleted != DEFAULT_PURGE_BATCH:
+        raise RuntimeError(
+            f"purge batch deleted {batch.deleted} of {DEFAULT_PURGE_BATCH} trees"
+        )
+    return elapsed_ns / NS_PER_MS
+
+
+async def tree_delete_ms(catalog: RunCatalog, root_id: str) -> float:
+    began_ns = time.perf_counter_ns()
+    deleted = await catalog.delete_tree(DEFAULT_TENANT, root_id)
+    elapsed_ns = time.perf_counter_ns() - began_ns
+    if not deleted:
+        raise RuntimeError(f"tree {root_id!r} was gone before its timed delete")
+    return elapsed_ns / NS_PER_MS
+
+
+async def measure_purge(bench: Bench) -> dict[str, float]:
+    cutoff_ms = purge_cutoff_ms(datetime.now(UTC) + PURGE_CUTOFF_AHEAD)
+    sqlite_store = SQLiteStore(bench.scratch / "purge.sqlite3")
+    try:
+        root_ids = await fill_closed_trees(sqlite_store)
+        bench.note_loadavg("sqlite_purge")
+        sqlite_batch_ms = await purge_batch_ms(sqlite_store, cutoff_ms)
+        sqlite_delete_ms = await tree_delete_ms(sqlite_store, root_ids[-1])
+    finally:
+        await sqlite_store.close()
+    async with postgres_store(bench) as (pg_store, _):
+        await fill_closed_trees(pg_store)
+        bench.note_loadavg("pg_purge")
+        pg_batch_ms = await purge_batch_ms(pg_store, cutoff_ms)
+    return {
+        "sqlite_purge_batch_ms": sqlite_batch_ms,
+        "sqlite_tree_delete_ms": sqlite_delete_ms,
+        "pg_purge_batch_ms": pg_batch_ms,
+    }
+
+
 MeasureOne = Callable[[Bench], Awaitable[dict[str, float]]]
 MEASURED_BY: tuple[tuple[frozenset[str], MeasureOne], ...] = (
     (frozenset({"streams"}), measure_streams),
@@ -2269,6 +2359,7 @@ MEASURED_BY: tuple[tuple[frozenset[str], MeasureOne], ...] = (
     (frozenset({"journal_growth"}), measure_journal_growth),
     (frozenset({"tree_resume"}), measure_tree_resume),
     (frozenset({"workflow_scheduling"}), measure_workflow_scheduling),
+    (frozenset({"purge"}), measure_purge),
 )
 
 

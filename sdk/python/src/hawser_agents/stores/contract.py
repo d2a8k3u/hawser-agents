@@ -33,11 +33,16 @@ UPGRADE_SCHEMA_STEPS = (
 )
 RUNS_TABLE = "hawser_agents_runs"
 OPEN_RUNS_INDEX = f"{RUNS_TABLE}_open"
+CLOSED_ROOTS_INDEX = f"{RUNS_TABLE}_closed_roots"
 ROOT_RUN = "parent_run_id IS NULL"
 CHILD_RUN = "parent_run_id IS NOT NULL"
+CLOSED_ROOT_RUN = f"{ROOT_RUN} AND closed_at IS NOT NULL"
 DEFAULT_RUN_PAGE = 100
 MAX_RUN_PAGE = 1000
+DEFAULT_PURGE_BATCH = 50
+MAX_PURGE_BATCH = 1000
 EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+ONE_MS = timedelta(milliseconds=1)
 
 RunState = Literal["open", "closed", "all"]
 RUN_STATES: frozenset[str] = frozenset(get_args(RunState))
@@ -59,9 +64,9 @@ def create_runs_indexes(open_run: str) -> tuple[str, ...]:
             f"WHERE {ROOT_RUN}"
         ),
         (
-            f"CREATE INDEX {RUNS_TABLE}_closed_roots ON {RUNS_TABLE} "
+            f"CREATE INDEX {CLOSED_ROOTS_INDEX} ON {RUNS_TABLE} "
             "(tenant, closed_at, run_id) "
-            f"WHERE {ROOT_RUN} AND closed_at IS NOT NULL"
+            f"WHERE {CLOSED_ROOT_RUN}"
         ),
     )
 
@@ -89,6 +94,17 @@ def run_closure(tenant_param: str) -> str:
         JOIN {RUNS_TABLE} c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id
             AND c.{CHILD_RUN}
     )"""
+
+
+def closed_root_candidates(
+    tenant_param: str, cutoff: str, after: str | None, limit_param: str
+) -> str:
+    after_term = "" if after is None else f" AND (closed_at, run_id) > {after}"
+    return f"""
+        SELECT run_id, closed_at FROM {RUNS_TABLE}
+        WHERE tenant = {tenant_param} AND {CLOSED_ROOT_RUN}
+            AND closed_at < {cutoff}{after_term}
+        ORDER BY closed_at, run_id LIMIT {limit_param}"""
 
 
 @dataclass(frozen=True)
@@ -134,13 +150,16 @@ def run_summary(
     )
 
 
+def is_whole_number(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def run_query(
     state: RunState, root_only: bool, after: str | None, limit: int
 ) -> RunQuery:
     if state not in RUN_STATES:
         raise ValueError(f"state must be one of {sorted(RUN_STATES)}, got {state!r}")
-    is_whole_number = isinstance(limit, int) and not isinstance(limit, bool)
-    if not is_whole_number or not 1 <= limit <= MAX_RUN_PAGE:
+    if not is_whole_number(limit) or not 1 <= limit <= MAX_RUN_PAGE:
         raise ValueError(
             f"limit must be a whole number from 1 to {MAX_RUN_PAGE}, got {limit!r}"
         )
@@ -156,6 +175,51 @@ def run_page(rows: Sequence[RunSummary], limit: int) -> RunPage:
     return RunPage(kept, kept[-1].run_id)
 
 
+@dataclass(frozen=True, order=True)
+class PurgeCursor:
+    closed_at_ms: int
+    run_id: str
+
+
+@dataclass(frozen=True)
+class PurgeBatch:
+    deleted: int
+    next_after: PurgeCursor | None
+
+
+def purge_cutoff_ms(closed_before: datetime) -> int:
+    if closed_before.utcoffset() is None:
+        raise ValueError(
+            f"closed_before must be a timezone-aware datetime, got {closed_before!r}"
+        )
+    return -((EPOCH_UTC - closed_before) // ONE_MS)
+
+
+def checked_purge_batch(batch_size: int) -> int:
+    if not is_whole_number(batch_size) or not 1 <= batch_size <= MAX_PURGE_BATCH:
+        raise ValueError(
+            f"batch_size must be a whole number from 1 to {MAX_PURGE_BATCH}, "
+            f"got {batch_size!r}"
+        )
+    return batch_size
+
+
+def purge_params(
+    tenant: str, closed_before_ms: int, after: PurgeCursor | None, limit: int
+) -> tuple[object, ...]:
+    first_batch = (tenant, closed_before_ms, limit)
+    if after is None:
+        return first_batch
+    return (*first_batch, after.closed_at_ms, after.run_id)
+
+
+def purge_batch(
+    deleted: int, candidates: Sequence[PurgeCursor], limit: int
+) -> PurgeBatch:
+    next_after = candidates[-1] if len(candidates) == limit else None
+    return PurgeBatch(deleted, next_after)
+
+
 @runtime_checkable
 class RunCatalog(Protocol):
     async def list_runs(
@@ -163,6 +227,16 @@ class RunCatalog(Protocol):
     ) -> tuple[RunSummary, ...]: ...
 
     async def run_tree(self, tenant: str, run_id: str) -> tuple[str, ...] | None: ...
+
+    async def delete_tree(self, tenant: str, run_id: str) -> bool: ...
+
+    async def purge_closed(
+        self,
+        tenant: str,
+        closed_before_ms: int,
+        after: PurgeCursor | None,
+        limit: int,
+    ) -> PurgeBatch: ...
 
 
 @dataclass(frozen=True)
@@ -242,10 +316,9 @@ def cap_reached(tenant: str) -> TenantRunCap:
 def checked_tenant_run_cap(tenant_run_cap: int | None) -> int | None:
     if tenant_run_cap is None:
         return None
-    is_whole_number = isinstance(tenant_run_cap, int) and not isinstance(
-        tenant_run_cap, bool
-    )
-    if not is_whole_number or not 1 <= tenant_run_cap <= MAX_TENANT_RUN_CAP:
+    if not is_whole_number(tenant_run_cap) or not (
+        1 <= tenant_run_cap <= MAX_TENANT_RUN_CAP
+    ):
         raise ValueError(
             f"tenant_run_cap must be None or a whole number from 1 to "
             f"{MAX_TENANT_RUN_CAP}, got {tenant_run_cap!r}"
@@ -264,8 +337,11 @@ def require_whole_parent(run_id: str, parent: Parent | None) -> None:
     if parent is None:
         return
     effect = parent.effect
-    is_whole_number = isinstance(effect, int) and not isinstance(effect, bool)
-    if not parent.run_id or not is_whole_number or not 0 <= effect <= MAX_PARENT_EFFECT:
+    if (
+        not parent.run_id
+        or not is_whole_number(effect)
+        or not 0 <= effect <= MAX_PARENT_EFFECT
+    ):
         raise ValueError(
             f"{run_action('create', run_id)} needs a parent with a run id and an "
             f"effect from 0 to {MAX_PARENT_EFFECT}, got {parent!r}"

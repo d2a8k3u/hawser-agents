@@ -357,6 +357,20 @@ def test_tree_measurement_names_parse() -> None:
     assert parse_only(names) == frozenset(names.split(","))
 
 
+def test_purge_measurement_parses_and_gates_each_of_its_metrics() -> None:
+    at_budget = {
+        "sqlite_purge_batch_ms": 1_000.0,
+        "sqlite_tree_delete_ms": 1_000.0,
+        "pg_purge_batch_ms": 2_000.0,
+    }
+    just_over = {name: budget + 0.001 for name, budget in at_budget.items()}
+
+    assert parse_only("purge") == frozenset({"purge"})
+    assert selected_metrics(at_budget, frozenset({"purge"})) == at_budget
+    assert over_budget(at_budget, 1.0) == []
+    assert sorted(over_budget(just_over, 1.0)) == sorted(at_budget)
+
+
 def test_hol_wait_ratio() -> None:
     call_ms = 100 * MS_NS
     contended_ns = [call_ms + wait * MS_NS for wait in [*([10] * 98), 150, 230]]

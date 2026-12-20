@@ -1,3 +1,7 @@
+from collections.abc import Mapping
+from typing import Literal
+
+
 class HawserAgentsError(Exception):
     pass
 
@@ -41,6 +45,20 @@ class RunConflict(HawserAgentsError):
 
 class RunNotFound(HawserAgentsError):
     pass
+
+
+RunNotDeletableReason = Literal["open_run", "child_run"]
+RUN_NOT_DELETABLE_MESSAGES: Mapping[RunNotDeletableReason, str] = {
+    "open_run": "run {run_id!r} is open: close it with close_run, then delete the tree",
+    "child_run": "run {run_id!r} is a child run: delete the tree from its root run",
+}
+
+
+class RunNotDeletable(HawserAgentsError):
+    def __init__(self, run_id: str, reason: RunNotDeletableReason) -> None:
+        super().__init__(RUN_NOT_DELETABLE_MESSAGES[reason].format(run_id=run_id))
+        self.run_id = run_id
+        self.reason = reason
 
 
 class ApprovalNotPending(HawserAgentsError):

@@ -2,12 +2,15 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from hawser_agents.errors import RunNotDeletable
 from hawser_agents.stores.contract import (
     INITIAL_EPOCH,
     SCHEMA_VERSION,
     Journal,
     MigrationReport,
     Parent,
+    PurgeBatch,
+    PurgeCursor,
     RunQuery,
     RunSummary,
     cap_reached,
@@ -15,6 +18,7 @@ from hawser_agents.stores.contract import (
     conflict,
     host_now_ms,
     migration_report,
+    purge_batch,
     require_entries,
     require_whole_parent,
     run_summary,
@@ -43,6 +47,10 @@ def _matches(run: _Run, query: RunQuery) -> bool:
     if query.state == "closed":
         return run.closed
     return True
+
+
+def _closed_before(run: _Run, cutoff_ms: int) -> bool:
+    return run.closed_at_ms is not None and run.closed_at_ms < cutoff_ms
 
 
 def _summary(run_id: str, run: _Run) -> RunSummary:
@@ -111,6 +119,63 @@ class InMemoryStore:
         tenant_runs = self._runs.get(tenant, {})
         if run_id not in tenant_runs:
             return None
+        descendants = sorted(
+            self._tree_members(tenant, run_id) - {run_id},
+            key=lambda member: (tenant_runs[member].created_at_ms, member),
+        )
+        return (run_id, *descendants)
+
+    async def delete_tree(self, tenant: str, run_id: str) -> bool:
+        tenant_runs = self._runs.get(tenant, {})
+        run = tenant_runs.get(run_id)
+        if run is None:
+            return False
+        if run.parent is not None and run.parent.run_id in tenant_runs:
+            raise RunNotDeletable(run_id, "child_run")
+        members = self._tree_members(tenant, run_id)
+        open_members = sorted(
+            (tenant_runs[member].created_at_ms, member)
+            for member in members
+            if not tenant_runs[member].closed
+        )
+        if open_members:
+            _, first_open_run_id = open_members[0]
+            raise RunNotDeletable(first_open_run_id, "open_run")
+        self._forget_tree(tenant, run_id, members)
+        return True
+
+    async def purge_closed(
+        self,
+        tenant: str,
+        closed_before_ms: int,
+        after: PurgeCursor | None,
+        limit: int,
+    ) -> PurgeBatch:
+        tenant_runs = self._runs.get(tenant, {})
+        closed_roots = sorted(
+            PurgeCursor(closed_at_ms, run_id)
+            for run_id, run in tenant_runs.items()
+            if run.parent is None
+            and (closed_at_ms := run.closed_at_ms) is not None
+            and closed_at_ms < closed_before_ms
+        )
+        candidates = [
+            closed_root
+            for closed_root in closed_roots
+            if after is None or closed_root > after
+        ][:limit]
+        deleted = 0
+        for candidate in candidates:
+            members = self._tree_members(tenant, candidate.run_id)
+            if all(
+                _closed_before(tenant_runs[member], closed_before_ms)
+                for member in members
+            ):
+                self._forget_tree(tenant, candidate.run_id, members)
+                deleted += 1
+        return purge_batch(deleted, candidates, limit)
+
+    def _tree_members(self, tenant: str, run_id: str) -> set[str]:
         reached = {run_id}
         frontier = [run_id]
         while frontier:
@@ -119,11 +184,16 @@ class InMemoryStore:
                 if child_id not in reached:
                     reached.add(child_id)
                     frontier.append(child_id)
-        descendants = sorted(
-            reached - {run_id},
-            key=lambda member: (tenant_runs[member].created_at_ms, member),
-        )
-        return (run_id, *descendants)
+        return reached
+
+    def _forget_tree(self, tenant: str, root_run_id: str, members: set[str]) -> None:
+        tenant_runs = self._runs[tenant]
+        root_parent = tenant_runs[root_run_id].parent
+        if root_parent is not None:
+            self._children[(tenant, root_parent.run_id)].remove(root_run_id)
+        for member in members:
+            del tenant_runs[member]
+            self._children.pop((tenant, member), None)
 
     async def load(self, tenant: str, run_id: str) -> Journal | None:
         run = self._runs.get(tenant, {}).get(run_id)
