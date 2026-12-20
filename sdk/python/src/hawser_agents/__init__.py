@@ -26,6 +26,7 @@ from hawser_agents.errors import (
     MemoryUnavailable,
     MissingApiKey,
     RunConflict,
+    RunNotDeletable,
     RunNotFound,
     StartError,
     StoreMisconfigured,
@@ -62,7 +63,12 @@ from hawser_agents.stores import (
     SQLiteStore,
     Store,
 )
-from hawser_agents.stores.contract import MigrationReport
+from hawser_agents.stores.contract import (
+    MigrationReport,
+    RunPage,
+    RunState,
+    RunSummary,
+)
 from hawser_agents.stream import Done, Restart, StepEnd, StreamEvent, TextDelta
 from hawser_agents.tools import Tool, ToolContext, tool
 from hawser_agents.workflow import (
@@ -133,8 +139,12 @@ __all__ = [
     "Retry",
     "Rule",
     "RunConflict",
+    "RunNotDeletable",
     "RunNotFound",
+    "RunPage",
     "RunResult",
+    "RunState",
+    "RunSummary",
     "SQLiteStore",
     "StartError",
     "Step",

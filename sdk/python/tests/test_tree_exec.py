@@ -636,7 +636,7 @@ CLOSER_INSTRUCTIONS = "You close."
 WORKER_INSTRUCTIONS = "You work."
 
 
-def test_tree_run_ids_walks_children_breadth_first() -> None:
+def test_tree_run_ids_lists_the_root_first_then_every_descendant() -> None:
     store = InMemoryStore()
     script = reply_by_instructions(
         {
@@ -694,7 +694,10 @@ def test_tree_run_ids_walks_children_breadth_first() -> None:
     [grandchild_id] = started_child_ids(store, child_id)
     [worker_id] = started_child_ids(store, closer_id)
     assert result.output == "closed"
-    assert ids == (ROOT_ID, child_id, closer_id, grandchild_id, worker_id)
+    assert (ids[0], sorted(ids)) == (
+        ROOT_ID,
+        sorted([ROOT_ID, child_id, closer_id, grandchild_id, worker_id]),
+    )
 
 
 def started_child_ids(store: InMemoryStore, run_id: str) -> list[str]:

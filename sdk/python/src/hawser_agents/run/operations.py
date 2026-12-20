@@ -1,8 +1,6 @@
 from dataclasses import replace
 
-from hawser_agents.core import CoreRejected, CoreRun
-from hawser_agents.errors import CoreDefect
-from hawser_agents.result import ChildRun, RunResult
+from hawser_agents.result import RunResult
 from hawser_agents.run.approvals import approval_holder
 from hawser_agents.run.inputs import ApprovalDecision
 from hawser_agents.run.nodes import (
@@ -11,10 +9,8 @@ from hawser_agents.run.nodes import (
     open_run,
     through_handoffs,
 )
-from hawser_agents.run.outcome import children_of
-from hawser_agents.run.rejections import journal_rejection
 from hawser_agents.run.tree import Tree, Wiring, tree_context
-from hawser_agents.stores.contract import Journal, Parent
+from hawser_agents.stores.contract import PurgeCursor, RunPage, RunQuery, run_page
 from hawser_agents.tracing import RunTracing
 
 
@@ -70,19 +66,30 @@ async def read_run(
 
 
 async def tree_run_ids(wiring: Wiring, run_id: str, tenant: str) -> tuple[str, ...]:
+    return await wiring.store_calls(tenant).run_tree(run_id)
+
+
+async def list_runs(wiring: Wiring, tenant: str, query: RunQuery) -> RunPage:
+    rows = await wiring.store_calls(tenant).list_runs(query)
+    return run_page(rows, query.limit)
+
+
+async def delete_tree(wiring: Wiring, run_id: str, tenant: str) -> None:
+    await wiring.store_calls(tenant).delete_tree(run_id)
+
+
+async def purge_runs(
+    wiring: Wiring, tenant: str, closed_before_ms: int, batch_size: int
+) -> int:
     store = wiring.store_calls(tenant)
-    walked = [run_id]
-    nodes = [(run_id, await store.load_existing(run_id))]
-    for node_id, journal in nodes:
-        for child in _replayed_children(node_id, journal):
-            child_journal = await store.load(child.run_id)
-            if child_journal is None or child_journal.parent != Parent(
-                node_id, child.effect
-            ):
-                continue
-            walked.append(child.run_id)
-            nodes.append((child.run_id, child_journal))
-    return tuple(walked)
+    trees_deleted = 0
+    after: PurgeCursor | None = None
+    while True:
+        batch = await store.purge_batch(closed_before_ms, after, batch_size)
+        trees_deleted += batch.deleted
+        if batch.next_after is None:
+            return trees_deleted
+        after = batch.next_after
 
 
 async def close_run(
@@ -99,13 +106,3 @@ async def close_run(
         context, store, opened.closing(actor), lambda target: target.closing(actor)
     )
     return closed.result
-
-
-def _replayed_children(run_id: str, journal: Journal) -> tuple[ChildRun, ...]:
-    try:
-        replayed = CoreRun().replay(journal.entries)
-    except CoreRejected as rejected:
-        raise journal_rejection(rejected) from rejected
-    if replayed.result is None:
-        raise CoreDefect(f"core replayed run {run_id!r} without a result")
-    return children_of(replayed.result.get("children", []))
