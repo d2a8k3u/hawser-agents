@@ -13,6 +13,7 @@ import { CoreRun, JOURNAL_V1, JOURNAL_V2, type ChildRunCall, type Doc, type Json
 import {
   announcedProviders,
   replayCore,
+  requireCallTenant,
   requireTenant,
   resumeCore,
   startChildCore,
@@ -37,7 +38,17 @@ import type { RunResult } from "./result.ts";
 import { RunLoop, type Claimed, type RunControl } from "./run-loop.ts";
 import { handedOff, pendingApprovals, resultOf, runSnapshot, settled, type Settled } from "./run-result.ts";
 import { StoreCalls } from "./store-calls.ts";
-import { DEFAULT_TENANT, type Journal } from "./stores/store.ts";
+import {
+  checkedPurgeBatch,
+  DEFAULT_TENANT,
+  purgeCutoffMs,
+  runPage,
+  runQuery,
+  type Journal,
+  type PurgeCursor,
+  type RunPage,
+  type RunQuery,
+} from "./stores/store.ts";
 import { RunTracing, type TracingSetup } from "./tracing.ts";
 import type { SecretGroups, Tree } from "./tree.ts";
 import {
@@ -119,10 +130,14 @@ async function traced<T>(
   }
 }
 
+function runNotFound(runId: string): RunNotFound {
+  return new RunNotFound(`run ${runId} not found`);
+}
+
 async function loadRun(store: StoreCalls, tenant: string, runId: string): Promise<Journal> {
   const journal = await store.load(tenant, runId);
   if (journal === undefined) {
-    throw new RunNotFound(`run ${runId} not found`);
+    throw runNotFound(runId);
   }
   return journal;
 }
@@ -177,20 +192,46 @@ export function closeRun(
 
 export async function treeRunIds(setup: RunRoot, tenant: string, runId: string): Promise<readonly string[]> {
   requireTenant(tenant, runId);
-  const store = new StoreCalls(setup.store);
-  const ids = [runId];
-  const unwalked = [{ runId, journal: await loadRun(store, tenant, runId) }];
-  for (let node = unwalked.shift(); node !== undefined; node = unwalked.shift()) {
-    const replayed = replayCore(new CoreRun(), node.runId, node.journal.entries);
-    for (const { run_id: childId, effect } of replayed.result?.children ?? []) {
-      const journal = await store.load(tenant, childId);
-      if (journal !== undefined && isLinkedTo(journal, { runId: node.runId, effect })) {
-        ids.push(childId);
-        unwalked.push({ runId: childId, journal });
-      }
-    }
+  const ids = await new StoreCalls(setup.store).runTree(tenant, runId);
+  if (ids === undefined) {
+    throw runNotFound(runId);
   }
-  return Object.freeze(ids);
+  return Object.freeze([...ids]);
+}
+
+export async function listRuns(setup: RunRoot, tenant: string, request: RunQuery): Promise<RunPage> {
+  requireCallTenant(tenant, "listRuns");
+  const query = runQuery(request.state, request.rootOnly, request.after, request.limit);
+  return runPage(await new StoreCalls(setup.store).listRuns(tenant, query), query.limit);
+}
+
+export async function deleteTree(setup: RunRoot, tenant: string, runId: string): Promise<void> {
+  requireTenant(tenant, runId);
+  if (!(await new StoreCalls(setup.store).deleteTree(tenant, runId))) {
+    throw runNotFound(runId);
+  }
+}
+
+export async function purgeRuns(
+  setup: RunRoot,
+  tenant: string,
+  closedBefore: Date,
+  batchSize: number,
+  signal: AbortSignal | undefined,
+): Promise<number> {
+  requireCallTenant(tenant, "purgeRuns");
+  const closedBeforeMs = purgeCutoffMs(closedBefore);
+  const limit = checkedPurgeBatch(batchSize);
+  const store = new StoreCalls(setup.store);
+  let purged = 0;
+  let after: PurgeCursor | undefined;
+  do {
+    signal?.throwIfAborted();
+    const batch = await store.purgeBatch(tenant, closedBeforeMs, after, limit);
+    purged += batch.deleted;
+    after = batch.nextAfter;
+  } while (after !== undefined);
+  return purged;
 }
 
 type Started = {

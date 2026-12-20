@@ -27,6 +27,8 @@ Case | WhenCase | case is a JS reserved word
 - | CancelOptions | py resume(), approve(), deny() and close_run() take keyword arguments
 - | DecisionOptions | py approve() and close_run() take keyword arguments
 - | DenyOptions | py deny() takes keyword arguments
+- | ListRunsOptions | py list_runs() takes keyword arguments
+- | PurgeOptions | py purge_runs() takes keyword arguments
 - | McpHttpOptions | py McpHttp() takes keyword arguments
 - | McpStdioOptions | py McpStdio() takes keyword arguments
 - | ProvidersOptions | py Providers() takes keyword arguments

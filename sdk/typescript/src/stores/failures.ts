@@ -1,13 +1,22 @@
 import { RunConflict, StoreUnavailable, TenantRunCap } from "../errors.ts";
 
-export type RunOperation = "create" | "load" | "claim" | "append" | "runTree" | "deleteTree";
+export type RunOperation =
+  | "create"
+  | "load"
+  | "claim"
+  | "append"
+  | "listRuns"
+  | "runTree"
+  | "deleteTree"
+  | "purgeRuns";
 
 export function runConflict(operation: RunOperation, runId: string): RunConflict {
   return new RunConflict(`${operation} conflict on run ${runId}`);
 }
 
-export function storeUnavailable(operation: RunOperation, runId: string, cause: unknown): StoreUnavailable {
-  return new StoreUnavailable(`store unavailable during ${operation} of run ${runId}`, { cause });
+export function storeUnavailable(operation: RunOperation, runId: string | undefined, cause: unknown): StoreUnavailable {
+  const subject = runId === undefined ? "" : ` of run ${runId}`;
+  return new StoreUnavailable(`store unavailable during ${operation}${subject}`, { cause });
 }
 
 export function tenantRunCapReached(tenant: string, runId: string): TenantRunCap {

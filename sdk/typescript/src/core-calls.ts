@@ -106,10 +106,18 @@ function replayFailure(runId: string, error: unknown): unknown {
   return runnerInputDefect(runId, error);
 }
 
-export function runnerInputDefect(runId: string, error: CoreRejected): CoreDefect {
-  return new CoreDefect(`core rejected runner input for run ${runId}: ${error.kind}: ${error.message}`, {
+function inputDefect(subject: string, error: CoreRejected): CoreDefect {
+  return new CoreDefect(`core rejected runner input for ${subject}: ${error.kind}: ${error.message}`, {
     cause: error,
   });
+}
+
+function runSubject(runId: string): string {
+  return `run ${runId}`;
+}
+
+export function runnerInputDefect(runId: string, error: CoreRejected): CoreDefect {
+  return inputDefect(runSubject(runId), error);
 }
 
 export function submitDecision(core: CoreRun, runId: string, input: CoreInput): Doc {
@@ -147,7 +155,7 @@ export function startChildCore(core: CoreRun, runId: string, start: JsonObject, 
   }
 }
 
-export function requireTenant(tenant: string, runId: string): void {
+function checkTenant(tenant: string, subject: string): void {
   try {
     callJson({ type: "check_tenant", tenant });
   } catch (error) {
@@ -156,6 +164,14 @@ export function requireTenant(tenant: string, runId: string): void {
     }
     throw error.kind === INVALID_INPUT
       ? new InvalidTenant(error.message, { cause: error })
-      : runnerInputDefect(runId, error);
+      : inputDefect(subject, error);
   }
+}
+
+export function requireTenant(tenant: string, runId: string): void {
+  checkTenant(tenant, runSubject(runId));
+}
+
+export function requireCallTenant(tenant: string, call: string): void {
+  checkTenant(tenant, call);
 }

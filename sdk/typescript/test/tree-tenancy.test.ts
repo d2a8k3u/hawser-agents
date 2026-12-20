@@ -66,6 +66,7 @@ const PLACEHOLDER = `[REDACTED:${SECRET_NAME}]`;
 const REVEAL_CALL_ID = "call_reveal";
 const TENANT_ATTRIBUTE = "hawser_agents.tenant";
 const ERASE_CHUNK = 1_000;
+const REMEMBERING_RUNS = 2;
 const OTHER_RUN = "other-run";
 const MEMORY_NAME = "notes";
 const USAGE = { input_tokens: 10, output_tokens: 5 };
@@ -77,8 +78,6 @@ const MEMORY_RUN_IDS = "SELECT id, run_id FROM hawser_agents_memory ORDER BY id"
 const STORE_ROWS = ["hawser_agents_runs", "hawser_agents_entries", "hawser_agents_tenants"].map(
   (table) => `SELECT * FROM ${table} ORDER BY 1, 2`,
 );
-const REMOVE_ENTRIES = "DELETE FROM hawser_agents_entries WHERE tenant = $1 AND run_id = ANY($2::text[])";
-const REMOVE_RUNS = "DELETE FROM hawser_agents_runs WHERE tenant = $1 AND run_id = ANY($2::text[])";
 
 type Tree = Agent | Workflow;
 
@@ -522,21 +521,33 @@ async function rehearsedBlockedChild(rootId: string, providers: Providers): Prom
   return [blockedId, journal];
 }
 
-async function eraseTree(tree: ErasableTree, rootId: string, pool: pg.Pool): Promise<readonly string[]> {
-  const ids = await tree.root.treeRunIds(rootId, { tenant: TENANT_A });
-  for (let start = 0; start < ids.length; start += ERASE_CHUNK) {
-    await tree.memory.delete({ tenant: TENANT_A, runIds: ids.slice(start, start + ERASE_CHUNK) });
+type EraseState = { ids: readonly string[] };
+
+type EraseStep = (tree: ErasableTree, rootId: string, state: EraseState) => Promise<void>;
+
+const OWNED_BY_A = { tenant: TENANT_A };
+
+const ERASE_STEPS: readonly EraseStep[] = [
+  async (tree, rootId) => {
+    await tree.root.closeRun(rootId, OWNED_BY_A);
+  },
+  async (tree, rootId, state) => {
+    state.ids = await tree.root.treeRunIds(rootId, OWNED_BY_A);
+  },
+  async (tree, _rootId, { ids }) => {
+    for (let start = 0; start < ids.length; start += ERASE_CHUNK) {
+      await tree.memory.delete({ tenant: TENANT_A, runIds: ids.slice(start, start + ERASE_CHUNK) });
+    }
+  },
+  (tree, rootId) => tree.root.deleteTree(rootId, OWNED_BY_A),
+];
+
+async function eraseTree(tree: ErasableTree, rootId: string, steps = ERASE_STEPS): Promise<readonly string[]> {
+  const state: EraseState = { ids: [] };
+  for (const step of steps) {
+    await step(tree, rootId, state);
   }
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query(REMOVE_ENTRIES, [TENANT_A, ids]);
-    await client.query(REMOVE_RUNS, [TENANT_A, ids]);
-    await client.query("COMMIT");
-  } finally {
-    client.release();
-  }
-  return ids;
+  return state.ids;
 }
 
 type MemoryRunRow = readonly [id: string, runId: string | null];
@@ -574,17 +585,38 @@ test("erase recipe removes the whole tree and keeps every other row", needsPostg
   const [grandchildId] = startedChildren(await durable.store.load(TENANT_A, childId));
   const [refusedId] = startedChildren(await durable.store.load(TENANT_A, grandchildId));
   const before = await memoryRows(durable);
-  const ids = await eraseTree(tree, rootId, durable.pool);
+  const ids = await eraseTree(tree, rootId);
   const after = await memoryRows(durable);
 
   const keptRows: MemoryRunRow[] = [["foreign", blockedId], ["other", OTHER_RUN], ...appIds.map((id): MemoryRunRow => [id, null])];
   const treeRows = before.filter(([, runId]) => runId !== null && ids.includes(runId));
   assert.deepEqual([result.status, result.output], ["completed", DONE_TEXT]);
-  assert.deepEqual(treeNames, ["root", "child", "closer", "grandchild", "worker"]);
+  assert.deepEqual(treeNames.toSorted(), ["child", "closer", "grandchild", "root", "worker"]);
   assert.equal(ids[0], rootId);
   assert.deepEqual([ids.includes(blockedId), ids.includes(refusedId)], [false, false]);
   assert.equal(treeRows.length, 2);
   assert.deepEqual(sortedRows(before), sortedRows([...keptRows, ...treeRows]));
   assert.deepEqual(sortedRows(after), sortedRows(keptRows));
   assert.deepEqual(await storedRunIds(durable), [blockedId]);
+});
+
+test("erase survives a crash between steps", async (t) => {
+  const provider = await fake(t, ERASE_PROVIDER);
+  const providers = deterministicProviders(provider.url);
+
+  for (let crashAfter = 1; crashAfter < ERASE_STEPS.length; crashAfter += 1) {
+    const tree = erasableTree(new InMemoryStore({ tenantRunCap: CAP_OF_THREE }), providers, new ExactMemory());
+    const rootId = randomUUID();
+    await tree.root.run(INPUT, { runId: rootId, tenant: TENANT_A });
+    const factsBefore = await tree.memory.search(INPUT, OWNED_BY_A);
+
+    await eraseTree(tree, rootId, ERASE_STEPS.slice(0, crashAfter));
+    await eraseTree(tree, rootId);
+
+    const facts = await tree.memory.search(INPUT, OWNED_BY_A);
+    const rows = await tree.root.listRuns({ ...OWNED_BY_A, rootOnly: false });
+    assert.equal(factsBefore.length, REMEMBERING_RUNS, `crash after step ${crashAfter}`);
+    assert.deepEqual([facts.length, rows.runs.length], [0, 0], `crash after step ${crashAfter}`);
+    await assert.rejects(eraseTree(tree, rootId), RunNotFound);
+  }
 });
