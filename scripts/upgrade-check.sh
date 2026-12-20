@@ -2,7 +2,7 @@
 set -euo pipefail
 
 readonly ALL_STEPS="rust py ts sqlite pg"
-readonly STORE_FIXTURES="v1"
+readonly STORE_FIXTURES="v1 v2"
 readonly MIGRATORS="py ts"
 readonly MIGRATED_DSN_ENV="HAWSER_AGENTS_UPGRADE_CHECK_DSN"
 readonly CALL_TIMEOUT_S=60

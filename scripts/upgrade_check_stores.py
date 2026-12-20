@@ -11,7 +11,7 @@ import store_fixtures as v1
 from crash_child import StoreLocation, open_schema_store
 from fake_provider import FakeProvider, ReplyScript
 
-from hawser_agents import Agent, RunResult
+from hawser_agents import Agent, RunResult, RunSummary
 from hawser_agents.stores import Store
 
 COMPLETED = "completed"
@@ -40,10 +40,11 @@ class Fixture:
     replies: ReplyScript
     runs: tuple[FixtureRun, ...]
     approval: Approval | None
+    migration_times: bool
 
 
-FIXTURES: Mapping[str, Fixture] = {
-    "v1": Fixture(
+def stored_tree_fixture(migration_times: bool) -> Fixture:
+    return Fixture(
         v1.fixture_tree,
         v1.APPROVAL_TASK,
         (
@@ -63,7 +64,13 @@ FIXTURES: Mapping[str, Fixture] = {
             ),
         ),
         Approval(v1.TENANT, v1.SUSPENDED_TREE, v1.APPROVAL_CALL, (v1.COMPLETED,)),
-    ),
+        migration_times,
+    )
+
+
+FIXTURES: Mapping[str, Fixture] = {
+    "v1": stored_tree_fixture(migration_times=True),
+    "v2": stored_tree_fixture(migration_times=False),
 }
 
 
@@ -88,8 +95,52 @@ async def check_fixture_runs(store: Store, name: str) -> None:
                     f"{name} run {run.run_id!r}: (status, journal_version, children)"
                     f" is {found}, expected {expected}"
                 )
+        await check_run_list(agent, name, fixture)
         if fixture.approval is not None:
             await check_approval_resumes(agent, name, fixture.approval)
+
+
+async def check_run_list(agent: Agent, name: str, fixture: Fixture) -> None:
+    page = await agent.list_runs(tenant=v1.TENANT, root_only=True)
+    expected_ids = {run.run_id for run in fixture.runs}
+    found_ids = {summary.run_id for summary in page.runs}
+    if found_ids != expected_ids or len(page.runs) != len(expected_ids):
+        raise FixtureMismatch(
+            f"{name} list_runs run ids are {sorted(found_ids)}, expected"
+            f" {sorted(expected_ids)}"
+        )
+    if page.next_after is not None:
+        raise FixtureMismatch(
+            f"{name} list_runs next_after is {page.next_after!r}, expected None"
+        )
+    summaries = {summary.run_id: summary for summary in page.runs}
+    for run in fixture.runs:
+        check_summary(name, summaries[run.run_id], run.status == COMPLETED)
+    if fixture.migration_times:
+        check_migration_times(name, summaries)
+
+
+def check_summary(name: str, summary: RunSummary, expect_closed: bool) -> None:
+    label = f"{name} run {summary.run_id!r}"
+    if summary.closed != expect_closed:
+        raise FixtureMismatch(
+            f"{label}: closed is {summary.closed}, expected {expect_closed}"
+        )
+    if (summary.closed_at is not None) != expect_closed:
+        raise FixtureMismatch(
+            f"{label}: closed_at is {summary.closed_at!r}, expected"
+            f" {'set' if expect_closed else 'None'}"
+        )
+
+
+def check_migration_times(name: str, summaries: Mapping[str, RunSummary]) -> None:
+    completed = summaries[v1.COMPLETED_TREE]
+    if completed.created_at != completed.closed_at:
+        raise FixtureMismatch(
+            f"{name} run {v1.COMPLETED_TREE!r}: created_at {completed.created_at!r}"
+            f" differs from closed_at {completed.closed_at!r}, expected one"
+            " migration time"
+        )
 
 
 async def check_approval_resumes(agent: Agent, name: str, approval: Approval) -> None:
