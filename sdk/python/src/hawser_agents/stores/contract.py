@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -14,13 +15,44 @@ from hawser_agents.errors import (
 
 DEFAULT_TENANT = "default"
 INITIAL_EPOCH = 1
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+UPGRADABLE_SCHEMA_VERSION = 1
 EMPTY_STORE_VERSION = 0
+NS_PER_MS = 1_000_000
 MAX_TENANT_RUN_CAP = 2**31 - 1
 MAX_PARENT_EFFECT = 2**63 - 1
 PARENT_CONSTRAINT = "hawser_agents_runs_parent"
 WHOLE_PARENT_LINK = "(parent_run_id IS NULL) = (parent_effect IS NULL)"
 CREATE_SCHEMA_STEPS = (f"create schema version {SCHEMA_VERSION}",)
+UPGRADE_SCHEMA_STEPS = (
+    (
+        f"upgrade schema version {UPGRADABLE_SCHEMA_VERSION} to {SCHEMA_VERSION}: "
+        "add run times and run indexes"
+    ),
+)
+RUNS_TABLE = "hawser_agents_runs"
+
+
+def create_runs_indexes(open_run: str) -> tuple[str, ...]:
+    return (
+        (
+            f"CREATE INDEX {RUNS_TABLE}_open ON {RUNS_TABLE} (tenant, run_id) "
+            f"WHERE {open_run}"
+        ),
+        (
+            f"CREATE INDEX {RUNS_TABLE}_children ON {RUNS_TABLE} (tenant, parent_run_id) "
+            "WHERE parent_run_id IS NOT NULL"
+        ),
+        (
+            f"CREATE INDEX {RUNS_TABLE}_roots ON {RUNS_TABLE} (tenant, run_id) "
+            "WHERE parent_run_id IS NULL"
+        ),
+        (
+            f"CREATE INDEX {RUNS_TABLE}_closed_roots ON {RUNS_TABLE} "
+            "(tenant, closed_at, run_id) "
+            "WHERE parent_run_id IS NULL AND closed_at IS NOT NULL"
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -151,11 +183,17 @@ def migration_steps(found: int | None) -> tuple[str, ...]:
         return CREATE_SCHEMA_STEPS
     if found > SCHEMA_VERSION:
         raise StoreSchemaNewer(found, SCHEMA_VERSION)
+    if found == UPGRADABLE_SCHEMA_VERSION:
+        return UPGRADE_SCHEMA_STEPS
     if found < SCHEMA_VERSION:
         raise ValueError(
             f"store schema version {found} is not a version hawser-agents ever wrote"
         )
     return ()
+
+
+def host_now_ms() -> int:
+    return time.time_ns() // NS_PER_MS
 
 
 def migration_report(

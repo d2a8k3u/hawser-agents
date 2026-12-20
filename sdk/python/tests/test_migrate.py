@@ -3,28 +3,43 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import asyncpg
 import pytest
 from crash_child import StoreLocation, open_schema_store
 from store_harness import (
     CURRENT_SCHEMA_VERSION,
+    ENTRIES,
+    JOURNAL_VERSION,
     MARK_SCHEMA_NEWER,
     NEWER_SCHEMA_VERSION,
     SCHEMA_DESCRIPTION,
     SCHEMA_VERSION,
     SELECT_RUNS,
     UNWRITTEN_SCHEMA_VERSION,
+    V1_SCHEMA_VERSION,
     DurableBackend,
+    Row,
+    assert_recent,
+    copy_v1_sqlite_store,
+    host_now_ms,
+    load_v1_postgres_store,
+    open_postgres_pool,
+    open_postgres_stores,
     query_postgres,
     query_sqlite,
+    stored_ms,
 )
 
-from hawser_agents import MigrationReport, StoreSchemaNewer
+from hawser_agents import MigrationReport, PostgresStore, StoreSchemaNewer
 from hawser_agents.migrate import main
+from hawser_agents.stores.contract import migration_steps
+from postgres_database import run_on_server
 
 CLI = Path(sys.executable).with_name("hawser-agents-migrate")
 PROCESS_TIMEOUT_S = 60
@@ -46,6 +61,44 @@ WITHOUT_ASYNCPG = (
     "import sys; sys.modules['asyncpg'] = None; "
     "from hawser_agents.migrate import main; sys.exit(main(sys.argv[1:]))"
 )
+UPGRADE_V1_STEP = "upgrade schema version 1 to 2: add run times and run indexes"
+V1_ROWS = (
+    SELECT_RUNS,
+    (
+        "SELECT tenant, run_id, seq, entry FROM hawser_agents_entries "
+        "ORDER BY tenant, run_id, seq"
+    ),
+    "SELECT tenant, open_runs FROM hawser_agents_tenants ORDER BY tenant",
+)
+SELECT_RUN_TIMES = (
+    "SELECT closed, created_at, closed_at FROM hawser_agents_runs "
+    "ORDER BY tenant, run_id"
+)
+OCCUPY_OPEN_INDEX_NAME = (
+    "CREATE INDEX hawser_agents_runs_open ON hawser_agents_entries (seq)"
+)
+INDEX_EXISTS_ERROR: Mapping[str, type[Exception]] = {
+    "sqlite": sqlite3.OperationalError,
+    "postgres": asyncpg.PostgresError,
+}
+OPEN_INDEX_NAME_TAKEN = 'hawser_agents_runs_open"? already exists'
+CLOSE_OPEN_RUNS_WITHOUT_TIME = (
+    "UPDATE hawser_agents_runs SET closed = true WHERE NOT closed"
+)
+CHECK_VIOLATION_SQLSTATE = "23514"
+SELECT_RUNS_RELFILENODE = (
+    "SELECT relfilenode FROM pg_class WHERE oid = 'hawser_agents_runs'::regclass"
+)
+READ_RUNS = "SELECT 1 FROM hawser_agents_runs LIMIT 1"
+LOCKED_MIGRATE_BUDGET_S = 4.0
+
+
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def v1_store(request: pytest.FixtureRequest, sqlite_path: Path) -> DurableBackend:
+    if request.param == "sqlite":
+        return copy_v1_sqlite_store(sqlite_path)
+    bare_database_dsn: str = request.getfixturevalue("bare_database_dsn")
+    return asyncio.run(load_v1_postgres_store(bare_database_dsn))
 
 
 async def migrated(
@@ -327,6 +380,186 @@ def test_cli_memory_dimensions_usage_errors(
 
     assert usage_error.value.code == 2
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("found", "steps"),
+    [
+        (None, (f"create schema version {CURRENT_SCHEMA_VERSION}",)),
+        (V1_SCHEMA_VERSION, (UPGRADE_V1_STEP,)),
+        (CURRENT_SCHEMA_VERSION, ()),
+    ],
+    ids=["empty", "v1", "current"],
+)
+def test_migration_steps_by_found_version(
+    found: int | None, steps: tuple[str, ...]
+) -> None:
+    assert migration_steps(found) == steps
+
+
+@pytest.mark.parametrize(
+    ("found", "refusal"),
+    [
+        (NEWER_SCHEMA_VERSION, StoreSchemaNewer),
+        (0, ValueError),
+        (UNWRITTEN_SCHEMA_VERSION, ValueError),
+    ],
+    ids=["newer", "zero", "negative"],
+)
+def test_migration_steps_refuse_versions_never_written(
+    found: int, refusal: type[Exception]
+) -> None:
+    with pytest.raises(refusal):
+        migration_steps(found)
+
+
+def test_migrate_v1_to_v2(v1_store: DurableBackend) -> None:
+    location = v1_store.location
+    version = SCHEMA_VERSION[location.kind]
+
+    async def v1_rows() -> list[list[Row]]:
+        return [await v1_store.query(sql) for sql in V1_ROWS]
+
+    async def scenario() -> None:
+        rows_before = await v1_rows()
+        schema_before = await v1_store.runs_schema()
+
+        assert await migrated(location, dry_run=True) == MigrationReport(
+            found=V1_SCHEMA_VERSION,
+            target=CURRENT_SCHEMA_VERSION,
+            steps=(UPGRADE_V1_STEP,),
+            applied=False,
+        )
+        assert await v1_store.query(version) == [(V1_SCHEMA_VERSION,)]
+        assert await v1_store.runs_schema() == schema_before
+
+        since_ms = host_now_ms()
+        assert await migrated(location) == MigrationReport(
+            found=V1_SCHEMA_VERSION,
+            target=CURRENT_SCHEMA_VERSION,
+            steps=(UPGRADE_V1_STEP,),
+            applied=True,
+        )
+        assert await v1_store.query(version) == [(CURRENT_SCHEMA_VERSION,)]
+        assert (await migrated(location)).steps == ()
+        assert await v1_rows() == rows_before
+
+        times = await v1_store.query(SELECT_RUN_TIMES)
+        (migrated_at_ms,) = {stored_ms(created_at) for _, created_at, _ in times}
+        assert_recent(migrated_at_ms, since_ms)
+        assert [(closed, stored_ms(closed_at)) for closed, _, closed_at in times] == [
+            (closed, migrated_at_ms if closed else None) for closed, _, _ in times
+        ]
+        assert {bool(closed) for closed, _, _ in times} == {True, False}
+
+    asyncio.run(scenario())
+
+
+def test_migrated_schema_equals_fresh(
+    v1_store: DurableBackend, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    kind = v1_store.location.kind
+    if kind == "sqlite":
+        fresh = DurableBackend(StoreLocation(kind, str(tmp_path / "fresh.sqlite3")))
+    else:
+        fresh_dsn: str = request.getfixturevalue("isolated_postgres_dsn")
+        fresh = DurableBackend(StoreLocation(kind, fresh_dsn))
+
+    async def scenario() -> None:
+        await migrated(v1_store.location)
+        await migrated(fresh.location)
+        assert await v1_store.runs_schema() == await fresh.runs_schema()
+
+    asyncio.run(scenario())
+
+
+def test_failed_upgrade_leaves_v1(v1_store: DurableBackend) -> None:
+    location = v1_store.location
+
+    async def scenario() -> None:
+        schema_before = await v1_store.runs_schema()
+        await v1_store.query(OCCUPY_OPEN_INDEX_NAME)
+        with pytest.raises(
+            INDEX_EXISTS_ERROR[location.kind], match=OPEN_INDEX_NAME_TAKEN
+        ):
+            await migrated(location)
+        assert await v1_store.query(SCHEMA_VERSION[location.kind]) == [
+            (V1_SCHEMA_VERSION,)
+        ]
+        assert await v1_store.runs_schema() == schema_before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("origin", ["fresh", "migrated"])
+def test_postgres_close_without_closed_at_violates_check(
+    bare_database_dsn: str, run_id: str, origin: str
+) -> None:
+    async def scenario() -> None:
+        if origin == "migrated":
+            backend = await load_v1_postgres_store(bare_database_dsn)
+            await migrated(backend.location)
+        else:
+            async with open_postgres_stores(bare_database_dsn) as (store, _):
+                await store.create(
+                    "a", run_id, ENTRIES, JOURNAL_VERSION, closes=False, parent=None
+                )
+        with pytest.raises(asyncpg.CheckViolationError) as violation:
+            await run_on_server(bare_database_dsn, CLOSE_OPEN_RUNS_WITHOUT_TIME)
+        assert violation.value.sqlstate == CHECK_VIOLATION_SQLSTATE
+
+    asyncio.run(scenario())
+
+
+def test_postgres_upgrade_keeps_relfilenode(bare_database_dsn: str) -> None:
+    async def scenario() -> None:
+        backend = await load_v1_postgres_store(bare_database_dsn)
+        relfilenode_before = await backend.query(SELECT_RUNS_RELFILENODE)
+        await migrated(backend.location)
+        assert await backend.query(SELECT_RUNS_RELFILENODE) == relfilenode_before
+
+    asyncio.run(scenario())
+
+
+def test_postgres_migrate_fails_fast_when_runs_locked(bare_database_dsn: str) -> None:
+    async def scenario() -> None:
+        backend = await load_v1_postgres_store(bare_database_dsn)
+        reader = await asyncpg.connect(bare_database_dsn)
+        try:
+            await reader.execute("BEGIN")
+            await reader.execute(READ_RUNS)
+            started = time.monotonic()
+            completed = await asyncio.to_thread(
+                run_cli, [str(CLI), *POSTGRES_BY_ENV], {DSN_ENV: bare_database_dsn}
+            )
+            elapsed_s = time.monotonic() - started
+        finally:
+            await reader.close()
+        assert completed.returncode == 1, completed.stderr
+        assert elapsed_s < LOCKED_MIGRATE_BUDGET_S
+        assert "SQLSTATE 55P03" in completed.stderr
+        assert "stop the app" in completed.stderr
+        assert await backend.query(SCHEMA_VERSION["postgres"]) == [(V1_SCHEMA_VERSION,)]
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_postgres_migrates_one_upgrade(bare_database_dsn: str) -> None:
+    async def scenario() -> None:
+        backend = await load_v1_postgres_store(bare_database_dsn)
+        async with open_postgres_pool(bare_database_dsn) as pool:
+            reports = await asyncio.gather(
+                PostgresStore(pool).migrate(), PostgresStore(pool).migrate()
+            )
+        assert sorted((report.steps, report.applied) for report in reports) == [
+            ((), False),
+            ((UPGRADE_V1_STEP,), True),
+        ]
+        assert await backend.query(SCHEMA_VERSION["postgres"]) == [
+            (CURRENT_SCHEMA_VERSION,)
+        ]
+
+    asyncio.run(scenario())
 
 
 def test_cli_sqlite_happy_path(sqlite_path: Path) -> None:

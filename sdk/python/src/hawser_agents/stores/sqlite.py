@@ -15,6 +15,7 @@ from hawser_agents.errors import RunConflict
 from hawser_agents.stores.contract import (
     INITIAL_EPOCH,
     PARENT_CONSTRAINT,
+    RUNS_TABLE,
     SCHEMA_VERSION,
     WHOLE_PARENT_LINK,
     Journal,
@@ -23,7 +24,9 @@ from hawser_agents.stores.contract import (
     cap_reached,
     checked_tenant_run_cap,
     conflict,
+    create_runs_indexes,
     entries_from_rows,
+    host_now_ms,
     migration_report,
     migration_steps,
     parent_columns,
@@ -53,9 +56,12 @@ TRANSIENT_RESULT_CODES = BUSY_RESULT_CODES | frozenset(
 )
 
 RECORD_SCHEMA_VERSION = f"PRAGMA user_version = {SCHEMA_VERSION}"
+CREATED_AT_COLUMN = "created_at INTEGER NOT NULL DEFAULT 0"
+CLOSED_AT_COLUMN = "closed_at INTEGER NULL"
+CREATE_RUNS_INDEXES = create_runs_indexes(open_run="closed = 0")
 CREATE_SCHEMA = (
     f"""
-    CREATE TABLE hawser_agents_runs (
+    CREATE TABLE {RUNS_TABLE} (
         tenant TEXT NOT NULL,
         run_id TEXT NOT NULL,
         next_seq INTEGER NOT NULL,
@@ -64,10 +70,13 @@ CREATE_SCHEMA = (
         closed INTEGER NOT NULL DEFAULT 0,
         parent_run_id TEXT NULL,
         parent_effect INTEGER NULL,
+        {CREATED_AT_COLUMN},
+        {CLOSED_AT_COLUMN},
         PRIMARY KEY (tenant, run_id),
         CONSTRAINT {PARENT_CONSTRAINT} CHECK ({WHOLE_PARENT_LINK})
     )
     """,
+    *CREATE_RUNS_INDEXES,
     """
     CREATE TABLE hawser_agents_entries (
         tenant TEXT NOT NULL,
@@ -85,6 +94,13 @@ CREATE_SCHEMA = (
     """,
     RECORD_SCHEMA_VERSION,
 )
+ADD_RUN_TIMES = (
+    f"ALTER TABLE {RUNS_TABLE} ADD COLUMN {CREATED_AT_COLUMN}",
+    f"ALTER TABLE {RUNS_TABLE} ADD COLUMN {CLOSED_AT_COLUMN}",
+)
+STAMP_UPGRADED_RUNS = f"""
+UPDATE {RUNS_TABLE} SET created_at = ?1, closed_at = CASE WHEN closed = 1 THEN ?1 END
+"""
 SELECT_USER_VERSION = "PRAGMA user_version"
 BEGIN_WRITE = "BEGIN IMMEDIATE"
 BEGIN_SNAPSHOT = "BEGIN"
@@ -98,19 +114,22 @@ RELEASE_TENANT_SLOT = """
 UPDATE hawser_agents_tenants SET open_runs = open_runs - 1
 WHERE tenant = ?
 """
-INSERT_RUN = """
-INSERT INTO hawser_agents_runs
+INSERT_RUN = f"""
+INSERT INTO {RUNS_TABLE}
     (tenant, run_id, next_seq, epoch, journal_version, closed,
-     parent_run_id, parent_effect)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     parent_run_id, parent_effect, created_at, closed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 INSERT_ENTRY = """
 INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
 VALUES (?, ?, ?, ?)
 """
-ADVANCE_NEXT_SEQ = """
-UPDATE hawser_agents_runs SET next_seq = ?, closed = ?
+AT_EXPECTED_OPEN_RUN = """
 WHERE tenant = ? AND run_id = ? AND next_seq = ? AND epoch = ? AND NOT closed
+"""
+ADVANCE_NEXT_SEQ = f"UPDATE {RUNS_TABLE} SET next_seq = ? {AT_EXPECTED_OPEN_RUN}"
+ADVANCE_NEXT_SEQ_AND_CLOSE = f"""
+UPDATE {RUNS_TABLE} SET next_seq = ?, closed = 1, closed_at = ? {AT_EXPECTED_OPEN_RUN}
 """
 ADVANCE_EPOCH = """
 UPDATE hawser_agents_runs SET epoch = epoch + 1
@@ -261,8 +280,20 @@ def _require_current_schema(connection: sqlite3.Connection, path: str) -> None:
         if found is not None:
             require_schema_version(found, migrate_command(path))
             return
-        for statement in CREATE_SCHEMA:
-            connection.execute(statement)
+        _create_schema(connection)
+
+
+def _create_schema(connection: sqlite3.Connection) -> None:
+    for statement in CREATE_SCHEMA:
+        connection.execute(statement)
+
+
+def _upgrade_schema(connection: sqlite3.Connection) -> None:
+    for statement in ADD_RUN_TIMES:
+        connection.execute(statement)
+    connection.execute(STAMP_UPGRADED_RUNS, (host_now_ms(),))
+    for statement in (*CREATE_RUNS_INDEXES, RECORD_SCHEMA_VERSION):
+        connection.execute(statement)
 
 
 def _migrate(connection: sqlite3.Connection, dry_run: bool) -> MigrationReport:
@@ -270,8 +301,10 @@ def _migrate(connection: sqlite3.Connection, dry_run: bool) -> MigrationReport:
         found = _found_schema_version(connection)
         steps = migration_steps(found)
         if steps and not dry_run:
-            for statement in CREATE_SCHEMA:
-                connection.execute(statement)
+            if found is None:
+                _create_schema(connection)
+            else:
+                _upgrade_schema(connection)
     return migration_report(found, steps, dry_run)
 
 
@@ -312,15 +345,6 @@ def _create(
     parent: Parent | None,
     tenant_run_cap: int | None,
 ) -> int:
-    new_run = (
-        tenant,
-        run_id,
-        len(entries),
-        INITIAL_EPOCH,
-        journal_version,
-        closes,
-        *parent_columns(parent),
-    )
     with _transaction(connection, BEGIN_WRITE):
         if connection.execute(SELECT_RUN, (tenant, run_id)).fetchone() is not None:
             raise conflict("create", run_id)
@@ -328,6 +352,18 @@ def _create(
             slot = connection.execute(TAKE_TENANT_SLOT, (tenant, tenant_run_cap))
             if slot.rowcount != 1:
                 raise cap_reached(tenant)
+        created_at_ms = host_now_ms()
+        new_run = (
+            tenant,
+            run_id,
+            len(entries),
+            INITIAL_EPOCH,
+            journal_version,
+            closes,
+            *parent_columns(parent),
+            created_at_ms,
+            created_at_ms if closes else None,
+        )
         connection.execute(INSERT_RUN, new_run)
         _insert_entries(connection, tenant, run_id, 0, entries)
     return INITIAL_EPOCH
@@ -354,18 +390,24 @@ def _claim(
     return epoch + 1
 
 
+def _advance_run(
+    connection: sqlite3.Connection, request: AppendRequest, now_ms: int
+) -> bool:
+    next_seq = request.seq + len(request.entries)
+    expected_run = (request.tenant, request.run_id, request.seq, request.epoch)
+    if request.closes:
+        advanced = connection.execute(
+            ADVANCE_NEXT_SEQ_AND_CLOSE, (next_seq, now_ms, *expected_run)
+        )
+    else:
+        advanced = connection.execute(ADVANCE_NEXT_SEQ, (next_seq, *expected_run))
+    return advanced.rowcount == 1
+
+
 def _append_rows(
-    connection: sqlite3.Connection, request: AppendRequest
+    connection: sqlite3.Connection, request: AppendRequest, now_ms: int
 ) -> RunConflict | None:
-    advanced_run = (
-        request.seq + len(request.entries),
-        request.closes,
-        request.tenant,
-        request.run_id,
-        request.seq,
-        request.epoch,
-    )
-    if connection.execute(ADVANCE_NEXT_SEQ, advanced_run).rowcount != 1:
+    if not _advance_run(connection, request, now_ms):
         return conflict(APPEND, request.run_id)
     _insert_entries(
         connection, request.tenant, request.run_id, request.seq, request.entries
@@ -376,11 +418,11 @@ def _append_rows(
 
 
 def _append_isolated(
-    connection: sqlite3.Connection, request: AppendRequest
+    connection: sqlite3.Connection, request: AppendRequest, now_ms: int
 ) -> AppendFailure | None:
     connection.execute(SAVEPOINT_APPEND)
     try:
-        failure: AppendFailure | None = _append_rows(connection, request)
+        failure: AppendFailure | None = _append_rows(connection, request, now_ms)
     except sqlite3.Error as error:
         if is_transient(error):
             raise
@@ -394,7 +436,8 @@ def _append_in_one_commit(
     connection: sqlite3.Connection, requests: Sequence[AppendRequest]
 ) -> list[AppendFailure | None]:
     with _transaction(connection, BEGIN_WRITE):
-        return [_append_isolated(connection, request) for request in requests]
+        now_ms = host_now_ms()
+        return [_append_isolated(connection, request, now_ms) for request in requests]
 
 
 def _store_failure(action: str, error: Exception) -> Exception:

@@ -11,6 +11,7 @@ from hawser_agents.stores.contract import (
     cap_reached,
     checked_tenant_run_cap,
     conflict,
+    host_now_ms,
     migration_report,
     require_entries,
     require_whole_parent,
@@ -23,7 +24,12 @@ class _Run:
     epoch: int
     journal_version: int
     parent: Parent | None
-    closed: bool = False
+    created_at_ms: int
+    closed_at_ms: int | None
+
+    @property
+    def closed(self) -> bool:
+        return self.closed_at_ms is not None
 
 
 class InMemoryStore:
@@ -53,8 +59,14 @@ class InMemoryStore:
             if cap is not None and self._open_runs[tenant] >= cap:
                 raise cap_reached(tenant)
             self._open_runs[tenant] += 1
+        created_at_ms = host_now_ms()
         self._runs[(tenant, run_id)] = _Run(
-            list(entries), INITIAL_EPOCH, journal_version, parent, closed=closes
+            list(entries),
+            INITIAL_EPOCH,
+            journal_version,
+            parent,
+            created_at_ms=created_at_ms,
+            closed_at_ms=created_at_ms if closes else None,
         )
         return INITIAL_EPOCH
 
@@ -86,7 +98,7 @@ class InMemoryStore:
             raise conflict("append", run_id)
         run.entries.extend(entries)
         if closes:
-            run.closed = True
+            run.closed_at_ms = host_now_ms()
             self._open_runs[tenant] -= 1
 
     def _run_at(

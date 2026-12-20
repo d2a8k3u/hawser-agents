@@ -6,6 +6,7 @@ from hawser_agents.stores.contract import (
     EMPTY_STORE_VERSION,
     INITIAL_EPOCH,
     PARENT_CONSTRAINT,
+    RUNS_TABLE,
     SCHEMA_VERSION,
     WHOLE_PARENT_LINK,
     Journal,
@@ -14,6 +15,7 @@ from hawser_agents.stores.contract import (
     cap_reached,
     checked_tenant_run_cap,
     conflict,
+    create_runs_indexes,
     entries_from_rows,
     migration_report,
     migration_steps,
@@ -30,16 +32,22 @@ from hawser_agents.stores.contract import (
 CONNECTION_EXCEPTION_SQLSTATE_CLASS = "08"
 SERVER_UNREACHABLE_SQLSTATES = frozenset({"57P01", "57P02", "57P03", "53300"})
 UNIQUE_VIOLATION_SQLSTATE = "23505"
-RUNS_TABLE = "hawser_agents_runs"
 NON_DURABLE_SYNCHRONOUS_COMMIT = "off"
 READ_COMMITTED_ISOLATION = "read committed"
 NON_READ_COMMITTED_ISOLATIONS = frozenset({"repeatable read", "serializable"})
 MIGRATE_COMMAND = "hawser-agents-migrate --postgres-env <ENV_VAR_WITH_DSN>"
 MIGRATE_ACTION = "migrate"
 
+MIGRATE_LOCK_TIMEOUT = "2s"
+BOUND_MIGRATE_LOCK_WAIT = f"SET LOCAL lock_timeout = '{MIGRATE_LOCK_TIMEOUT}'"
+NOW_MS = "date_trunc('milliseconds', now())"
+CLOSED_AT_CONSTRAINT = "hawser_agents_runs_closed_at"
+CLOSED_MATCHES_CLOSED_AT = "closed = (closed_at IS NOT NULL)"
+CREATE_RUNS_INDEXES = ";\n".join(create_runs_indexes(open_run="NOT closed"))
 LOCK_SCHEMA = "SELECT pg_advisory_xact_lock(hashtext('hawser_agents_schema'))"
 MARKER_TABLE_EXISTS = "SELECT to_regclass('hawser_agents_schema') IS NOT NULL"
 SELECT_SCHEMA_VERSION = "SELECT version FROM hawser_agents_schema"
+RECORD_SCHEMA_VERSION = f"UPDATE hawser_agents_schema SET version = {SCHEMA_VERSION}"
 CREATE_SCHEMA = f"""
 CREATE TABLE {RUNS_TABLE} (
     tenant text NOT NULL,
@@ -50,9 +58,13 @@ CREATE TABLE {RUNS_TABLE} (
     closed boolean NOT NULL DEFAULT false,
     parent_run_id text NULL,
     parent_effect bigint NULL,
+    created_at timestamptz NOT NULL,
+    closed_at timestamptz NULL,
     PRIMARY KEY (tenant, run_id),
-    CONSTRAINT {PARENT_CONSTRAINT} CHECK ({WHOLE_PARENT_LINK})
+    CONSTRAINT {PARENT_CONSTRAINT} CHECK ({WHOLE_PARENT_LINK}),
+    CONSTRAINT {CLOSED_AT_CONSTRAINT} CHECK ({CLOSED_MATCHES_CLOSED_AT})
 );
+{CREATE_RUNS_INDEXES};
 CREATE TABLE hawser_agents_entries (
     seq integer NOT NULL,
     tenant text NOT NULL,
@@ -69,6 +81,19 @@ CREATE TABLE hawser_agents_schema (
     version integer NOT NULL
 );
 INSERT INTO hawser_agents_schema (version) VALUES ({SCHEMA_VERSION})"""
+UPGRADE_SCHEMA = f"""
+{BOUND_MIGRATE_LOCK_WAIT};
+ALTER TABLE {RUNS_TABLE}
+    ADD COLUMN created_at timestamptz NOT NULL DEFAULT {NOW_MS},
+    ADD COLUMN closed_at timestamptz NULL DEFAULT {NOW_MS};
+ALTER TABLE {RUNS_TABLE}
+    ALTER COLUMN created_at DROP DEFAULT,
+    ALTER COLUMN closed_at DROP DEFAULT;
+UPDATE {RUNS_TABLE} SET closed_at = NULL WHERE NOT closed;
+ALTER TABLE {RUNS_TABLE}
+    ADD CONSTRAINT {CLOSED_AT_CONSTRAINT} CHECK ({CLOSED_MATCHES_CLOSED_AT});
+{CREATE_RUNS_INDEXES};
+{RECORD_SCHEMA_VERSION}"""
 SHOW_SESSION_DEFAULTS = """
 SELECT current_setting('synchronous_commit'),
        current_setting('default_transaction_isolation')
@@ -86,9 +111,9 @@ WITH existing AS (
 ), run AS (
     INSERT INTO {RUNS_TABLE}
         (tenant, run_id, next_seq, epoch, journal_version, closed,
-         parent_run_id, parent_effect)
+         parent_run_id, parent_effect, created_at, closed_at)
     SELECT $1, $2, $3::bigint, $4::bigint, $8::smallint, $9::boolean,
-        $10::text, $11::bigint
+        $10::text, $11::bigint, {NOW_MS}, CASE WHEN $9::boolean THEN {NOW_MS} END
     WHERE NOT EXISTS (SELECT 1 FROM existing)
         AND ($9::boolean OR EXISTS (SELECT 1 FROM slot))
     RETURNING 1
@@ -105,7 +130,8 @@ APPEND_ENTRIES = f"""
 WITH tenant_lock AS (
     SELECT 1 FROM hawser_agents_tenants WHERE tenant = $1 AND $8 FOR UPDATE
 ), bump AS (
-    UPDATE {RUNS_TABLE} SET next_seq = $4, closed = $8
+    UPDATE {RUNS_TABLE} SET next_seq = $4, closed = $8,
+        closed_at = CASE WHEN $8 THEN {NOW_MS} ELSE closed_at END
     WHERE tenant = $1 AND run_id = $2 AND next_seq = $3 AND epoch = $5
         AND NOT closed
         AND (NOT $8 OR EXISTS (SELECT 1 FROM tenant_lock))
@@ -247,7 +273,9 @@ class PostgresStore:
                     found = await _locked_schema_version(connection)
                 steps = migration_steps(found)
                 if steps and not dry_run:
-                    await connection.execute(CREATE_SCHEMA)
+                    await connection.execute(
+                        CREATE_SCHEMA if found is None else UPGRADE_SCHEMA
+                    )
         return migration_report(found, steps, dry_run)
 
     async def create(
