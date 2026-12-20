@@ -2,7 +2,7 @@ import { describe, test, type TestOptions } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,14 +13,35 @@ import pg from "pg";
 import { StoreSchemaNewer } from "../src/errors.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
 import { PostgresStore } from "../src/stores/postgres.ts";
+import { SCHEMA_VERSION, migrationStepsFrom } from "../src/stores/schema-version.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
 import { DEFAULT_TENANT as TENANT } from "../src/stores/store.ts";
-import { createTestDatabase, needsPostgres, snapshotDatabase } from "./pg.ts";
+import { STORE_TABLES, createTestDatabase, needsPostgres, snapshotDatabase } from "./pg.ts";
+import {
+  CLOSED_AT_BREACHES,
+  CLOSED_AT_CHECK,
+  POSTGRES_CLOCK_MS,
+  POSTGRES_RUN_TIMES,
+  SQLITE_RUN_TIMES,
+  runTimesOf,
+  type RunTimes,
+} from "./run-times.ts";
 
-const SCHEMA_VERSION = 1;
 const EMPTY_SCHEMA_VERSION = 0;
-const NEWER_SCHEMA_VERSION = 2;
-const CREATE_SCHEMA_STEP = `create schema version ${SCHEMA_VERSION}`;
+const V1_SCHEMA_VERSION = 1;
+const NEWER_SCHEMA_VERSION = SCHEMA_VERSION + 1;
+const UNWRITTEN_SCHEMA_VERSION = -1;
+const CREATE_SCHEMA_STEP = "create schema version 2";
+const UPGRADE_V1_STEP = "upgrade schema version 1 to 2: add run times and run indexes";
+const V1_STORES = fileURLToPath(new URL("../../../conformance/stores/v1/", import.meta.url));
+const V1_RUN_COLUMNS =
+  "SELECT tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect FROM hawser_agents_runs ORDER BY tenant, run_id";
+const V1_ENTRIES = "SELECT tenant, run_id, seq, entry FROM hawser_agents_entries ORDER BY tenant, run_id, seq";
+const V1_TENANTS = "SELECT tenant, open_runs FROM hawser_agents_tenants ORDER BY tenant";
+const ORDERED_BY_RUN = " ORDER BY tenant, run_id";
+const CHECK_VIOLATION_SQLSTATE = "23514";
+const LOCK_NOT_AVAILABLE_SQLSTATE = "55P03";
+const LOCKED_MIGRATE_BUDGET_MS = 4000;
 const CREATE_MEMORY_SCHEMA_STEP = "create memory schema version 1";
 const ROLLBACK_JOURNAL_MODE = "delete";
 const JOURNAL_VERSION = 1;
@@ -51,6 +72,9 @@ type Backend = {
   readonly bin: Invocation;
   rows(sql: string): Promise<readonly unknown[]>;
   contents(): Promise<unknown>;
+  catalog(): Promise<unknown>;
+  runTimes(): Promise<readonly RunTimes[]>;
+  clockMs(): Promise<number>;
   version(): Promise<number>;
   markNewer(): Promise<void>;
   close(): Promise<void>;
@@ -60,6 +84,7 @@ type BackendFactory = {
   readonly name: string;
   readonly options: TestOptions;
   empty(): Promise<Backend>;
+  v1(): Promise<Backend>;
 };
 
 function collectOutput(child: ChildProcessWithoutNullStreams): () => string {
@@ -108,6 +133,12 @@ function sqliteBackend(file: string, directory: string): Backend {
         rows: tables.map(({ name }) => sqliteRows(file, `SELECT * FROM ${String(name)}`).map((row) => JSON.stringify(row)).sort()),
       };
     },
+    catalog: async () => ({
+      columns: STORE_TABLES.map((table) => sqliteRows(file, `SELECT * FROM pragma_table_xinfo('${table}')`)),
+      indexes: sqliteRows(file, "SELECT name, tbl_name, sql FROM sqlite_schema WHERE type = 'index' ORDER BY name"),
+    }),
+    runTimes: async () => sqliteRows(file, `${SQLITE_RUN_TIMES}${ORDERED_BY_RUN}`).map(runTimesOf),
+    clockMs: async () => Date.now(),
     version: async () => Number(sqliteRows(file, "PRAGMA user_version")[0]?.["user_version"]),
     markNewer: async () => {
       sqliteRows(file, `PRAGMA user_version = ${NEWER_SCHEMA_VERSION}`);
@@ -126,10 +157,27 @@ const sqliteFactory: BackendFactory = {
     const directory = mkdtempSync(join(tmpdir(), "hawser-agents-migrate-"));
     return sqliteBackend(join(directory, "empty.db"), directory);
   },
+  v1: async () => {
+    const directory = mkdtempSync(join(tmpdir(), "hawser-agents-migrate-v1-"));
+    const file = join(directory, "v1.db");
+    cpSync(join(V1_STORES, "sqlite.db"), file);
+    return sqliteBackend(file, directory);
+  },
 };
 
-async function postgresBackend(): Promise<Backend> {
+async function restoreV1Dump(connectionString: string): Promise<void> {
+  const client = new pg.Client({ connectionString });
+  await client.connect();
+  try {
+    await client.query(readFileSync(join(V1_STORES, "postgres.sql"), "utf8"));
+  } finally {
+    await client.end();
+  }
+}
+
+async function postgresBackend(seed?: (connectionString: string) => Promise<void>): Promise<Backend> {
   const database = await createTestDatabase();
+  await seed?.(database.connectionString);
   const pool = new pg.Pool({ connectionString: database.connectionString });
   return {
     store: new PostgresStore(pool),
@@ -139,6 +187,9 @@ async function postgresBackend(): Promise<Backend> {
     },
     rows: async (sql) => (await pool.query(sql)).rows,
     contents: () => snapshotDatabase(pool),
+    catalog: async () => (await snapshotDatabase(pool)).catalog,
+    runTimes: async () => (await pool.query(`${POSTGRES_RUN_TIMES}${ORDERED_BY_RUN}`)).rows.map(runTimesOf),
+    clockMs: async () => Number((await pool.query(POSTGRES_CLOCK_MS)).rows[0].now_ms),
     version: async () => {
       const markers = (await pool.query("SELECT version FROM hawser_agents_schema")).rows;
       assert.equal(markers.length, 1, `${markers.length} schema marker rows`);
@@ -157,7 +208,8 @@ async function postgresBackend(): Promise<Backend> {
 const postgresFactory: BackendFactory = {
   name: "postgres",
   options: needsPostgres,
-  empty: postgresBackend,
+  empty: () => postgresBackend(),
+  v1: () => postgresBackend(restoreV1Dump),
 };
 
 async function withBackend(open: () => Promise<Backend>, work: (backend: Backend) => Promise<void>): Promise<void> {
@@ -175,8 +227,68 @@ function schemaNewer(error: unknown): true {
   return true;
 }
 
+async function keptV1Rows(backend: Backend): Promise<readonly (readonly unknown[])[]> {
+  return [await backend.rows(V1_RUN_COLUMNS), await backend.rows(V1_ENTRIES), await backend.rows(V1_TENANTS)];
+}
+
 function migrationContract(factory: BackendFactory): void {
-  test("empty store migrate creates the schema at version 1", () =>
+  test("migrate v1 to v2", () =>
+    withBackend(factory.v1, async (backend) => {
+      const before = await backend.contents();
+      const v1Rows = await keptV1Rows(backend);
+      const upgrade = { found: V1_SCHEMA_VERSION, target: SCHEMA_VERSION, steps: [UPGRADE_V1_STEP] };
+
+      assert.deepEqual(await backend.store.migrate({ dryRun: true }), { ...upgrade, applied: false });
+      assert.deepEqual(await backend.contents(), before);
+
+      const startedMs = await backend.clockMs();
+      const applied = await backend.store.migrate();
+      const finishedMs = await backend.clockMs();
+      const rerun = await backend.store.migrate();
+
+      assert.deepEqual(applied, { ...upgrade, applied: true });
+      assert.deepEqual(rerun.steps, []);
+      assert.equal(await backend.version(), SCHEMA_VERSION);
+      assert.deepEqual(await keptV1Rows(backend), v1Rows);
+      const times = await backend.runTimes();
+      const migratedAtMs = times[0]?.createdAtMs ?? Number.NaN;
+      assert.ok(startedMs <= migratedAtMs && migratedAtMs <= finishedMs, `${migratedAtMs} outside ${startedMs}..${finishedMs}`);
+      assert.deepEqual(
+        new Set(times.map(({ closed }) => closed)),
+        new Set([true, false]),
+        "fixture lacks an open or a closed run",
+      );
+      assert.deepEqual(
+        times,
+        times.map(({ closed }) => ({ closed, createdAtMs: migratedAtMs, closedAtMs: closed ? migratedAtMs : null })),
+      );
+    }));
+
+  test("migrated schema equals fresh", () =>
+    withBackend(factory.empty, (fresh) =>
+      withBackend(factory.v1, async (migrated) => {
+        await fresh.store.migrate();
+        await migrated.store.migrate();
+
+        assert.deepEqual(await migrated.catalog(), await fresh.catalog());
+      }),
+    ));
+
+  test("failed upgrade leaves v1", () =>
+    withBackend(factory.v1, async (backend) => {
+      await backend.rows("CREATE INDEX hawser_agents_runs_open ON hawser_agents_runs (run_id)");
+      const before = await backend.contents();
+
+      await assert.rejects(backend.store.migrate(), (error: unknown) => {
+        assert.ok(error instanceof Error && error.message.includes("hawser_agents_runs_open"), String(error));
+        return true;
+      });
+
+      assert.equal(await backend.version(), V1_SCHEMA_VERSION);
+      assert.deepEqual(await backend.contents(), before);
+    }));
+
+  test("empty store migrate creates the schema at the current version", () =>
     withBackend(factory.empty, async (backend) => {
       const report = await backend.store.migrate();
 
@@ -245,9 +357,84 @@ test("memory migrate reports the current schema", async () => {
   });
 });
 
+test("migration steps by found version", () => {
+  assert.deepEqual(migrationStepsFrom(EMPTY_SCHEMA_VERSION), [CREATE_SCHEMA_STEP]);
+  assert.deepEqual(migrationStepsFrom(V1_SCHEMA_VERSION), [UPGRADE_V1_STEP]);
+  assert.deepEqual(migrationStepsFrom(SCHEMA_VERSION), []);
+  assert.throws(() => migrationStepsFrom(NEWER_SCHEMA_VERSION), schemaNewer);
+  assert.throws(() => migrationStepsFrom(UNWRITTEN_SCHEMA_VERSION), RangeError);
+});
+
 for (const factory of [sqliteFactory, postgresFactory]) {
   describe(factory.name, factory.options, () => migrationContract(factory));
 }
+
+describe("postgres upgrade", needsPostgres, () => {
+  test("postgres upgrade keeps relfilenode", () =>
+    withBackend(postgresFactory.v1, async (backend) => {
+      const filenode = "SELECT pg_relation_filenode('hawser_agents_runs') AS filenode";
+      const before = await backend.rows(filenode);
+
+      await backend.store.migrate();
+
+      assert.deepEqual(await backend.rows(filenode), before);
+    }));
+
+  test("closing without closed_at violates the check on a migrated store", () =>
+    withBackend(postgresFactory.v1, async (backend) => {
+      await backend.store.migrate();
+
+      for (const breach of CLOSED_AT_BREACHES) {
+        await assert.rejects(backend.rows(`UPDATE hawser_agents_runs SET ${breach} WHERE NOT closed`), {
+          code: CHECK_VIOLATION_SQLSTATE,
+          constraint: CLOSED_AT_CHECK,
+        });
+      }
+      await assert.rejects(backend.rows("UPDATE hawser_agents_runs SET closed_at = NULL WHERE closed"), {
+        code: CHECK_VIOLATION_SQLSTATE,
+        constraint: CLOSED_AT_CHECK,
+      });
+    }));
+
+  test("postgres migrate fails fast while the app holds runs", () =>
+    withBackend(postgresFactory.v1, async (backend) => {
+      const app = new pg.Client({ connectionString: backend.bin.env[DSN_VARIABLE] });
+      await app.connect();
+      let bin: Exited;
+      let elapsedMs: number;
+      try {
+        await app.query("BEGIN");
+        await app.query("SELECT 1 FROM hawser_agents_runs LIMIT 1");
+        const startedMs = performance.now();
+        bin = await runNode(SOURCE_BIN, backend.bin);
+        elapsedMs = performance.now() - startedMs;
+      } finally {
+        await app.query("ROLLBACK");
+        await app.end();
+      }
+
+      assert.equal(bin.code, EXIT_FAILED, bin.output);
+      assert.ok(elapsedMs < LOCKED_MIGRATE_BUDGET_MS, `migrate waited ${elapsedMs} ms`);
+      assert.ok(
+        bin.output.includes(
+          `(SQLSTATE ${LOCK_NOT_AVAILABLE_SQLSTATE}): another session holds a lock: stop the app, then rerun migrate`,
+        ),
+        bin.output,
+      );
+      assert.equal(await backend.version(), V1_SCHEMA_VERSION);
+    }));
+
+  test("concurrent postgres migrates upgrade once", () =>
+    withBackend(postgresFactory.v1, async (backend) => {
+      const reports = await Promise.all([backend.store.migrate(), backend.store.migrate()]);
+
+      assert.deepEqual(
+        reports.map(({ steps }) => steps).sort((left, right) => left.length - right.length),
+        [[], [UPGRADE_V1_STEP]],
+      );
+      assert.equal(await backend.version(), SCHEMA_VERSION);
+    }));
+});
 
 describe("hawser-agents-migrate", () => {
   function deniedRoleDsn(): string {
@@ -353,7 +540,12 @@ describe("hawser-agents-migrate", () => {
     withBackend(sqliteFactory.empty, async (backend) => {
       const dryRun = await runNode(BUILT_BIN, { ...backend.bin, args: [...backend.bin.args, "--dry-run"] });
       assert.equal(dryRun.code, EXIT_DONE, dryRun.output);
-      assert.ok(dryRun.output.startsWith("schema version found: 0, target: 1\nstep: "), dryRun.output);
+      assert.ok(
+        dryRun.output.startsWith(
+          `schema version found: ${EMPTY_SCHEMA_VERSION}, target: ${SCHEMA_VERSION}\nstep: ${CREATE_SCHEMA_STEP}\n`,
+        ),
+        dryRun.output,
+      );
       assert.ok(dryRun.output.endsWith("dry run, nothing written\n"), dryRun.output);
       assert.equal(await backend.version(), EMPTY_SCHEMA_VERSION);
 

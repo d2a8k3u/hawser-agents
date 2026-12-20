@@ -8,6 +8,7 @@ import {
   migrationReport,
   migrationStepsFrom,
   requireCurrentSchema,
+  runIndexes,
   type MigrateOptions,
   type MigrationReport,
 } from "./schema-version.ts";
@@ -49,8 +50,14 @@ type Snapshot = {
 
 const MIGRATE_COMMAND = "hawser-agents-migrate --postgres-env <ENV_VAR_WITH_DSN>";
 
+const NOW_MS = "date_trunc('milliseconds', now())";
+const MIGRATE_LOCK_TIMEOUT = "2s";
+
 const LOCK_SCHEMA = "SELECT pg_advisory_xact_lock(hashtext('hawser_agents_schema'))";
-const CREATE_RUNS = `CREATE TABLE hawser_agents_runs (tenant text NOT NULL, run_id text NOT NULL, next_seq bigint NOT NULL, epoch bigint NOT NULL, journal_version smallint NOT NULL, closed boolean NOT NULL DEFAULT false, parent_run_id text NULL, parent_effect bigint NULL, PRIMARY KEY (tenant, run_id), ${PARENT_LINK_CHECK})`;
+const BOUND_MIGRATE_LOCK_WAIT = `SET LOCAL lock_timeout = '${MIGRATE_LOCK_TIMEOUT}'`;
+const CLOSED_AT_CHECK = "CONSTRAINT hawser_agents_runs_closed_at CHECK (closed = (closed_at IS NOT NULL))";
+const CREATE_RUNS = `CREATE TABLE hawser_agents_runs (tenant text NOT NULL, run_id text NOT NULL, next_seq bigint NOT NULL, epoch bigint NOT NULL, journal_version smallint NOT NULL, closed boolean NOT NULL DEFAULT false, parent_run_id text NULL, parent_effect bigint NULL, created_at timestamptz NOT NULL, closed_at timestamptz NULL, PRIMARY KEY (tenant, run_id), ${PARENT_LINK_CHECK}, ${CLOSED_AT_CHECK})`;
+const CREATE_RUN_INDEXES = runIndexes("NOT closed");
 const CREATE_ENTRIES =
   "CREATE TABLE hawser_agents_entries (seq integer NOT NULL, tenant text NOT NULL, run_id text NOT NULL, entry text NOT NULL, PRIMARY KEY (tenant, run_id, seq))";
 const CREATE_TENANTS =
@@ -59,7 +66,22 @@ const CREATE_SCHEMA_MARKER =
   "CREATE TABLE hawser_agents_schema (id boolean PRIMARY KEY DEFAULT true CHECK (id), version integer NOT NULL)";
 const MARK_SCHEMA_VERSION = `INSERT INTO hawser_agents_schema (version) VALUES (${SCHEMA_VERSION})`;
 
-const CREATE_SCHEMA_STEPS = [CREATE_RUNS, CREATE_ENTRIES, CREATE_TENANTS, CREATE_SCHEMA_MARKER, MARK_SCHEMA_VERSION];
+const CREATE_SCHEMA_STEPS = [
+  CREATE_RUNS,
+  ...CREATE_RUN_INDEXES,
+  CREATE_ENTRIES,
+  CREATE_TENANTS,
+  CREATE_SCHEMA_MARKER,
+  MARK_SCHEMA_VERSION,
+];
+const ADD_RUN_TIMES_STEPS = [
+  `ALTER TABLE hawser_agents_runs ADD COLUMN created_at timestamptz NOT NULL DEFAULT ${NOW_MS}, ADD COLUMN closed_at timestamptz DEFAULT ${NOW_MS}`,
+  "ALTER TABLE hawser_agents_runs ALTER COLUMN created_at DROP DEFAULT, ALTER COLUMN closed_at DROP DEFAULT",
+  "UPDATE hawser_agents_runs SET closed_at = NULL WHERE NOT closed",
+  `ALTER TABLE hawser_agents_runs ADD ${CLOSED_AT_CHECK}`,
+  ...CREATE_RUN_INDEXES,
+  `UPDATE hawser_agents_schema SET version = ${SCHEMA_VERSION}`,
+];
 const SELECT_SCHEMA_TABLES = "SELECT to_regclass('hawser_agents_schema') IS NOT NULL AS marked";
 const SELECT_SCHEMA_VERSION = "SELECT version FROM hawser_agents_schema";
 
@@ -74,8 +96,8 @@ WITH existing AS (
   WHERE $7::bigint IS NULL OR hawser_agents_tenants.open_runs < $7::bigint
   RETURNING 1
 ), run AS (
-  INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect)
-  SELECT $1, $2, $3::bigint, $4::bigint, $8::smallint, $9::boolean, $10::text, $11::bigint
+  INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect, created_at, closed_at)
+  SELECT $1, $2, $3::bigint, $4::bigint, $8::smallint, $9::boolean, $10::text, $11::bigint, ${NOW_MS}, CASE WHEN $9::boolean THEN ${NOW_MS} END
   WHERE NOT EXISTS (SELECT 1 FROM existing) AND ($9::boolean OR EXISTS (SELECT 1 FROM slot))
   RETURNING 1
 ), entries AS (
@@ -88,7 +110,7 @@ const APPEND_ENTRIES = `
 WITH tenant_lock AS (
   SELECT 1 FROM hawser_agents_tenants WHERE tenant = $1 AND $8 FOR UPDATE
 ), bump AS (
-  UPDATE hawser_agents_runs SET next_seq = $4, closed = $8
+  UPDATE hawser_agents_runs SET next_seq = $4, closed = $8, closed_at = CASE WHEN $8 THEN ${NOW_MS} ELSE closed_at END
   WHERE tenant = $1 AND run_id = $2 AND next_seq = $3 AND epoch = $5
     AND NOT closed
     AND (NOT $8 OR EXISTS (SELECT 1 FROM tenant_lock))
@@ -260,7 +282,8 @@ export class PostgresStore implements Store {
         const found = await lockedSchemaVersion(client);
         const steps = migrationStepsFrom(found);
         if (steps.length > 0) {
-          await applySteps(client, CREATE_SCHEMA_STEPS);
+          await client.query(BOUND_MIGRATE_LOCK_WAIT);
+          await applySteps(client, found === EMPTY_STORE_SCHEMA_VERSION ? CREATE_SCHEMA_STEPS : ADD_RUN_TIMES_STEPS);
         }
         return migrationReport(found, steps, steps.length > 0);
       });

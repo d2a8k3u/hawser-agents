@@ -31,6 +31,7 @@ import {
   isTransientDriverFailure,
   type PostgresPool,
 } from "../src/stores/postgres.ts";
+import { SCHEMA_VERSION } from "../src/stores/schema-version.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
 import { openJournalDatabase } from "../src/stores/sqlite-journal.ts";
 import { DEFAULT_TENANT as TENANT, type Journal, type Parent, type Store } from "../src/stores/store.ts";
@@ -38,12 +39,20 @@ import { Child } from "./child-process.ts";
 import { READY_SIGNAL as CREATE_SCHEMA_READY } from "./create-schema-child.ts";
 import { HALF_PARENT_LINK_UPDATES, PARENT_CHECK, SQLITE_PARENT_CHECK_VIOLATION } from "./parent-link.ts";
 import { createTestDatabase, needsPostgres, type TestDatabase } from "./pg.ts";
+import {
+  CLOSED_AT_BREACHES,
+  CLOSED_AT_CHECK,
+  POSTGRES_CLOCK_MS,
+  POSTGRES_RUN_TIMES,
+  SQLITE_RUN_TIMES,
+  runTimesOf,
+  type RunTimes,
+} from "./run-times.ts";
 
 const JOURNAL_VERSION = 0;
 const LARGEST_JOURNAL_VERSION = 32767;
-const SCHEMA_VERSION = 1;
 const EMPTY_SCHEMA_VERSION = 0;
-const NEWER_SCHEMA_VERSION = 2;
+const NEWER_SCHEMA_VERSION = SCHEMA_VERSION + 1;
 const UNWRITTEN_SCHEMA_VERSION = -1;
 const STORED_RUN = "stored-run";
 const ROOT = undefined;
@@ -406,6 +415,55 @@ function sqlJournalContract(connections: () => StoreConnections, tables: () => J
   });
 }
 
+type RunTimesInspector = {
+  times(runId: string): Promise<RunTimes>;
+  clockMs(): Promise<number>;
+};
+
+function assertWithin(valueMs: number | null, earliestMs: number, latestMs: number): void {
+  assert.ok(
+    valueMs !== null && earliestMs <= valueMs && valueMs <= latestMs,
+    `${String(valueMs)} outside ${earliestMs}..${latestMs}`,
+  );
+}
+
+function runTimesContract(connections: () => StoreConnections, inspector: () => RunTimesInspector): void {
+  test("writes stamp times and closed matches closed_at", async () => {
+    const [store] = connections();
+    const { times, clockMs } = inspector();
+    const runId = randomUUID();
+    const closedAtCreateRunId = randomUUID();
+    const startedMs = await clockMs();
+
+    await store.create(TENANT, runId, ["start"], JOURNAL_VERSION, false, ROOT);
+    await store.create(TENANT, closedAtCreateRunId, ["start", "end"], JOURNAL_VERSION, true, ROOT);
+    const createdMs = await clockMs();
+    const created = await times(runId);
+    await store.append(TENANT, runId, 1, 1, ["step"], false);
+    const appended = await times(runId);
+    const claimedEpoch = await store.claim(TENANT, runId, 1, 2);
+    const claimed = await times(runId);
+    await store.append(TENANT, runId, claimedEpoch, 2, ["end"], true);
+    const closedMs = await clockMs();
+    const closed = await times(runId);
+    const closedAtCreate = await times(closedAtCreateRunId);
+
+    for (const stamped of [created, appended, claimed, closed, closedAtCreate]) {
+      assert.equal(stamped.closed, stamped.closedAtMs !== null, JSON.stringify(stamped));
+      assert.ok(Number.isInteger(stamped.createdAtMs), `created_at ${stamped.createdAtMs} is not whole ms`);
+      assert.ok(stamped.closedAtMs === null || Number.isInteger(stamped.closedAtMs), `closed_at ${stamped.closedAtMs}`);
+    }
+    assertWithin(created.createdAtMs, startedMs, createdMs);
+    assert.equal(created.closedAtMs, null);
+    assert.deepEqual(appended, created);
+    assert.deepEqual(claimed, created);
+    assert.equal(closed.createdAtMs, created.createdAtMs);
+    assertWithin(closed.closedAtMs, createdMs, closedMs);
+    assertWithin(closedAtCreate.createdAtMs, startedMs, createdMs);
+    assert.equal(closedAtCreate.closedAtMs, closedAtCreate.createdAtMs);
+  });
+}
+
 test("sdk errors are named after their class", () => {
   const constructed: Readonly<Record<keyof typeof errors, HawserAgentsError>> = {
     HawserAgentsError: new errors.HawserAgentsError("message"),
@@ -490,6 +548,60 @@ describe("sqlite", () => {
           .map((row) => row["tenant"]),
     }),
   );
+
+  runTimesContract(
+    () => stores,
+    () => ({
+      times: async (runId) => {
+        const row = inspector.prepare(`${SQLITE_RUN_TIMES} WHERE tenant = ? AND run_id = ?`).get(TENANT, runId);
+        assert.ok(row !== undefined, `run ${runId} is not stored`);
+        return runTimesOf(row);
+      },
+      clockMs: async () => Date.now(),
+    }),
+  );
+
+  test("fresh store has v2 columns and indexes", async () => {
+    await stores[0].load(TENANT, STORED_RUN);
+
+    const timeColumns = inspector
+      .prepare(
+        "SELECT cid, name, type, \"notnull\", dflt_value, pk FROM pragma_table_xinfo('hawser_agents_runs') WHERE name IN ('created_at', 'closed_at') ORDER BY cid",
+      )
+      .all();
+    const indexes = inspector
+      .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name")
+      .all();
+
+    assert.deepEqual(
+      timeColumns.map((column) => ({ ...column })),
+      [
+        { cid: 8, name: "created_at", type: "INTEGER", notnull: 1, dflt_value: "0", pk: 0 },
+        { cid: 9, name: "closed_at", type: "INTEGER", notnull: 0, dflt_value: null, pk: 0 },
+      ],
+    );
+    assert.deepEqual(
+      indexes.map((index) => ({ ...index })),
+      [
+        {
+          name: "hawser_agents_runs_children",
+          sql: "CREATE INDEX hawser_agents_runs_children ON hawser_agents_runs (tenant, parent_run_id) WHERE parent_run_id IS NOT NULL",
+        },
+        {
+          name: "hawser_agents_runs_closed_roots",
+          sql: "CREATE INDEX hawser_agents_runs_closed_roots ON hawser_agents_runs (tenant, closed_at, run_id) WHERE parent_run_id IS NULL AND closed_at IS NOT NULL",
+        },
+        {
+          name: "hawser_agents_runs_open",
+          sql: "CREATE INDEX hawser_agents_runs_open ON hawser_agents_runs (tenant, run_id) WHERE closed = 0",
+        },
+        {
+          name: "hawser_agents_runs_roots",
+          sql: "CREATE INDEX hawser_agents_runs_roots ON hawser_agents_runs (tenant, run_id) WHERE parent_run_id IS NULL",
+        },
+      ],
+    );
+  });
 
   test("durability pragmas", () => {
     const database = openJournalDatabase(join(directory, "pragmas.db"));
@@ -772,6 +884,85 @@ describe("postgres", needsPostgres, () => {
       },
     }),
   );
+
+  runTimesContract(
+    () => stores,
+    () => ({
+      times: async (runId) => {
+        const row = (await inspector.query(`${POSTGRES_RUN_TIMES} WHERE tenant = $1 AND run_id = $2`, [TENANT, runId])).rows.at(0);
+        assert.ok(row !== undefined, `run ${runId} is not stored`);
+        return runTimesOf(row);
+      },
+      clockMs: async () => Number((await inspector.query(POSTGRES_CLOCK_MS)).rows[0].now_ms),
+    }),
+  );
+
+  test("fresh store has v2 columns, indexes and check", async () => {
+    const timeColumns = await inspector.query(
+      "SELECT column_name, ordinal_position, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = 'hawser_agents_runs' AND column_name IN ('created_at', 'closed_at') ORDER BY ordinal_position",
+    );
+    const indexes = await inspector.query(
+      "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'hawser_agents_runs' AND indexname <> 'hawser_agents_runs_pkey' ORDER BY indexname",
+    );
+    const check = await inspector.query(
+      "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conname = $1",
+      [CLOSED_AT_CHECK],
+    );
+
+    assert.deepEqual(timeColumns.rows, [
+      {
+        column_name: "created_at",
+        ordinal_position: 9,
+        data_type: "timestamp with time zone",
+        is_nullable: "NO",
+        column_default: null,
+      },
+      {
+        column_name: "closed_at",
+        ordinal_position: 10,
+        data_type: "timestamp with time zone",
+        is_nullable: "YES",
+        column_default: null,
+      },
+    ]);
+    assert.deepEqual(indexes.rows, [
+      {
+        indexname: "hawser_agents_runs_children",
+        indexdef:
+          "CREATE INDEX hawser_agents_runs_children ON public.hawser_agents_runs USING btree (tenant, parent_run_id) WHERE (parent_run_id IS NOT NULL)",
+      },
+      {
+        indexname: "hawser_agents_runs_closed_roots",
+        indexdef:
+          "CREATE INDEX hawser_agents_runs_closed_roots ON public.hawser_agents_runs USING btree (tenant, closed_at, run_id) WHERE ((parent_run_id IS NULL) AND (closed_at IS NOT NULL))",
+      },
+      {
+        indexname: "hawser_agents_runs_open",
+        indexdef: "CREATE INDEX hawser_agents_runs_open ON public.hawser_agents_runs USING btree (tenant, run_id) WHERE (NOT closed)",
+      },
+      {
+        indexname: "hawser_agents_runs_roots",
+        indexdef:
+          "CREATE INDEX hawser_agents_runs_roots ON public.hawser_agents_runs USING btree (tenant, run_id) WHERE (parent_run_id IS NULL)",
+      },
+    ]);
+    assert.deepEqual(check.rows, [{ definition: "CHECK ((closed = (closed_at IS NOT NULL)))" }]);
+  });
+
+  test("closing without closed_at violates the check", async () => {
+    const [store] = stores;
+    const runId = randomUUID();
+    await store.create(TENANT, runId, ["start"], JOURNAL_VERSION, false, ROOT);
+
+    for (const breach of CLOSED_AT_BREACHES) {
+      await assert.rejects(inspector.query(`UPDATE hawser_agents_runs SET ${breach} WHERE run_id = $1`, [runId]), {
+        code: CHECK_VIOLATION_SQLSTATE,
+        constraint: CLOSED_AT_CHECK,
+      });
+    }
+
+    assert.equal((await store.load(TENANT, runId))?.closed, false);
+  });
 
   test("synchronous_commit policy", async () => {
     const [durable] = stores;

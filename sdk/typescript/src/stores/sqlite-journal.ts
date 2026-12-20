@@ -11,6 +11,7 @@ import {
   migrationReport,
   migrationStepsFrom,
   requireCurrentSchema,
+  runIndexes,
   type MigrationReport,
 } from "./schema-version.ts";
 import type { AppendRequest, Failure, Reply, Request, WorkerSettings } from "./sqlite-protocol.ts";
@@ -28,23 +29,36 @@ const SET_BUSY_TIMEOUT = `PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`;
 const ENTER_WAL_MODE = "PRAGMA journal_mode = WAL";
 const SET_SYNCHRONOUS_FULL = "PRAGMA synchronous = FULL";
 
-const CREATE_RUNS = `CREATE TABLE hawser_agents_runs (tenant TEXT NOT NULL, run_id TEXT NOT NULL, next_seq INTEGER NOT NULL, epoch INTEGER NOT NULL, journal_version INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT ${OPEN}, parent_run_id TEXT NULL, parent_effect INTEGER NULL, PRIMARY KEY (tenant, run_id), ${PARENT_LINK_CHECK})`;
+const ADD_COLUMN_PLACEHOLDER_MS = 0;
+const CREATED_AT_COLUMN = `created_at INTEGER NOT NULL DEFAULT ${ADD_COLUMN_PLACEHOLDER_MS}`;
+const CLOSED_AT_COLUMN = "closed_at INTEGER NULL";
+const CREATE_RUNS = `CREATE TABLE hawser_agents_runs (tenant TEXT NOT NULL, run_id TEXT NOT NULL, next_seq INTEGER NOT NULL, epoch INTEGER NOT NULL, journal_version INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT ${OPEN}, parent_run_id TEXT NULL, parent_effect INTEGER NULL, ${CREATED_AT_COLUMN}, ${CLOSED_AT_COLUMN}, PRIMARY KEY (tenant, run_id), ${PARENT_LINK_CHECK})`;
+const CREATE_RUN_INDEXES = runIndexes(`closed = ${OPEN}`);
 const CREATE_ENTRIES =
   "CREATE TABLE hawser_agents_entries (tenant TEXT NOT NULL, run_id TEXT NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (tenant, run_id, seq))";
 const CREATE_TENANTS =
   "CREATE TABLE hawser_agents_tenants (tenant TEXT NOT NULL PRIMARY KEY, open_runs INTEGER NOT NULL CHECK (open_runs >= 0))";
 const MARK_SCHEMA_VERSION = `PRAGMA user_version = ${SCHEMA_VERSION}`;
 
-const CREATE_SCHEMA_STEPS = [CREATE_RUNS, CREATE_ENTRIES, CREATE_TENANTS, MARK_SCHEMA_VERSION];
+const CREATE_SCHEMA_STEPS = [CREATE_RUNS, ...CREATE_RUN_INDEXES, CREATE_ENTRIES, CREATE_TENANTS, MARK_SCHEMA_VERSION];
+
+const ADD_RUN_TIME_COLUMNS = [
+  `ALTER TABLE hawser_agents_runs ADD COLUMN ${CREATED_AT_COLUMN}`,
+  `ALTER TABLE hawser_agents_runs ADD COLUMN ${CLOSED_AT_COLUMN}`,
+];
+const STAMP_EXISTING_RUNS = `UPDATE hawser_agents_runs SET created_at = ?1, closed_at = CASE WHEN closed = ${CLOSED} THEN ?1 END`;
+const INDEX_RUNS_AND_MARK_SCHEMA_VERSION = [...CREATE_RUN_INDEXES, MARK_SCHEMA_VERSION];
 
 const SELECT_USER_VERSION = "PRAGMA user_version";
 const TAKE_TENANT_SLOT =
   "INSERT INTO hawser_agents_tenants (tenant, open_runs) VALUES (?1, 1) ON CONFLICT (tenant) DO UPDATE SET open_runs = open_runs + 1 WHERE ?2 IS NULL OR open_runs < ?2 RETURNING open_runs";
 const FREE_TENANT_SLOT = "UPDATE hawser_agents_tenants SET open_runs = open_runs - 1 WHERE tenant = ?";
 const INSERT_RUN =
-  "INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
+  "INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect, created_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING";
 const INSERT_ENTRY = "INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry) VALUES (?, ?, ?, ?)";
-const ADVANCE_RUN = `UPDATE hawser_agents_runs SET next_seq = ?, closed = ? WHERE tenant = ? AND run_id = ? AND next_seq = ? AND epoch = ? AND closed = ${OPEN}`;
+const OWNED_OPEN_RUN = `tenant = ? AND run_id = ? AND next_seq = ? AND epoch = ? AND closed = ${OPEN}`;
+const ADVANCE_RUN = `UPDATE hawser_agents_runs SET next_seq = ? WHERE ${OWNED_OPEN_RUN}`;
+const ADVANCE_AND_CLOSE_RUN = `UPDATE hawser_agents_runs SET next_seq = ?, closed = ${CLOSED}, closed_at = ? WHERE ${OWNED_OPEN_RUN}`;
 const CLAIM_RUN =
   "UPDATE hawser_agents_runs SET epoch = epoch + 1 WHERE tenant = ? AND run_id = ? AND epoch = ? AND next_seq = ? RETURNING epoch";
 const SELECT_RUN =
@@ -61,6 +75,7 @@ type Statements = {
   readonly insertRun: StatementSync;
   readonly insertEntry: StatementSync;
   readonly advanceRun: StatementSync;
+  readonly advanceAndCloseRun: StatementSync;
   readonly claimRun: StatementSync;
   readonly selectRun: StatementSync;
   readonly selectEntries: StatementSync;
@@ -155,6 +170,7 @@ function prepareStatements(database: DatabaseSync): Statements {
     insertRun: database.prepare(INSERT_RUN),
     insertEntry: database.prepare(INSERT_ENTRY),
     advanceRun: database.prepare(ADVANCE_RUN),
+    advanceAndCloseRun: database.prepare(ADVANCE_AND_CLOSE_RUN),
     claimRun: database.prepare(CLAIM_RUN),
     selectRun: database.prepare(SELECT_RUN),
     selectEntries: database.prepare(SELECT_ENTRIES),
@@ -186,8 +202,29 @@ function insertEntries(
   });
 }
 
-function appendRows(statements: Statements, { tenant, runId, epoch, seq, entries, closes }: AppendRequest): void {
-  const advanced = statements.advanceRun.run(seq + entries.length, closes ? CLOSED : OPEN, tenant, runId, seq, epoch);
+function addRunTimes(database: DatabaseSync, migratedAtMs: number): void {
+  applySteps(database, ADD_RUN_TIME_COLUMNS);
+  database.prepare(STAMP_EXISTING_RUNS).run(migratedAtMs);
+  applySteps(database, INDEX_RUNS_AND_MARK_SCHEMA_VERSION);
+}
+
+function migrateSchemaFrom(database: DatabaseSync, found: number): void {
+  if (found === EMPTY_STORE_SCHEMA_VERSION) {
+    applySteps(database, CREATE_SCHEMA_STEPS);
+  } else {
+    addRunTimes(database, Date.now());
+  }
+}
+
+function appendRows(
+  statements: Statements,
+  { tenant, runId, epoch, seq, entries, closes }: AppendRequest,
+  appendedAtMs: number,
+): void {
+  const nextSeq = seq + entries.length;
+  const advanced = closes
+    ? statements.advanceAndCloseRun.run(nextSeq, appendedAtMs, tenant, runId, seq, epoch)
+    : statements.advanceRun.run(nextSeq, tenant, runId, seq, epoch);
   if (Number(advanced.changes) === 0) {
     throw runConflict("append", runId);
   }
@@ -249,6 +286,7 @@ export class SqliteJournal {
   ): number {
     const statements = this.#onCurrentSchema();
     inTransaction(this.#connected(), "BEGIN IMMEDIATE", () => {
+      const createdAtMs = Date.now();
       const inserted = statements.insertRun.run(
         tenant,
         runId,
@@ -258,6 +296,8 @@ export class SqliteJournal {
         closes ? CLOSED : OPEN,
         parent?.runId ?? null,
         parent?.effect ?? null,
+        createdAtMs,
+        closes ? createdAtMs : null,
       );
       if (Number(inserted.changes) === 0) {
         throw runConflict("create", runId);
@@ -290,11 +330,12 @@ export class SqliteJournal {
   #appendBatch(batch: readonly AppendRequest[]): readonly (Failure | undefined)[] {
     const statements = this.#onCurrentSchema();
     const database = this.#connected();
-    return inTransaction(database, "BEGIN IMMEDIATE", () =>
-      batch.map((request) => {
+    return inTransaction(database, "BEGIN IMMEDIATE", () => {
+      const appendedAtMs = Date.now();
+      return batch.map((request) => {
         database.exec(SAVEPOINT_APPEND);
         try {
-          appendRows(statements, request);
+          appendRows(statements, request, appendedAtMs);
         } catch (error) {
           if (isBusyOrLocked(error)) {
             throw error;
@@ -305,8 +346,8 @@ export class SqliteJournal {
         }
         database.exec(RELEASE_APPEND);
         return undefined;
-      }),
-    );
+      });
+    });
   }
 
   #migrate(dryRun: boolean): MigrationReport {
@@ -319,7 +360,7 @@ export class SqliteJournal {
       const found = storedSchemaVersion(database);
       const steps = migrationStepsFrom(found);
       if (steps.length > 0) {
-        applySteps(database, CREATE_SCHEMA_STEPS);
+        migrateSchemaFrom(database, found);
       }
       return migrationReport(found, steps, steps.length > 0);
     });
