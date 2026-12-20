@@ -12,6 +12,8 @@ from hawser_agents.stores.contract import (
     Journal,
     MigrationReport,
     Parent,
+    RunQuery,
+    RunSummary,
     cap_reached,
     checked_tenant_run_cap,
     conflict,
@@ -26,6 +28,9 @@ from hawser_agents.stores.contract import (
     require_schema_version,
     require_whole_parent,
     run_action,
+    run_closure,
+    run_list_filters,
+    run_summary,
     unavailable,
 )
 
@@ -37,13 +42,34 @@ READ_COMMITTED_ISOLATION = "read committed"
 NON_READ_COMMITTED_ISOLATIONS = frozenset({"repeatable read", "serializable"})
 MIGRATE_COMMAND = "hawser-agents-migrate --postgres-env <ENV_VAR_WITH_DSN>"
 MIGRATE_ACTION = "migrate"
+LIST_RUNS_ACTION = "list_runs"
 
 MIGRATE_LOCK_TIMEOUT = "2s"
 BOUND_MIGRATE_LOCK_WAIT = f"SET LOCAL lock_timeout = '{MIGRATE_LOCK_TIMEOUT}'"
 NOW_MS = "date_trunc('milliseconds', now())"
 CLOSED_AT_CONSTRAINT = "hawser_agents_runs_closed_at"
 CLOSED_MATCHES_CLOSED_AT = "closed = (closed_at IS NOT NULL)"
-CREATE_RUNS_INDEXES = ";\n".join(create_runs_indexes(open_run="NOT closed"))
+OPEN_RUN = "NOT closed"
+CLOSED_RUN = "closed"
+CREATE_RUNS_INDEXES = ";\n".join(create_runs_indexes(open_run=OPEN_RUN))
+CLOSURE = run_closure(tenant_param="$1")
+LIST_RUNS = {
+    shape: f"""
+    SELECT run_id, closed, parent_run_id,
+        round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms,
+        round(extract(epoch FROM closed_at) * 1000)::bigint AS closed_at_ms
+    FROM {RUNS_TABLE}
+    WHERE tenant = $1{filters} AND run_id > $2
+    ORDER BY run_id LIMIT $3
+    """
+    for shape, filters in run_list_filters(OPEN_RUN, CLOSED_RUN).items()
+}
+SELECT_RUN_TREE = f"""
+WITH RECURSIVE start_runs (run_id) AS (SELECT $2::text), {CLOSURE}
+SELECT r.run_id FROM run_tree t
+JOIN {RUNS_TABLE} r ON r.tenant = t.tenant AND r.run_id = t.run_id
+ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id
+"""
 LOCK_SCHEMA = "SELECT pg_advisory_xact_lock(hashtext('hawser_agents_schema'))"
 MARKER_TABLE_EXISTS = "SELECT to_regclass('hawser_agents_schema') IS NOT NULL"
 SELECT_SCHEMA_VERSION = "SELECT version FROM hawser_agents_schema"
@@ -183,6 +209,8 @@ class Pool(Queries, Protocol):
     async def execute(self, query: str, *args: Any) -> str: ...
 
     async def fetchrow(self, query: str, *args: Any) -> Any: ...
+
+    async def fetch(self, query: str, *args: Any) -> Sequence[Any]: ...
 
 
 def is_transient(error: Exception) -> bool:
@@ -342,6 +370,30 @@ class PostgresStore:
         if claimed_epoch is None:
             raise conflict("claim", run_id)
         return int(claimed_epoch)
+
+    async def list_runs(self, tenant: str, query: RunQuery) -> tuple[RunSummary, ...]:
+        statement = LIST_RUNS[(query.state, query.root_only)]
+        page = (tenant, query.after or "", query.limit + 1)
+        with transient_failures_as_unavailable(LIST_RUNS_ACTION):
+            await self._require_usable(LIST_RUNS_ACTION)
+            rows = await self._pool.fetch(statement, *page)
+        return tuple(
+            run_summary(
+                row["run_id"],
+                row["closed"],
+                row["parent_run_id"],
+                row["created_at_ms"],
+                row["closed_at_ms"],
+            )
+            for row in rows
+        )
+
+    async def run_tree(self, tenant: str, run_id: str) -> tuple[str, ...] | None:
+        action = run_action("run_tree", run_id)
+        with transient_failures_as_unavailable(action):
+            await self._require_usable(action)
+            rows = await self._pool.fetch(SELECT_RUN_TREE, tenant, run_id)
+        return tuple(row["run_id"] for row in rows) or None
 
     async def append(
         self,

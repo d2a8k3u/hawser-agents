@@ -180,6 +180,10 @@ class RecordingPool:
         self._log.record(query, args)
         return await self._pool.fetchval(query, *args)
 
+    async def fetch(self, query: str, *args: Any) -> Sequence[Any]:
+        self._log.record(query, args)
+        return await self._pool.fetch(query, *args)
+
 
 @asynccontextmanager
 async def recorded_memory(

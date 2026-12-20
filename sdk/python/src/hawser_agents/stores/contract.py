@@ -1,7 +1,8 @@
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from datetime import UTC, datetime, timedelta
+from typing import Literal, Protocol, get_args, runtime_checkable
 
 from hawser_agents.errors import (
     JournalError,
@@ -31,28 +32,137 @@ UPGRADE_SCHEMA_STEPS = (
     ),
 )
 RUNS_TABLE = "hawser_agents_runs"
+OPEN_RUNS_INDEX = f"{RUNS_TABLE}_open"
+ROOT_RUN = "parent_run_id IS NULL"
+CHILD_RUN = "parent_run_id IS NOT NULL"
+DEFAULT_RUN_PAGE = 100
+MAX_RUN_PAGE = 1000
+EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+
+RunState = Literal["open", "closed", "all"]
+RUN_STATES: frozenset[str] = frozenset(get_args(RunState))
+RunShape = tuple[RunState, bool]
 
 
 def create_runs_indexes(open_run: str) -> tuple[str, ...]:
     return (
         (
-            f"CREATE INDEX {RUNS_TABLE}_open ON {RUNS_TABLE} (tenant, run_id) "
+            f"CREATE INDEX {OPEN_RUNS_INDEX} ON {RUNS_TABLE} (tenant, run_id) "
             f"WHERE {open_run}"
         ),
         (
             f"CREATE INDEX {RUNS_TABLE}_children ON {RUNS_TABLE} (tenant, parent_run_id) "
-            "WHERE parent_run_id IS NOT NULL"
+            f"WHERE {CHILD_RUN}"
         ),
         (
             f"CREATE INDEX {RUNS_TABLE}_roots ON {RUNS_TABLE} (tenant, run_id) "
-            "WHERE parent_run_id IS NULL"
+            f"WHERE {ROOT_RUN}"
         ),
         (
             f"CREATE INDEX {RUNS_TABLE}_closed_roots ON {RUNS_TABLE} "
             "(tenant, closed_at, run_id) "
-            "WHERE parent_run_id IS NULL AND closed_at IS NOT NULL"
+            f"WHERE {ROOT_RUN} AND closed_at IS NOT NULL"
         ),
     )
+
+
+def run_list_filters(open_run: str, closed_run: str) -> dict[RunShape, str]:
+    state_terms: dict[RunState, str] = {
+        "open": f" AND {open_run}",
+        "closed": f" AND {closed_run}",
+        "all": "",
+    }
+    return {
+        (state, root_only): state_term + (f" AND {ROOT_RUN}" if root_only else "")
+        for state, state_term in state_terms.items()
+        for root_only in (True, False)
+    }
+
+
+def run_closure(tenant_param: str) -> str:
+    return f"""
+    run_tree (tenant, root_run_id, run_id) AS (
+        SELECT tenant, run_id, run_id FROM {RUNS_TABLE}
+        WHERE tenant = {tenant_param} AND run_id IN (SELECT run_id FROM start_runs)
+        UNION
+        SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t
+        JOIN {RUNS_TABLE} c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id
+            AND c.{CHILD_RUN}
+    )"""
+
+
+@dataclass(frozen=True)
+class RunQuery:
+    state: RunState
+    root_only: bool
+    after: str | None
+    limit: int
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    run_id: str
+    closed: bool
+    parent_run_id: str | None
+    created_at: datetime
+    closed_at: datetime | None
+
+
+@dataclass(frozen=True)
+class RunPage:
+    runs: tuple[RunSummary, ...]
+    next_after: str | None
+
+
+def utc_from_ms(ms: int) -> datetime:
+    return EPOCH_UTC + timedelta(milliseconds=ms)
+
+
+def run_summary(
+    run_id: str,
+    closed: bool,
+    parent_run_id: str | None,
+    created_at_ms: int,
+    closed_at_ms: int | None,
+) -> RunSummary:
+    return RunSummary(
+        run_id=run_id,
+        closed=closed,
+        parent_run_id=parent_run_id,
+        created_at=utc_from_ms(created_at_ms),
+        closed_at=None if closed_at_ms is None else utc_from_ms(closed_at_ms),
+    )
+
+
+def run_query(
+    state: RunState, root_only: bool, after: str | None, limit: int
+) -> RunQuery:
+    if state not in RUN_STATES:
+        raise ValueError(f"state must be one of {sorted(RUN_STATES)}, got {state!r}")
+    is_whole_number = isinstance(limit, int) and not isinstance(limit, bool)
+    if not is_whole_number or not 1 <= limit <= MAX_RUN_PAGE:
+        raise ValueError(
+            f"limit must be a whole number from 1 to {MAX_RUN_PAGE}, got {limit!r}"
+        )
+    if after == "":
+        raise ValueError("after must be None or a run id, got an empty string")
+    return RunQuery(state, root_only, after, limit)
+
+
+def run_page(rows: Sequence[RunSummary], limit: int) -> RunPage:
+    if len(rows) <= limit:
+        return RunPage(tuple(rows), None)
+    kept = tuple(rows[:limit])
+    return RunPage(kept, kept[-1].run_id)
+
+
+@runtime_checkable
+class RunCatalog(Protocol):
+    async def list_runs(
+        self, tenant: str, query: RunQuery
+    ) -> tuple[RunSummary, ...]: ...
+
+    async def run_tree(self, tenant: str, run_id: str) -> tuple[str, ...] | None: ...
 
 
 @dataclass(frozen=True)

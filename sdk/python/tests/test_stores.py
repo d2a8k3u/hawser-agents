@@ -5,10 +5,9 @@ import sqlite3
 import subprocess
 import sys
 import uuid
-from contextlib import AbstractAsyncContextManager, closing
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import asyncpg
 import pytest
@@ -28,6 +27,7 @@ from store_harness import (
     UNWRITTEN_SCHEMA_VERSION,
     DurableBackend,
     OpenStores,
+    RecordingPool,
     StoreOperation,
     assert_recent,
     host_now_ms,
@@ -37,6 +37,7 @@ from store_harness import (
     open_sqlite_stores,
     query_sqlite,
     stored_ms,
+    trace_sqlite_statements,
 )
 from tracing_harness import instant
 
@@ -241,28 +242,6 @@ def write_sqlite_unchecked(path: Path, sql: str) -> None:
         connection.execute(sql)
 
 
-class RecordingPool:
-    def __init__(self, pool: asyncpg.Pool) -> None:
-        self._pool = pool
-        self.calls: list[str] = []
-
-    def acquire(self) -> AbstractAsyncContextManager[postgres_store.Connection]:
-        self.calls.append("acquire")
-        return self._pool.acquire()
-
-    async def execute(self, query: str, *args: Any) -> str:
-        self.calls.append(query)
-        return await self._pool.execute(query, *args)
-
-    async def fetchrow(self, query: str, *args: Any) -> Any:
-        self.calls.append(query)
-        return await self._pool.fetchrow(query, *args)
-
-    async def fetchval(self, query: str, *args: Any) -> Any:
-        self.calls.append(query)
-        return await self._pool.fetchval(query, *args)
-
-
 def test_create_load_round_trip_exact_bytes(
     open_stores: OpenStores, run_id: str
 ) -> None:
@@ -314,7 +293,7 @@ def test_journal_version_closed_and_parent_round_trip(
 
 async def stored_run_times(store: Store, run_id: str) -> RunTimes:
     if isinstance(store, InMemoryStore):
-        run = store._runs[(DEFAULT_TENANT, run_id)]
+        run = store._runs[DEFAULT_TENANT][run_id]
         closed, created_at, closed_at = run.closed, run.created_at_ms, run.closed_at_ms
     elif isinstance(store, SQLiteStore):
         with closing(sqlite3.connect(store._path)) as connection:
@@ -868,15 +847,7 @@ def entry_of_utf8_bytes(size_bytes: int) -> str:
 def count_append_commits(
     sqlite_path: Path, monkeypatch: pytest.MonkeyPatch, appended: list[str]
 ) -> int:
-    statements: list[str] = []
-    connect_durable = sqlite_store.connect_durable
-
-    def traced_connect(path: str) -> sqlite3.Connection:
-        connection = connect_durable(path)
-        connection.set_trace_callback(statements.append)
-        return connection
-
-    monkeypatch.setattr(sqlite_store, "connect_durable", traced_connect)
+    statements = trace_sqlite_statements(monkeypatch)
     run_ids = [uuid.uuid4().hex for _ in appended]
 
     async def scenario() -> int:

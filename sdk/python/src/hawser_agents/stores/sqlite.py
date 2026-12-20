@@ -14,6 +14,7 @@ from typing import TypeVar
 from hawser_agents.errors import RunConflict
 from hawser_agents.stores.contract import (
     INITIAL_EPOCH,
+    OPEN_RUNS_INDEX,
     PARENT_CONSTRAINT,
     RUNS_TABLE,
     SCHEMA_VERSION,
@@ -21,6 +22,9 @@ from hawser_agents.stores.contract import (
     Journal,
     MigrationReport,
     Parent,
+    RunQuery,
+    RunState,
+    RunSummary,
     cap_reached,
     checked_tenant_run_cap,
     conflict,
@@ -35,6 +39,9 @@ from hawser_agents.stores.contract import (
     require_schema_version,
     require_whole_parent,
     run_action,
+    run_closure,
+    run_list_filters,
+    run_summary,
     unavailable,
 )
 
@@ -58,7 +65,33 @@ TRANSIENT_RESULT_CODES = BUSY_RESULT_CODES | frozenset(
 RECORD_SCHEMA_VERSION = f"PRAGMA user_version = {SCHEMA_VERSION}"
 CREATED_AT_COLUMN = "created_at INTEGER NOT NULL DEFAULT 0"
 CLOSED_AT_COLUMN = "closed_at INTEGER NULL"
-CREATE_RUNS_INDEXES = create_runs_indexes(open_run="closed = 0")
+OPEN_RUN = "closed = 0"
+CLOSED_RUN = "closed = 1"
+CREATE_RUNS_INDEXES = create_runs_indexes(open_run=OPEN_RUN)
+CLOSURE = run_closure(tenant_param="?1")
+
+
+def list_runs_statement(state: RunState, filters: str) -> str:
+    index_hint = f" INDEXED BY {OPEN_RUNS_INDEX}" if state == "open" else ""
+    return f"""
+    SELECT run_id, closed, parent_run_id, created_at, closed_at
+    FROM {RUNS_TABLE}{index_hint}
+    WHERE tenant = ?1{filters} AND run_id > ?2
+    ORDER BY run_id LIMIT ?3
+    """
+
+
+LIST_RUNS = {
+    (state, root_only): list_runs_statement(state, filters)
+    for (state, root_only), filters in run_list_filters(OPEN_RUN, CLOSED_RUN).items()
+}
+SELECT_RUN_TREE = f"""
+WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), {CLOSURE}
+SELECT r.run_id FROM run_tree t
+CROSS JOIN {RUNS_TABLE} r
+WHERE r.tenant = t.tenant AND r.run_id = t.run_id
+ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id
+"""
 CREATE_SCHEMA = (
     f"""
     CREATE TABLE {RUNS_TABLE} (
@@ -152,6 +185,7 @@ RELEASE_APPEND = "RELEASE hawser_agents_append"
 APPEND = "append"
 CREATE_SCHEMA_ACTION = "create_schema"
 MIGRATE_ACTION = "migrate"
+LIST_RUNS_ACTION = "list_runs"
 
 Result = TypeVar("Result")
 AppendFailure = RunConflict | sqlite3.Error
@@ -381,6 +415,24 @@ def _load(connection: sqlite3.Connection, tenant: str, run_id: str) -> Journal |
     return Journal(entries, epoch, journal_version, bool(closed), parent)
 
 
+def _list_runs(
+    connection: sqlite3.Connection, tenant: str, query: RunQuery
+) -> tuple[RunSummary, ...]:
+    statement = LIST_RUNS[(query.state, query.root_only)]
+    rows = connection.execute(statement, (tenant, query.after or "", query.limit + 1))
+    return tuple(
+        run_summary(run_id, bool(closed), parent_run_id, created_at_ms, closed_at_ms)
+        for run_id, closed, parent_run_id, created_at_ms, closed_at_ms in rows
+    )
+
+
+def _run_tree(
+    connection: sqlite3.Connection, tenant: str, run_id: str
+) -> tuple[str, ...] | None:
+    rows = connection.execute(SELECT_RUN_TREE, (tenant, run_id)).fetchall()
+    return tuple(member for (member,) in rows) or None
+
+
 def _claim(
     connection: sqlite3.Connection, tenant: str, run_id: str, epoch: int, length: int
 ) -> int:
@@ -528,6 +580,14 @@ class SQLiteStore:
     async def claim(self, tenant: str, run_id: str, epoch: int, length: int) -> int:
         work = partial(_claim, tenant=tenant, run_id=run_id, epoch=epoch, length=length)
         return await self._on_store_thread(run_action("claim", run_id), work)
+
+    async def list_runs(self, tenant: str, query: RunQuery) -> tuple[RunSummary, ...]:
+        work = partial(_list_runs, tenant=tenant, query=query)
+        return await self._on_store_thread(LIST_RUNS_ACTION, work)
+
+    async def run_tree(self, tenant: str, run_id: str) -> tuple[str, ...] | None:
+        work = partial(_run_tree, tenant=tenant, run_id=run_id)
+        return await self._on_store_thread(run_action("run_tree", run_id), work)
 
     async def append(
         self,

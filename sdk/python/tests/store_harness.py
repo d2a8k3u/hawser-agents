@@ -8,23 +8,29 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import asyncpg
+import pytest
 from crash_child import SchemaStore, StoreLocation
 
 from hawser_agents.stores import (
     InMemoryStore,
     Journal,
+    Parent,
     PostgresStore,
     SQLiteStore,
     Store,
 )
+from hawser_agents.stores import postgres as postgres_store
+from hawser_agents.stores import sqlite as sqlite_store
 from hawser_agents.stores.contract import SCHEMA_VERSION as STORE_SCHEMA_VERSION
+from hawser_agents.stores.contract import RunCatalog
 from postgres_database import run_on_server
 
 ENTRY_SIZE_CHARS = 4096
+CHILD_EFFECT = 0
 JOURNAL_VERSION = 0
 NEXT_JOURNAL_VERSION = 1
 NS_PER_MS = 1_000_000
@@ -270,6 +276,83 @@ class DurableBackend:
 
 def single_spaced(value: object) -> object:
     return " ".join(value.split()) if isinstance(value, str) else value
+
+
+class RecordingPool:
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+        self.calls: list[str] = []
+
+    def acquire(self) -> AbstractAsyncContextManager[postgres_store.Connection]:
+        self.calls.append("acquire")
+        return self._pool.acquire()
+
+    async def execute(self, query: str, *args: Any) -> str:
+        self.calls.append(query)
+        return await self._pool.execute(query, *args)
+
+    async def fetchrow(self, query: str, *args: Any) -> Any:
+        self.calls.append(query)
+        return await self._pool.fetchrow(query, *args)
+
+    async def fetchval(self, query: str, *args: Any) -> Any:
+        self.calls.append(query)
+        return await self._pool.fetchval(query, *args)
+
+    async def fetch(self, query: str, *args: Any) -> Sequence[Any]:
+        self.calls.append(query)
+        return await self._pool.fetch(query, *args)
+
+
+def trace_sqlite_statements(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    statements: list[str] = []
+    connect_durable = sqlite_store.connect_durable
+
+    def traced_connect(path: str) -> sqlite3.Connection:
+        connection = connect_durable(path)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(sqlite_store, "connect_durable", traced_connect)
+    return statements
+
+
+@asynccontextmanager
+async def open_counted_catalog(
+    location: StoreLocation, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[tuple[Store, RunCatalog, list[str]]]:
+    if location.kind == "sqlite":
+        statements = trace_sqlite_statements(monkeypatch)
+        store = SQLiteStore(location.address)
+        try:
+            yield store, store, statements
+        finally:
+            await store.close()
+        return
+    async with open_postgres_pool(location.address) as pool:
+        recording = RecordingPool(pool)
+        postgres = PostgresStore(recording)
+        await postgres.create_schema()
+        yield postgres, postgres, recording.calls
+
+
+def as_catalog(store: Store) -> RunCatalog:
+    assert isinstance(store, RunCatalog), store
+    return store
+
+
+async def create_run(
+    store: Store,
+    tenant: str,
+    run_id: str,
+    *,
+    parent_run_id: str | None = None,
+    closes: bool = False,
+) -> None:
+    parent = None if parent_run_id is None else Parent(parent_run_id, CHILD_EFFECT)
+    await store.create(
+        tenant, run_id, (NEXT_ENTRY,), JOURNAL_VERSION, closes=closes, parent=parent
+    )
 
 
 def copy_v1_sqlite_store(path: StorePath) -> DurableBackend:
