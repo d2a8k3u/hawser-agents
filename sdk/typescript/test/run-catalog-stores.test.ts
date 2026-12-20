@@ -74,6 +74,12 @@ const BLOCKED_DELETE_BUDGET_MS = 3000;
 const CONCURRENT_TREES = 50;
 const CONCURRENT_BATCH = 10;
 const CONTESTED_TREE = 25;
+const LOCK_WAIT_POLL_MS = 5;
+const LOCK_WAIT_DEADLINE_MS = 3000;
+const SKIP_LOCKED_WAIT_MS = 2000;
+const BLOCKED = "blocked";
+const COUNT_LOCK_WAITS =
+  "SELECT count(*) AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
 
 type Catalog = Store & RunCatalog;
 
@@ -1130,6 +1136,57 @@ describe("postgres", needsPostgres, () => {
       await storedCount("SELECT count(*) AS stored FROM hawser_agents_entries WHERE tenant = $1", tenant),
       0,
     );
+  });
+
+  async function untilASessionWaitsOnALock(): Promise<void> {
+    const deadline = Date.now() + LOCK_WAIT_DEADLINE_MS;
+    while (Number((await pool.query(COUNT_LOCK_WAITS)).rows[0].waiting) === 0) {
+      assert.ok(Date.now() < deadline, "no session waited on a row lock");
+      await delay(LOCK_WAIT_POLL_MS);
+    }
+  }
+
+  test("delete of a tree another transaction erases is false", async () => {
+    const tenant = randomUUID();
+    await createTree(store, tenant, "contested");
+    const eraser = await pool.connect();
+    try {
+      await eraser.query("BEGIN");
+      await eraser.query("DELETE FROM hawser_agents_entries WHERE tenant = $1", [tenant]);
+      await eraser.query("DELETE FROM hawser_agents_runs WHERE tenant = $1", [tenant]);
+      const deleting = store.deleteTree(tenant, "contested-root");
+      await untilASessionWaitsOnALock();
+      await eraser.query("COMMIT");
+
+      assert.equal(await deleting, false);
+    } finally {
+      eraser.release(true);
+    }
+  });
+
+  test("purge skips a root another transaction holds", async () => {
+    const tenant = randomUUID();
+    await createTree(store, tenant, "held");
+    await createTree(store, tenant, "free");
+    const closedBeforeMs = (await databaseClockMs()) + FAR_FUTURE_MS;
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM hawser_agents_runs WHERE tenant = $1 AND run_id = $2 FOR UPDATE", [
+        tenant,
+        "held-root",
+      ]);
+
+      const purged = await Promise.race([
+        store.purgeClosed(tenant, closedBeforeMs, undefined, PAGE),
+        delay(SKIP_LOCKED_WAIT_MS, BLOCKED, { ref: false }),
+      ]);
+
+      assert.deepEqual(purged, { deleted: 1, nextAfter: undefined });
+    } finally {
+      holder.release(true);
+    }
+    assert.deepEqual(await listedIds(store, tenant, "all", true), ["held-root"]);
   });
 
   test("list takes one statement", async () => {
