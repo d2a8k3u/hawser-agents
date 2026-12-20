@@ -15,7 +15,8 @@ Every error derives from `HawserAgentsError`. Python raises them; TypeScript rej
 | `ApprovalNotPending` | `approve` or `deny` for a call id that is not waiting. | Read the pending approvals from the latest result. |
 | `RunConflict` | `run` with an existing run id, or another process took over the run while this one was writing. | Use a new run id. If the run is owned elsewhere, stop working on it here. |
 | `RunCancelled` | TypeScript only: the `signal` passed to the call aborted; `runId` says which run. | Call `resume` to continue. |
-| `RunNotFound` | `resume`, `approve`, `deny`, `get`, `close_run` or `tree_run_ids` with a run id that does not exist for this tenant. | Check the id, the tenant and the store. |
+| `RunNotFound` | `resume`, `approve`, `deny`, `get`, `close_run`, `tree_run_ids` or `delete_tree` with a run id that does not exist for this tenant. | Check the id, the tenant and the store. |
+| `RunNotDeletable` | `delete_tree` on a tree that has an open run (`reason` is `open_run` and `run_id` is the open run) or on a child run (`reason` is `child_run`). | Close the open run with `close_run` and delete again, or delete from the root run. Nothing was deleted. |
 | `InvalidTenant` | The tenant is not 1 to 128 characters of `A-Z a-z 0-9 . _ -`. | Fix the tenant. Nothing was written. |
 | `TenantRunCap` | The tenant already holds as many unfinished runs as its cap allows. | Finish or close some runs, or raise the cap. Nothing was written. |
 | `AgentMismatch` | The run used tools or MCP servers this agent does not have. | Resume with an agent that has every tool and server the run used. |
@@ -33,7 +34,7 @@ Every error derives from `HawserAgentsError`. Python raises them; TypeScript rej
 
 ## Invalid arguments
 
-Arguments that are wrong in themselves are rejected when you construct the object, with the language's own errors rather than a `HawserAgentsError`:
+Arguments that are wrong in themselves are rejected when you construct the object or make the call, with the language's own errors rather than a `HawserAgentsError`:
 
-- Python raises `ValueError` or `TypeError`: a non-positive `tool_timeout_s`, `max_in_flight` below 1, a `tenant_run_cap` below 1 or not an integer, an invalid MCP server name or URL, a `capture_content` that is not a bool, an unsupported tool annotation, a `fallback_scan_max_rows` below 1, and memory calls outside their size limits.
-- TypeScript throws `RangeError` or `TypeError`: a non-positive `toolTimeoutS` or `maxInFlight`, a `tenantRunCap` below 1 or not an integer, an invalid MCP server name or URL, a `captureContent` that is not a boolean, an invalid `actor`, a `fallbackScanMaxRows` below 1, and memory calls outside their size limits.
+- Python raises `ValueError` or `TypeError`: a non-positive `tool_timeout_s`, `max_in_flight` below 1, a `tenant_run_cap` below 1 or not an integer, an invalid MCP server name or URL, a `capture_content` that is not a bool, an unsupported tool annotation, a `fallback_scan_max_rows` below 1, a `list_runs` with an unknown `state`, a `limit` outside 1 to 1000 or an empty `after`, a `purge_runs` with a `closed_before` that has no timezone or a `batch_size` outside 1 to 1000, and memory calls outside their size limits.
+- TypeScript throws `RangeError` or `TypeError`: a non-positive `toolTimeoutS` or `maxInFlight`, a `tenantRunCap` below 1 or not an integer, an invalid MCP server name or URL, a `captureContent` that is not a boolean, an invalid `actor`, a `fallbackScanMaxRows` below 1, a `listRuns` with an unknown `state`, a `limit` outside 1 to 1000 or an empty `after`, a `purgeRuns` with an invalid `closedBefore` date or a `batchSize` outside 1 to 1000, and memory calls outside their size limits.
