@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Python logs `run_stopped` at WARNING when a run stops with `handoff_limit` or `step_failed`, before the INFO event of that name. Alerting on WARNING now sees those runs.
+- TypeScript provider calls have a connect limit of 5 s (`connectTimeoutS`), where the fixed limit was 10 s. Raise `connectTimeoutS` on networks where connecting is slow.
+- TypeScript `McpHttp` has a connect limit of 10 s (`connectTimeoutS`); it had none.
+- TypeScript `Providers.close()` closes the HTTP connections, like `aclose()` in Python.
+- TypeScript `Agent` and `Workflow` `close()` also close the `Providers` the SDK created for them, as Python already did.
+- TypeScript `https` provider and `McpHttp` calls honour `HTTPS_PROXY` and `NO_PROXY` without `NODE_USE_ENV_PROXY`.
+- TypeScript `http` calls (loopback only) are never sent through a proxy, also with `NODE_USE_ENV_PROXY` set.
+- TypeScript rejects a provider API key that ends in a newline or contains a DEL character with `StartError` at check time.
+
+Unfinished runs resume on this version without changes.
+
 ## 0.1.2 (2026-12-20)
 
 The READMEs on PyPI and npm show how to resume and approve a run, and the TypeScript quickstart tool declares its `query` parameter, so the model is told to send it. The SDKs are unchanged, so unfinished runs of 0.1.1 resume on 0.1.2.

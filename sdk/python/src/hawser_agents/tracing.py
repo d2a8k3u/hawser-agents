@@ -116,17 +116,6 @@ def run_event_record(
     if event_type == HISTORY_TRIMMED:
         fields: LogFields = {"run_id": run_id, "tenant": tenant, "seq": seq}
         return LogRecord(logging.INFO, event_type, fields)
-    if event_type == RUN_STOPPED and event.get("reason") == HANDOFF_LIMIT:
-        stopped: LogFields = {"run_id": run_id, "tenant": tenant, "seq": seq}
-        return LogRecord(logging.INFO, HANDOFF_LIMIT, stopped)
-    if event_type == RUN_STOPPED and event.get("reason") == STEP_FAILED:
-        failed: LogFields = {
-            "run_id": run_id,
-            "tenant": tenant,
-            "seq": seq,
-            "step": doc_string(event.get("step"), "run_stopped.step"),
-        }
-        return LogRecord(logging.INFO, STEP_FAILED, failed)
     if event_type in (RUN_STOPPED, RUN_SUSPENDED):
         return _halt_record(event, event_type, run_id, tenant, seq)
     if event_type == TOOL_DENIED:
@@ -177,6 +166,29 @@ def redaction_failure_record(
         "pointer": failed_pointer,
     }
     return LogRecord(logging.WARNING, REDACTION_FAILED, fields)
+
+
+def handoff_limit_record(event: Event, run_id: str, tenant: str) -> LogRecord | None:
+    if event.get("type") != RUN_STOPPED or event.get("reason") != HANDOFF_LIMIT:
+        return None
+    fields: LogFields = {
+        "run_id": run_id,
+        "tenant": tenant,
+        "seq": doc_count(event.get("seq"), "run_stopped.seq"),
+    }
+    return LogRecord(logging.INFO, HANDOFF_LIMIT, fields)
+
+
+def step_failed_record(event: Event, run_id: str, tenant: str) -> LogRecord | None:
+    if event.get("type") != RUN_STOPPED or event.get("reason") != STEP_FAILED:
+        return None
+    fields: LogFields = {
+        "run_id": run_id,
+        "tenant": tenant,
+        "seq": doc_count(event.get("seq"), "run_stopped.seq"),
+        "step": doc_string(event.get("step"), "run_stopped.step"),
+    }
+    return LogRecord(logging.INFO, STEP_FAILED, fields)
 
 
 def _next_attempt_record(
@@ -417,6 +429,12 @@ class RunTracing:
                 )
                 if redaction is not None:
                     log_event(redaction)
+            for stop in (
+                handoff_limit_record(event, self._run_id, self._tenant),
+                step_failed_record(event, self._run_id, self._tenant),
+            ):
+                if stop is not None:
+                    log_event(stop)
             failure_class = pending_failure_class(event, failure_class)
             failed_pointer = pending_failed_pointer(event, failed_pointer)
 

@@ -29,7 +29,7 @@ import { Providers } from "./providers.ts";
 import type { RunResult } from "./result.ts";
 import { startRun } from "./runner.ts";
 import type { WorkflowSetup } from "./tree-wiring.ts";
-import { TreeRuns, type RunOptions } from "./runs.ts";
+import { ownProviders, TreeRuns, type RunOptions } from "./runs.ts";
 import { InMemoryStore } from "./stores/in-memory.ts";
 import type { Store } from "./stores/store.ts";
 import type { Tool } from "./tool.ts";
@@ -246,7 +246,7 @@ export class Workflow extends TreeRuns {
     const definition = workflows[workflow];
     const agents = new FileAgents(file, wiring);
     const tools = new Map(wiring.tools.map((spec) => [spec.name, spec]));
-    return new Workflow({
+    const root = new Workflow({
       ...wiring.host,
       name: workflow,
       steps: definition.steps.map((step) => fileStep(step, agents, tools)),
@@ -258,6 +258,10 @@ export class Workflow extends TreeRuns {
       store: wiring.store,
       mcp: fileServers(wiring.mcp, definition.mcp_servers),
     });
+    if (options.providers === undefined) {
+      ownProviders(root, wiring.providers);
+    }
+    return root;
   }
 
   async run(input: unknown, { runId = newRunId(), tenant, memoryNamespace, signal }: RunOptions = {}): Promise<RunResult> {

@@ -116,9 +116,9 @@ The guides cover both SDKs, with Python and TypeScript examples side by side:
 - Names are `camelCase` here and `snake_case` there. `SqliteStore` is `SQLiteStore` there, `closeRun` is `close_run` and `close()` is `aclose()`.
 - Tools take a JSON schema; Python builds it from type hints. Tools are async functions that receive `ctx.signal`, so there is no thread pool and no `syncToolThreads`.
 - Cancel with an `AbortSignal`, which rejects with `RunCancelled`, or by leaving a `for await` loop over `stream`. Python cancels the awaiting task.
-- Python has a provider and an `McpHttp` connect timeout and `Providers.aclose()`; there is none here.
+- `connectTimeoutS` is `connect_timeout_s` there, and `Providers.close()` is `Providers.aclose()`. Here a connect timeout is one budget for DNS, TCP, a proxy tunnel and TLS; Python gives TCP and TLS each `connect_timeout_s`. TypeScript reads only `HTTPS_PROXY` and `NO_PROXY`; Python also reads `ALL_PROXY` and the operating system's proxy settings.
 - `McpHttp` and `McpStdio` are functions here and classes there.
-- Logs go to `diagnostics_channel` here and through `logging` there. When a run stops with `handoff_limit` or `step_failed`, TypeScript publishes that event in addition to `run_stopped`, while Python logs only that event.
+- Logs go to `diagnostics_channel` here and through `logging` there. When a run stops with `handoff_limit` or `step_failed`, both SDKs emit `run_stopped` as well as that event.
 - Steps, `Memory` and `PostgresMemory` take option objects here and positional and keyword arguments there: `new Memory({ name, adapter, embed })` is `Memory("notes", adapter, embed=embed)`, and `whenCase` is `case`, which is reserved in JavaScript.
 - Memory calls outside their limits reject with `RangeError` here and raise `ValueError` there. `PostgresMemory` takes a `pg` pool here and an `asyncpg.Pool` there.
 - The migrate command is `npx hawser-agents-migrate` here and `hawser-agents-migrate` there.

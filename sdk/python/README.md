@@ -113,9 +113,9 @@ The guides cover both SDKs, with Python and TypeScript examples side by side:
 - Names are `snake_case` here and `camelCase` there. `SQLiteStore` is `SqliteStore` there, `close_run` is `closeRun` and `aclose()` is `close()`.
 - Tools are decorated functions whose schema comes from the type hints; TypeScript tools take a JSON schema. Plain `def` tools run on the agent's thread pool, sized by `sync_tool_threads`, which TypeScript does not have.
 - Cancel with asyncio: cancel the task or leave the `stream()` loop. TypeScript takes an `AbortSignal` and rejects with `RunCancelled`, and its tools receive `ctx.signal`.
-- `ProviderConfig.connect_timeout_s`, `McpHttp.connect_timeout_s` and `Providers.aclose()` exist only here.
+- `connect_timeout_s` is `connectTimeoutS` there, and `Providers.aclose()` is `Providers.close()`. A TypeScript connect timeout is one budget for DNS, TCP, a proxy tunnel and TLS; here TCP and TLS each get `connect_timeout_s`. Python also reads `ALL_PROXY` and the operating system's proxy settings; TypeScript reads only `HTTPS_PROXY` and `NO_PROXY`.
 - `McpHttp` and `McpStdio` are classes here and functions there.
-- Logs go through `logging` here and to `diagnostics_channel` there. When a run stops with `handoff_limit` or `step_failed`, Python logs only that event, while TypeScript also publishes `run_stopped`.
+- Logs go through `logging` here and to `diagnostics_channel` there. When a run stops with `handoff_limit` or `step_failed`, both SDKs emit `run_stopped` as well as that event.
 - Steps, `Memory` and `PostgresMemory` take positional and keyword arguments here and option objects there: `Memory("notes", adapter, embed=embed)` is `new Memory({ name, adapter, embed })`, and `case` is `whenCase`, because `case` is reserved in JavaScript.
 - Memory calls outside their limits raise `ValueError` here and `RangeError` there. `PostgresMemory` takes an `asyncpg.Pool` here and a `pg` pool there.
 - The migrate command is `hawser-agents-migrate` here and `npx hawser-agents-migrate` there.

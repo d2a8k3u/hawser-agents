@@ -1,24 +1,29 @@
 import { afterEach, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
-import { inspect } from "node:util";
+import { fileURLToPath } from "node:url";
+import { inspect, promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ModelCall, ProviderName } from "../src/core.ts";
 import { CoreDefect, MissingApiKey, StartError } from "../src/errors.ts";
+import { HttpPool, type PostRequest } from "../src/http-pool.ts";
 import {
   Providers,
   type CallOptions,
   type Clock,
   type HttpReply,
   type ModelResult,
+  type ProviderConfig,
   type StreamBatchSink,
+  type TransportFailure,
 } from "../src/providers.ts";
 import { MAX_SSE_EVENT_BYTES } from "../src/stream.ts";
 import { FIXED_NOW_MS } from "./agent-helpers.ts";
@@ -29,6 +34,10 @@ import {
   type Script,
   type SseFixtureEvent,
 } from "./fake-provider.ts";
+import { startProxy, type LoopbackProxy } from "./loopback-proxy.ts";
+import { clearProxyEnv } from "./proxy-env.ts";
+
+clearProxyEnv();
 
 const API_KEY = "sk-canary-7f3a";
 const FIXED_RANDOM = 4_242;
@@ -108,23 +117,100 @@ async function fake(t: TestContext, options: Parameters<typeof startFakeProvider
   return provider;
 }
 
+async function proxy(t: TestContext, mode: Parameters<typeof startProxy>[0]): Promise<LoopbackProxy> {
+  const started = await startProxy(mode);
+  t.after(() => started.close());
+  return started;
+}
+
 type CheckedRun = {
   call(effect: ModelCall, timeoutS?: number, options?: CallOptions): Promise<ModelResult>;
+  close(): Promise<void>;
 };
 
 function checkedProviders(
   provider: ProviderName,
   baseUrl: string,
   options: { maxInFlight?: number; clock?: Clock } = {},
+  limits: Pick<ProviderConfig, "connectTimeoutS" | "timeoutS"> = {},
 ): CheckedRun {
-  const providers = new Providers({ [provider]: { baseUrl, apiKey: API_KEY }, clock: fakeClock(), ...options });
+  const providers = new Providers({
+    [provider]: { baseUrl, apiKey: API_KEY, ...limits },
+    clock: fakeClock(),
+    ...options,
+  });
   const endpoints = providers.check([provider]);
-  return { call: (effect, timeoutS, callOptions) => providers.call(endpoints, effect, timeoutS, callOptions) };
+  return {
+    call: (effect, timeoutS, callOptions) => providers.call(endpoints, effect, timeoutS, callOptions),
+    close: () => providers.close(),
+  };
+}
+
+function builtUnderProxyEnv<Built>(env: Readonly<Record<string, string>>, build: () => Built): Built {
+  Object.assign(process.env, env);
+  try {
+    return build();
+  } finally {
+    clearProxyEnv();
+  }
 }
 
 function httpOf(result: ModelResult): HttpReply {
   assert.ok("http" in result, `expected an http result, got ${JSON.stringify(result)}`);
   return result.http;
+}
+
+const OBSERVATION_TIMEOUT_MS = 2_000;
+const OBSERVATION_POLL_MS = 5;
+
+async function until(seen: () => boolean): Promise<void> {
+  const deadline = performance.now() + OBSERVATION_TIMEOUT_MS;
+  while (!seen()) {
+    assert.ok(performance.now() < deadline, "the awaited observation never happened");
+    await sleep(OBSERVATION_POLL_MS);
+  }
+}
+
+const FAILS_WITHIN_MS = 500;
+const NODE_TIMER_RESOLUTION_MS = 1;
+
+async function timedFailure(run: CheckedRun): Promise<{ readonly result: ModelResult; readonly elapsedMs: number }> {
+  const started = performance.now();
+  const result = await run.call(modelCall("openai"));
+  return { result, elapsedMs: performance.now() - started };
+}
+
+function assertFailedAt(
+  { result, elapsedMs }: Awaited<ReturnType<typeof timedFailure>>,
+  failure: TransportFailure,
+  limitMs: number,
+  name: string,
+): void {
+  assert.deepEqual(result, { failure, random: FIXED_RANDOM }, name);
+  assert.ok(
+    elapsedMs > limitMs - NODE_TIMER_RESOLUTION_MS && elapsedMs < limitMs + FAILS_WITHIN_MS,
+    `${name} took ${elapsedMs} ms`,
+  );
+}
+
+const TLS_CERT_PATH = fileURLToPath(new URL("./fixtures/tls/localhost-cert.pem", import.meta.url));
+const TLS_KEY_PATH = fileURLToPath(new URL("./fixtures/tls/localhost-key.pem", import.meta.url));
+const TLS_CHILD_PATH = fileURLToPath(new URL("./tls-child.ts", import.meta.url));
+const CHILD_START_ENV_VARS = ["NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY"];
+const TLS_CHILD_BUDGET_MS = 15_000;
+const execFileSettled = promisify(execFile);
+
+async function tlsChildOutcomes(baseUrl: string, calls: number, env: Readonly<Record<string, string>>): Promise<unknown> {
+  const inherited = { ...process.env };
+  for (const name of CHILD_START_ENV_VARS) {
+    delete inherited[name];
+  }
+  const { stdout } = await execFileSettled(process.execPath, [TLS_CHILD_PATH, baseUrl, API_KEY, String(calls)], {
+    env: { ...inherited, ...env },
+    timeout: TLS_CHILD_BUDGET_MS,
+    killSignal: "SIGKILL",
+  });
+  return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
 }
 
 for (const provider of PROVIDERS) {
@@ -227,6 +313,7 @@ test("api key that is no header value rejected at check, key absent from message
   const cases: readonly [ProviderName, string][] = [
     ["openai", "sk-canary\n7f3a"],
     ["anthropic", "sk-canary-Ā7f3a"],
+    ["openai", "sk-canary-7f3a\n"],
   ];
   for (const [provider, apiKey] of cases) {
     const providers = new Providers({ [provider]: { baseUrl: "https://api.example.com", apiKey } });
@@ -265,6 +352,8 @@ test("api key stays out of serialized providers", () => {
   assert.ok(!inspect(providers, { showHidden: true, depth: null }).includes(API_KEY));
 });
 
+const LONGEST_CONNECT_TIMEOUT_S = 2_147_483;
+
 test("invalid limits rejected at construction", () => {
   const cases: readonly [string, () => Providers][] = [
     ["maxInFlight 0", () => new Providers({ maxInFlight: 0 })],
@@ -276,6 +365,32 @@ test("invalid limits rejected at construction", () => {
   for (const [name, construct] of cases) {
     assert.throws(construct, RangeError, name);
   }
+  for (const connectTimeoutS of [0, LONGEST_CONNECT_TIMEOUT_S + 1]) {
+    assert.throws(
+      () => new Providers({ openai: { connectTimeoutS } }),
+      (error: unknown) =>
+        error instanceof RangeError &&
+        error.message ===
+          `providers.openai.connectTimeoutS must be a positive number of seconds up to ${LONGEST_CONNECT_TIMEOUT_S}`,
+      `connectTimeoutS ${connectTimeoutS}`,
+    );
+  }
+  assert.doesNotThrow(() => new Providers({ openai: { connectTimeoutS: LONGEST_CONNECT_TIMEOUT_S } }));
+});
+
+test("invalid proxy variable is a start error without its value", () => {
+  const password = "p#ss";
+
+  const failure = (() => {
+    try {
+      return new HttpPool(1, { https_proxy: `http://u:${password}@127.0.0.1:1` });
+    } catch (thrown) {
+      return thrown;
+    }
+  })();
+
+  assert.ok(failure instanceof StartError, inspect(failure));
+  assert.ok(!inspect(failure, { depth: null }).includes(password));
 });
 
 test("redirect not followed", async (t) => {
@@ -366,10 +481,14 @@ test("content-encoded reply is never inflated", async (t) => {
       { failure: "connection", random: FIXED_RANDOM },
     ],
     [
-      "500",
+      "500 stays raw",
       modelCall("openai"),
       { status: 500, headers: STACKED_GZIP, bodyBytes: STACKED_GZIP_OVER_CAP },
-      { failure: "too_large", random: FIXED_RANDOM },
+      {
+        http: { status: 500, headers: {}, body: new TextDecoder().decode(STACKED_GZIP_OVER_CAP) },
+        now_ms: FIXED_NOW_MS,
+        random: FIXED_RANDOM,
+      },
     ],
     [
       "identity in any case",
@@ -443,14 +562,229 @@ test("response headers filtered lowercase", async (t) => {
   assert.deepEqual(httpOf(result).headers, { "retry-after": "2", "retry-after-ms": "1500", "x-should-retry": "true" });
 });
 
+test("duplicate retry-after joined", async (t) => {
+  const server = await fake(t, { replies: [{ body: "{}", headers: { "retry-after": ["1", "2"] } }] });
+
+  const result = await checkedProviders("openai", server.url).call(modelCall("openai"));
+
+  assert.deepEqual(httpOf(result).headers, { "retry-after": "1, 2" });
+});
+
+const SLOW_REPLY_MS = 600;
+const SHORT_CONNECT_TIMEOUT_S = 0.2;
+const STALL_CONNECT_TIMEOUT_S = 0.3;
+const STALL_CONNECT_TIMEOUT_MS = 300;
+const LONG_TIMEOUT_S = 30;
+
+test("connect stall over https is a connection failure within connectTimeoutS", async (t) => {
+  const silent = await proxy(t, "silent");
+  const stalled = checkedProviders(
+    "openai",
+    `https://127.0.0.1:${silent.port}`,
+    {},
+    { connectTimeoutS: STALL_CONNECT_TIMEOUT_S, timeoutS: LONG_TIMEOUT_S },
+  );
+
+  assertFailedAt(await timedFailure(stalled), "connection", STALL_CONNECT_TIMEOUT_MS, "tls stall");
+});
+
+test("reply slower than connectTimeoutS on fresh and reused socket succeeds", async (t) => {
+  const server = await fake(t, { replies: [{ body: "{}" }], delayMs: SLOW_REPLY_MS });
+  const providers = checkedProviders("openai", server.url, {}, { connectTimeoutS: SHORT_CONNECT_TIMEOUT_S });
+
+  const fresh = await providers.call(modelCall("openai"));
+  const reused = await providers.call(modelCall("openai"));
+
+  assert.deepEqual([httpOf(fresh).status, httpOf(reused).status], [200, 200]);
+  assert.equal(server.connections, 1);
+});
+
+const SEQUENTIAL_CALLS = 20;
+
+test("sequential calls share one keep-alive connection", async (t) => {
+  const server = await fake(t, { replies: [{ body: "{}" }] });
+  const providers = checkedProviders("openai", server.url);
+
+  for (let call = 0; call < SEQUENTIAL_CALLS; call += 1) {
+    await providers.call(modelCall("openai"));
+  }
+
+  assert.deepEqual([server.requests.length, server.connections], [SEQUENTIAL_CALLS, 1]);
+});
+
+test("tls child: direct, proxied, untrusted, cleartext", async (t) => {
+  const tls = { key: readFileSync(TLS_KEY_PATH), cert: readFileSync(TLS_CERT_PATH) };
+  const origin = await fake(t, { replies: [{ body: "{}" }], delayMs: SLOW_REPLY_MS, tls });
+  const originTarget = `127.0.0.1:${origin.port}`;
+  const trusted = { NODE_EXTRA_CA_CERTS: TLS_CERT_PATH };
+
+  await t.test("direct", async () => {
+    assert.deepEqual(await tlsChildOutcomes(origin.url, 2, trusted), [200, 200]);
+    assert.equal(origin.connections, 1);
+  });
+
+  await t.test("proxied", async (proxiedCase) => {
+    const tunnel = await proxy(proxiedCase, "tunnel");
+
+    const outcomes = await tlsChildOutcomes(origin.url, 1, { ...trusted, HTTPS_PROXY: tunnel.url });
+
+    assert.deepEqual([outcomes, tunnel.connectTargets], [[200], [originTarget]]);
+  });
+
+  await t.test("untrusted", async (untrustedCase) => {
+    const tunnel = await proxy(untrustedCase, "tunnel");
+
+    const outcomes = await tlsChildOutcomes(origin.url, 1, { HTTPS_PROXY: tunnel.url });
+
+    assert.deepEqual([outcomes, tunnel.connectTargets], [["connection"], [originTarget]]);
+  });
+
+  await t.test("cleartext", async (cleartextCase) => {
+    const silent = await proxy(cleartextCase, "silent");
+    const cleartextOrigin = await fake(cleartextCase, { replies: [{ body: "{}" }] });
+
+    const outcomes = await tlsChildOutcomes(cleartextOrigin.url, 1, {
+      NODE_USE_ENV_PROXY: "1",
+      HTTP_PROXY: silent.url,
+      http_proxy: silent.url,
+    });
+
+    assert.deepEqual([outcomes, silent.connections], [[200], 0]);
+    assert.equal(cleartextOrigin.requests[0].headers.authorization, `Bearer ${API_KEY}`);
+  });
+});
+
+test("proxy tunnel stall", async (t) => {
+  const stalledOrigin = await proxy(t, "silent");
+  const tunnel = await proxy(t, "tunnel");
+  const silent = await proxy(t, "silent");
+  const cases: readonly (readonly [string, LoopbackProxy, number, number, TransportFailure, number])[] = [
+    ["tunnel stalls past the connect limit", tunnel, STALL_CONNECT_TIMEOUT_S, LONG_TIMEOUT_S, "connection", 300],
+    ["tunnel stalls past the total deadline", tunnel, LONG_TIMEOUT_S, 0.5, "timeout", 500],
+    ["proxy never answers CONNECT", silent, 6, LONG_TIMEOUT_S, "connection", 6_000],
+  ];
+  for (const [name, through, connectTimeoutS, timeoutS, failure, limitMs] of cases) {
+    const providers = builtUnderProxyEnv({ HTTPS_PROXY: through.url }, () =>
+      checkedProviders("openai", `https://127.0.0.1:${stalledOrigin.port}`, {}, { connectTimeoutS, timeoutS }),
+    );
+    const proxiedBefore = through.connections;
+
+    assertFailedAt(await timedFailure(providers), failure, limitMs, name);
+    assert.equal(through.connections, proxiedBefore + 1, `${name}: the call did not go through the proxy`);
+  }
+});
+
+test("proxy variable without a scheme is an http proxy, as in Python", async (t) => {
+  const stalledOrigin = await proxy(t, "silent");
+  const tunnel = await proxy(t, "tunnel");
+  const providers = builtUnderProxyEnv({ HTTPS_PROXY: `127.0.0.1:${tunnel.port}` }, () =>
+    checkedProviders("openai", `https://127.0.0.1:${stalledOrigin.port}`, {}, {
+      connectTimeoutS: STALL_CONNECT_TIMEOUT_S,
+      timeoutS: LONG_TIMEOUT_S,
+    }),
+  );
+
+  const result = await providers.call(modelCall("openai"));
+
+  assert.deepEqual(
+    [result, tunnel.connectTargets],
+    [{ failure: "connection", random: FIXED_RANDOM }, [`127.0.0.1:${stalledOrigin.port}`]],
+  );
+});
+
+test("host in NO_PROXY bypasses HTTPS_PROXY", async (t) => {
+  const stalledOrigin = await proxy(t, "silent");
+  const tunnel = await proxy(t, "tunnel");
+  const providers = builtUnderProxyEnv({ HTTPS_PROXY: tunnel.url, NO_PROXY: "127.0.0.1" }, () =>
+    checkedProviders("openai", `https://127.0.0.1:${stalledOrigin.port}`, {}, {
+      connectTimeoutS: STALL_CONNECT_TIMEOUT_S,
+      timeoutS: LONG_TIMEOUT_S,
+    }),
+  );
+
+  const result = await providers.call(modelCall("openai"));
+
+  assert.deepEqual(
+    [result, tunnel.connections, stalledOrigin.connections],
+    [{ failure: "connection", random: FIXED_RANDOM }, 0, 1],
+  );
+});
+
+test("env proxy never carries cleartext http", async (t) => {
+  const silent = await proxy(t, "silent");
+  const server = await fake(t, { replies: [{ body: "{}" }] });
+  const providers = builtUnderProxyEnv({ HTTP_PROXY: silent.url, http_proxy: silent.url }, () =>
+    checkedProviders("openai", server.url),
+  );
+
+  const result = await providers.call(modelCall("openai"));
+
+  assert.deepEqual([httpOf(result).status, silent.connections], [200, 0]);
+  assert.equal(server.requests[0].headers.authorization, `Bearer ${API_KEY}`);
+});
+
+test("close drops pooled sockets", async (t) => {
+  const server = await fake(t, { replies: [{ body: "{}" }] });
+  const providers = checkedProviders("openai", server.url);
+  await providers.call(modelCall("openai"));
+
+  await providers.close();
+  await until(() => server.closedConnections === 1);
+  const reopened = await providers.call(modelCall("openai"));
+  await providers.close();
+
+  assert.deepEqual([httpOf(reopened).status, server.connections], [200, 2]);
+});
+
+const IDLE_HINT: Readonly<Record<string, string>> = { "keep-alive": "timeout=2" };
+const OUTLIVES_IDLE_HINT_MS = 1_500;
+const PAST_IDLE_HINT_MS = 1_300;
+
+test("idle pooled socket expires, active call outlives idle limit", async (t) => {
+  const server = await fake(t, {
+    replies: [
+      { body: "{}", headers: IDLE_HINT },
+      { body: "{}", headers: IDLE_HINT, delayMs: OUTLIVES_IDLE_HINT_MS },
+      { body: "{}", headers: IDLE_HINT },
+    ],
+  });
+  const providers = checkedProviders("openai", server.url);
+
+  const first = await providers.call(modelCall("openai"));
+  const active = await providers.call(modelCall("openai"));
+  const connectionsWhileReused = server.connections;
+  await sleep(PAST_IDLE_HINT_MS);
+  const afterIdle = await providers.call(modelCall("openai"));
+
+  assert.deepEqual([first, active, afterIdle].map((result) => httpOf(result).status), [200, 200, 200]);
+  assert.deepEqual([connectionsWhileReused, server.connections], [1, 2]);
+});
+
+const SINK_DEFECT = new Error("sink defect");
+
+test("sink failure after the deadline passed is rethrown, not a timeout", async (t) => {
+  const server = await fake(t, {
+    replies: [{ events: Array<SseFixtureEvent>(PAUSED_STREAM_EVENTS).fill(SSE_CHUNK), eventIntervalMs: 0 }],
+  });
+  const failingSink: StreamBatchSink = async () => {
+    await sleep(STREAM_TIMEOUT_S * 1_000 + 100);
+    throw SINK_DEFECT;
+  };
+
+  await assert.rejects(
+    checkedProviders("openai", server.url).call(streamedCall(), STREAM_TIMEOUT_S, { onStream: failingSink }),
+    (error) => error === SINK_DEFECT,
+  );
+});
+
 test("in-flight cap fifo", async (t) => {
   const server = await fake(t, { replies: [{ body: "{}" }], delayMs: 100 });
   const providers = checkedProviders("openai", server.url, { maxInFlight: 4 });
-  const started: Promise<number>[] = [];
-  const realFetch = globalThis.fetch;
-  t.mock.method(globalThis, "fetch", (input: Request) => {
-    started.push(input.clone().json().then((body: { n: number }) => body.n));
-    return realFetch(input);
+  const started: number[] = [];
+  const realPost = HttpPool.prototype.post;
+  t.mock.method(HttpPool.prototype, "post", function (this: HttpPool, url: URL, request: PostRequest) {
+    started.push((JSON.parse(request.body) as { n: number }).n);
+    return realPost.call(this, url, request);
   });
   const submitted = Array.from({ length: 20 }, (_, n) => n);
 

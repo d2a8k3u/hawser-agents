@@ -1,3 +1,4 @@
+import type { Providers } from "./providers.ts";
 import type { RunResult } from "./result.ts";
 import { closeRun, decideRun, readRun, resumeRun, treeRunIds } from "./runner.ts";
 import { closeServers, type RunRoot } from "./tree-wiring.ts";
@@ -54,5 +55,12 @@ export class TreeRuns {
 
   async close(): Promise<void> {
     await closeServers(this.#root);
+    await OWNED_PROVIDERS.get(this)?.close();
   }
+}
+
+const OWNED_PROVIDERS = new WeakMap<TreeRuns, Providers>();
+
+export function ownProviders(runs: TreeRuns, providers: Providers): void {
+  OWNED_PROVIDERS.set(runs, providers);
 }

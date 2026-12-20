@@ -403,6 +403,34 @@ def span_named(spans: tuple[ReadableSpan, ...], name: str) -> ReadableSpan:
     return span
 
 
+def test_step_failed_logs_run_stopped_warning_then_info() -> None:
+    with drafting() as fake, captured_logs() as records:
+        flow = Workflow(
+            "flow",
+            [
+                agent_step("draft", writer(fake), output="/draft/text"),
+                tool_step("loud", broken, input="/draft"),
+            ],
+        )
+        result = asyncio.run(flow.run("write", run_id=RUN_ID))
+
+    stops = [
+        (
+            record.getMessage(),
+            record.levelno,
+            record.__dict__.get("reason"),
+            record.__dict__.get("step"),
+        )
+        for record in records
+        if record.getMessage() in ("run_stopped", "step_failed")
+    ]
+    assert result.reason == "step_failed"
+    assert stops == [
+        ("run_stopped", logging.WARNING, "step_failed", None),
+        ("step_failed", logging.INFO, None, "loud"),
+    ]
+
+
 def test_workflow_traces_one_tree_and_logs_the_failed_step() -> None:
     tracer, exporter = recording_tracer()
 
