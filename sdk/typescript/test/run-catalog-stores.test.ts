@@ -41,6 +41,7 @@ const SQLITE_PRIMARY_KEY_INDEX = "sqlite_autoindex_hawser_agents_runs_1";
 const POSTGRES_PRIMARY_KEY_INDEX = "hawser_agents_runs_pkey";
 const ROOTS_INDEX = "hawser_agents_runs_roots";
 const OPEN_INDEX = "hawser_agents_runs_open";
+const ANALYZED_TENANTS = 300;
 
 type Catalog = Store & RunCatalog;
 
@@ -399,6 +400,33 @@ describe("sqlite statements", () => {
       const indexRangeOnly = new RegExp(`^SEARCH hawser_agents_runs USING INDEX ${index} \\(tenant=\\? AND run_id>\\?\\)$`);
       assert.match(plan, indexRangeOnly, `${shape.join(" ")}: ${plan}`);
     }
+  });
+
+  test("tree plan reads run rows by key", (t) => {
+    const { journal, file } = openJournal(t);
+    const tenant = randomUUID();
+    for (let position = 0; position < ANALYZED_TENANTS; position += 1) {
+      seed(journal, randomUUID());
+    }
+    seed(journal, tenant);
+    const inspector = new DatabaseSync(file);
+    t.after(() => inspector.close());
+    inspector.exec("ANALYZE");
+
+    const queries = t.mock.method(StatementSync.prototype, "all");
+    journal.perform({ op: "runTree", tenant, runId: "open-root" });
+    const [call] = queries.mock.calls;
+    queries.mock.restore();
+    assert.ok(call !== undefined && call.this instanceof StatementSync);
+    const steps = inspector
+      .prepare(`EXPLAIN QUERY PLAN ${call.this.sourceSQL}`)
+      .all(...call.arguments)
+      .map(({ detail }) => String(detail));
+    const runReads = steps.filter((step) => step.includes("hawser_agents_runs"));
+
+    assert.ok(runReads.length > 0, steps.join("\n"));
+    assert.ok(runReads.every((step) => step.startsWith("SEARCH ")), steps.join("\n"));
+    assert.ok(!steps.some((step) => step.includes("AUTOMATIC")), steps.join("\n"));
   });
 });
 

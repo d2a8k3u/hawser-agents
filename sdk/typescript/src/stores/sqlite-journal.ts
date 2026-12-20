@@ -80,7 +80,7 @@ const RUN_STATE_INDEXES: Readonly<Record<RunState, string>> = {
 };
 const CLOSURE =
   "run_tree (tenant, root_run_id, run_id) AS (SELECT tenant, run_id, run_id FROM hawser_agents_runs WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM start_runs) UNION SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t JOIN hawser_agents_runs c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id AND c.parent_run_id IS NOT NULL)";
-const SELECT_TREE = `WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), ${CLOSURE} SELECT r.run_id FROM run_tree t JOIN hawser_agents_runs r ON r.tenant = t.tenant AND r.run_id = t.run_id ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
+const SELECT_TREE = `WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), ${CLOSURE} SELECT r.run_id FROM run_tree t CROSS JOIN hawser_agents_runs r WHERE r.tenant = t.tenant AND r.run_id = t.run_id ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
 
 function listRunsText(state: RunState, rootOnly: boolean): string {
   const terms = ["tenant = ?", ...RUN_STATE_TERMS[state], ...(rootOnly ? ROOT_TERMS : []), "run_id > ?"];
