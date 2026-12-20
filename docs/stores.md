@@ -113,7 +113,7 @@ Close only runs whose process is gone. `close_run` takes ownership of the run, a
 
 ## List, delete and purge runs
 
-`Agent` and `Workflow` list the runs of a tenant, delete a run with everything below it, and purge old runs in bulk. All three work on `InMemoryStore`, `SQLiteStore` and `PostgresStore`; a custom `Store` raises `TypeError`.
+`Agent` and `Workflow` list the runs of a tenant, delete a run with everything below it, and purge old runs in bulk. All three work on `InMemoryStore`, `SQLiteStore` and `PostgresStore`; a custom `Store` raises `TypeError`. They cover every run of the tenant in the store, whichever agent started it.
 
 `list_runs` (`listRuns`) returns a `RunPage`: its `runs` are `RunSummary` values with `run_id`, `closed`, `parent_run_id`, `created_at` and `closed_at` (`runId`, `parentRunId`, `createdAt` and `closedAt` as `Date` in TypeScript; the parent id and `closed_at` are empty when there is none), and `next_after` (`nextAfter`) is empty on the last page. Pass it as `after` to get the next page.
 
@@ -158,13 +158,13 @@ export async function closeOldOpenRuns(agent: Agent, tenant: string, oldestToKee
 
 As with `close_run`, close only runs whose process is gone.
 
-`delete_tree(run_id, tenant=...)` (`deleteTree(runId, { tenant })`) deletes a root run and every run below it in one transaction. Pass the id of a root run or of an orphan.
+`delete_tree(run_id, tenant=...)` (`deleteTree(runId, { tenant })`) deletes a root run and every run below it in one transaction. Pass the id of a root run or of an orphan. Delete a tree only when the process that ran it is gone: a process that still works on a closed tree can start a child run after the delete, and that open run is left as an orphan.
 
 - An unknown run id, or one of another tenant, raises `RunNotFound`.
 - A tree with an open run raises `RunNotDeletable` with `reason` `open_run`; its `run_id` (`runId`) is the open run. Close it with `close_run`, then delete again.
 - A child run raises `RunNotDeletable` with `reason` `child_run`. Delete from its root.
 
-`purge_runs(closed_before, tenant=..., batch_size=...)` (`purgeRuns(closedBefore, { tenant, batchSize, signal })`) deletes every tree whose runs were all closed before the cutoff and returns the number of trees deleted. It works on one tenant at a time, so loop over your tenants. It looks at root runs only: an orphan is never purged, remove it with `delete_tree`. Each batch of `batch_size` trees is one transaction, 50 by default and up to 1000. Batches that finished stay deleted if a call fails or `signal` aborts; call it again to continue. Python needs a timezone-aware `datetime` for the cutoff, TypeScript a `Date`.
+`purge_runs(closed_before, tenant=..., batch_size=...)` (`purgeRuns(closedBefore, { tenant, batchSize, signal })`) deletes every tree whose runs were all closed before the cutoff and returns the number of trees deleted. It works on one tenant at a time, so loop over your tenants. Like `delete_tree`, run it only for trees whose process is gone. It looks at root runs only: an orphan is never purged, remove it with `delete_tree`. Each batch of `batch_size` trees is one transaction, 50 by default and up to 1000. Batches that finished stay deleted if a call fails or `signal` aborts; call it again to continue. Python needs a timezone-aware `datetime` for the cutoff, TypeScript a `Date`.
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -205,6 +205,7 @@ The package installs the command `hawser-agents-migrate`; in a TypeScript projec
 2. Preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
 3. Migrate: `hawser-agents-migrate --sqlite <path>`.
 4. Start the new release.
+5. Close the runs the old release left open. List them with `list_runs(state="open", root_only=False)` and close each abandoned one with `close_run`, as in [List, delete and purge runs](#list-delete-and-purge-runs). Only close runs whose process is gone.
 
 The migration locks the runs table. Postgres gives up after 2 s of waiting for the lock with SQLSTATE `55P03` and the message `stop the app, then rerun migrate`; SQLite gives up after 5 s. Postgres holds the lock for about 6 s per million rows (an estimate). On SQLite the migration first runs `VACUUM`, which rewrites the database file and needs free disk space for a copy of it; if it fails, the store stays at version 1 and you can run the command again.
 
