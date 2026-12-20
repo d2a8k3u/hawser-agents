@@ -1,8 +1,6 @@
 import asyncio
 import json
 import sqlite3
-import subprocess
-import sys
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from pathlib import Path
@@ -19,6 +17,8 @@ from crash_child import (
     deterministic_providers,
     executed_keys,
     recorded_tools,
+    release,
+    spawned_children,
 )
 from fake_provider import FakeProvider
 from store_harness import (
@@ -765,28 +765,14 @@ def test_cap_race_two_processes_exactly_n(durable: DurableBackend) -> None:
         )
         for _ in range(RACE_PROCESSES)
     ]
-    children = [
-        subprocess.Popen(
-            [sys.executable, str(RACE_CHILD), race.to_json()],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        for race in races
-    ]
-    try:
+    with spawned_children(RACE_CHILD) as spawn_child:
+        children = [spawn_child(race) for race in races]
         for child in children:
             assert child.stdout is not None
             assert child.stdout.readline().strip() == READY
         for child in children:
-            assert child.stdin is not None
-            child.stdin.write("\n")
-            child.stdin.flush()
+            release(child)
         reports = [child.communicate(timeout=RACE_TIMEOUT_S)[0] for child in children]
-    finally:
-        for child in children:
-            child.kill()
-            child.wait(timeout=RACE_TIMEOUT_S)
     outcomes = [outcome for report in reports for outcome in json.loads(report)]
     open_runs = asyncio.run(
         durable.query(
