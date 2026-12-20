@@ -908,6 +908,22 @@ def test_sqlite_delete_leaves_no_marker_on_disk(sqlite_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_sqlite_purge_leaves_no_marker_on_disk(sqlite_path: Path) -> None:
+    async def scenario() -> None:
+        store = SQLiteStore(sqlite_path)
+        try:
+            await create_marked_root(store, "marked")
+            assert marker_is_on_disk(sqlite_path)
+            purged = await store.purge_closed(TENANT, FAR_CUTOFF_MS, None, PAGE_LIMIT)
+            assert purged == PurgeBatch(1, None)
+            assert not marker_is_on_disk(sqlite_path)
+            assert wal_file(sqlite_path).stat().st_size == 0
+        finally:
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 def write_v1_store_with_freed_marker_copy(path: Path) -> None:
     shutil.copyfile(V1_SQLITE_STORE, path)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:

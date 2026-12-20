@@ -6,6 +6,7 @@ import sys
 import time
 from collections.abc import Mapping
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -91,6 +92,12 @@ SELECT_RUNS_RELFILENODE = (
 )
 READ_RUNS = "SELECT 1 FROM hawser_agents_runs LIMIT 1"
 LOCKED_MIGRATE_BUDGET_S = 4.0
+TEST_ONLY_FUNCTION = "test_only_key"
+CREATE_UNRELATED_TABLE = "CREATE TABLE unrelated (key INTEGER)"
+INDEX_BY_TEST_ONLY_FUNCTION = (
+    f"CREATE INDEX unrelated_by_test_only_key ON unrelated ({TEST_ONLY_FUNCTION}(key))"
+)
+DROP_INDEX_BY_TEST_ONLY_FUNCTION = "DROP INDEX unrelated_by_test_only_key"
 
 
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
@@ -487,6 +494,45 @@ def test_failed_upgrade_leaves_v1(v1_store: DurableBackend) -> None:
             (V1_SCHEMA_VERSION,)
         ]
         assert await v1_store.runs_schema() == schema_before
+
+    asyncio.run(scenario())
+
+
+def index_by_a_function_the_store_lacks(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.create_function(
+            TEST_ONLY_FUNCTION, 1, lambda key: key, deterministic=True
+        )
+        connection.execute(CREATE_UNRELATED_TABLE)
+        connection.execute(INDEX_BY_TEST_ONLY_FUNCTION)
+
+
+def test_sqlite_failed_vacuum_leaves_v1_until_a_rerun(sqlite_path: Path) -> None:
+    v1_store = copy_v1_sqlite_store(sqlite_path)
+    location = v1_store.location
+    upgrade = MigrationReport(
+        found=V1_SCHEMA_VERSION,
+        target=CURRENT_SCHEMA_VERSION,
+        steps=(UPGRADE_V1_STEP,),
+        applied=False,
+    )
+    index_by_a_function_the_store_lacks(sqlite_path)
+
+    async def scenario() -> None:
+        schema_before = await v1_store.runs_schema()
+        with pytest.raises(
+            sqlite3.OperationalError, match=f"no such function: {TEST_ONLY_FUNCTION}"
+        ):
+            await migrated(location)
+        assert await v1_store.query(SCHEMA_VERSION["sqlite"]) == [(V1_SCHEMA_VERSION,)]
+        assert await v1_store.runs_schema() == schema_before
+        assert await migrated(location, dry_run=True) == upgrade
+
+        await v1_store.query(DROP_INDEX_BY_TEST_ONLY_FUNCTION)
+        assert await migrated(location) == replace(upgrade, applied=True)
+        assert await v1_store.query(SCHEMA_VERSION["sqlite"]) == [
+            (CURRENT_SCHEMA_VERSION,)
+        ]
 
     asyncio.run(scenario())
 

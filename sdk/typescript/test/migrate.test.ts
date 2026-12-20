@@ -56,6 +56,10 @@ const UNSET_VARIABLE = "HAWSER_AGENTS_MIGRATE_UNSET_DSN";
 const DSN_MARKER = "dsn-password-marker";
 const UNKNOWN_ROLE = "hawser_agents_unknown_role";
 const INVALID_AUTHORIZATION_SQLSTATE = "28000";
+const TEST_ONLY_FUNCTION = "test_only_key";
+const CREATE_UNRELATED_TABLE = "CREATE TABLE unrelated (key INTEGER)";
+const INDEX_BY_TEST_ONLY_FUNCTION = `CREATE INDEX unrelated_by_test_only_key ON unrelated (${TEST_ONLY_FUNCTION}(key))`;
+const DROP_INDEX_BY_TEST_ONLY_FUNCTION = "DROP INDEX unrelated_by_test_only_key";
 
 const SOURCE_BIN = fileURLToPath(new URL("../src/migrate.ts", import.meta.url));
 const BUILT_DIST = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -158,12 +162,28 @@ const sqliteFactory: BackendFactory = {
     return sqliteBackend(join(directory, "empty.db"), directory);
   },
   v1: async () => {
-    const directory = mkdtempSync(join(tmpdir(), "hawser-agents-migrate-v1-"));
-    const file = join(directory, "v1.db");
-    cpSync(join(V1_STORES, "sqlite.db"), file);
+    const { file, directory } = copyV1SqliteStore();
     return sqliteBackend(file, directory);
   },
 };
+
+function copyV1SqliteStore(): { readonly file: string; readonly directory: string } {
+  const directory = mkdtempSync(join(tmpdir(), "hawser-agents-migrate-v1-"));
+  const file = join(directory, "v1.db");
+  cpSync(join(V1_STORES, "sqlite.db"), file);
+  return { file, directory };
+}
+
+function indexByAFunctionTheStoreLacks(file: string): void {
+  const database = new DatabaseSync(file);
+  try {
+    database.function(TEST_ONLY_FUNCTION, { deterministic: true }, (key) => Number(key));
+    database.exec(CREATE_UNRELATED_TABLE);
+    database.exec(INDEX_BY_TEST_ONLY_FUNCTION);
+  } finally {
+    database.close();
+  }
+}
 
 async function restoreV1Dump(connectionString: string): Promise<void> {
   const client = new pg.Client({ connectionString });
@@ -368,6 +388,34 @@ test("migration steps by found version", () => {
 for (const factory of [sqliteFactory, postgresFactory]) {
   describe(factory.name, factory.options, () => migrationContract(factory));
 }
+
+describe("sqlite upgrade", () => {
+  test("failed VACUUM leaves v1 until a rerun", () =>
+    withBackend(
+      async () => {
+        const { file, directory } = copyV1SqliteStore();
+        indexByAFunctionTheStoreLacks(file);
+        return sqliteBackend(file, directory);
+      },
+      async (backend) => {
+        const before = await backend.contents();
+        const upgrade = { found: V1_SCHEMA_VERSION, target: SCHEMA_VERSION, steps: [UPGRADE_V1_STEP] };
+
+        await assert.rejects(backend.store.migrate(), (error: unknown) => {
+          assert.ok(error instanceof Error && error.message.includes(`no such function: ${TEST_ONLY_FUNCTION}`), String(error));
+          return true;
+        });
+
+        assert.equal(await backend.version(), V1_SCHEMA_VERSION);
+        assert.deepEqual(await backend.contents(), before);
+        assert.deepEqual(await backend.store.migrate({ dryRun: true }), { ...upgrade, applied: false });
+
+        await backend.rows(DROP_INDEX_BY_TEST_ONLY_FUNCTION);
+        assert.deepEqual(await backend.store.migrate(), { ...upgrade, applied: true });
+        assert.equal(await backend.version(), SCHEMA_VERSION);
+      },
+    ));
+});
 
 describe("postgres upgrade", needsPostgres, () => {
   test("postgres upgrade keeps relfilenode", () =>
