@@ -213,6 +213,11 @@ const PROVIDER_OWNERSHIP_CASES: readonly [string, (t: TestContext) => TreeRuns, 
     (t) => Workflow.fromFile(agentFile(t, WORKFLOW_YAML), { workflow: "audit" }),
     1,
   ],
+  [
+    "Workflow.fromFile with providers",
+    (t) => Workflow.fromFile(agentFile(t, WORKFLOW_YAML), { workflow: "audit", providers: new Providers() }),
+    0,
+  ],
 ];
 
 test("close closes only the providers the SDK created", async (t) => {
