@@ -1,6 +1,6 @@
 import { StoreMisconfigured, StoreUnavailable } from "../errors.ts";
 import { runConflict, storeUnavailable, tenantRunCapReached, type RunOperation } from "./failures.ts";
-import { journalFromRows, type Row } from "./journal-rows.ts";
+import { journalFromRows, runSummaryFromRow, type Row } from "./journal-rows.ts";
 import {
   EMPTY_STORE_SCHEMA_VERSION,
   PARENT_LINK_CHECK,
@@ -20,6 +20,10 @@ import {
   validTenantRunCap,
   type Journal,
   type Parent,
+  type RunCatalog,
+  type RunQuery,
+  type RunState,
+  type RunSummary,
   type Store,
   type StoreOptions,
 } from "./store.ts";
@@ -129,6 +133,18 @@ const BEGIN_SNAPSHOT = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 const SELECT_RUN =
   "SELECT next_seq, epoch, journal_version, closed, parent_run_id, parent_effect FROM hawser_agents_runs WHERE tenant=$1 AND run_id=$2";
 const SELECT_ENTRIES = "SELECT seq, entry FROM hawser_agents_entries WHERE tenant=$1 AND run_id=$2 ORDER BY seq";
+const NO_RUN_BEFORE_THE_FIRST = "";
+const RUN_SUMMARY_COLUMNS =
+  "run_id, closed, parent_run_id, round(extract(epoch from created_at) * 1000)::bigint AS created_at_ms, round(extract(epoch from closed_at) * 1000)::bigint AS closed_at_ms";
+const RUN_STATE_TERMS: Readonly<Record<RunState, readonly string[]>> = {
+  open: ["NOT closed"],
+  closed: ["closed"],
+  all: [],
+};
+const ROOT_TERMS: readonly string[] = ["parent_run_id IS NULL"];
+const CLOSURE =
+  "run_tree (tenant, root_run_id, run_id) AS (SELECT tenant, run_id, run_id FROM hawser_agents_runs WHERE tenant = $1 AND run_id IN (SELECT run_id FROM start_runs) UNION SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t JOIN hawser_agents_runs c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id AND c.parent_run_id IS NOT NULL)";
+const SELECT_TREE = `WITH RECURSIVE start_runs (run_id) AS (SELECT $2::text), ${CLOSURE} SELECT r.run_id FROM run_tree t JOIN hawser_agents_runs r ON r.tenant = t.tenant AND r.run_id = t.run_id ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
 const SELECT_SESSION_SETTINGS =
   "SELECT current_setting('synchronous_commit') AS synchronous_commit, current_setting('default_transaction_isolation') AS default_transaction_isolation";
 
@@ -171,6 +187,17 @@ function isExistingRun(error: unknown): boolean {
     error.table === RUNS_TABLE
   );
 }
+
+function listRunsText(state: RunState, rootOnly: boolean): string {
+  const terms = ["tenant = $1", ...RUN_STATE_TERMS[state], ...(rootOnly ? ROOT_TERMS : []), "run_id > $2"];
+  return `SELECT ${RUN_SUMMARY_COLUMNS} FROM hawser_agents_runs WHERE ${terms.join(" AND ")} ORDER BY run_id LIMIT $3`;
+}
+
+const LIST_RUNS: Readonly<Record<RunState, { readonly anyRuns: string; readonly rootRuns: string }>> = {
+  open: { anyRuns: listRunsText("open", false), rootRuns: listRunsText("open", true) },
+  closed: { anyRuns: listRunsText("closed", false), rootRuns: listRunsText("closed", true) },
+  all: { anyRuns: listRunsText("all", false), rootRuns: listRunsText("all", true) },
+};
 
 function seqsFrom(firstSeq: number, count: number): number[] {
   return Array.from({ length: count }, (_, offset) => firstSeq + offset);
@@ -215,7 +242,10 @@ export async function inTransaction<T>(
   return result;
 }
 
-async function unavailableWhenTransient<T>(operation: "createSchema" | "migrate", work: () => Promise<T>): Promise<T> {
+async function unavailableWhenTransient<T>(
+  operation: "createSchema" | "migrate" | "listRuns",
+  work: () => Promise<T>,
+): Promise<T> {
   try {
     return await work();
   } catch (error) {
@@ -247,7 +277,7 @@ async function lockedSchemaVersion(client: Queryable): Promise<number> {
   return storedSchemaVersion(client);
 }
 
-export class PostgresStore implements Store {
+export class PostgresStore implements Store, RunCatalog {
   readonly #pool: PostgresPool;
   readonly #tenantRunCap: number | undefined;
   #sessionSettingsVerified = false;
@@ -382,10 +412,32 @@ export class PostgresStore implements Store {
     }
   }
 
+  async listRuns(tenant: string, { state, rootOnly, after, limit }: RunQuery): Promise<readonly RunSummary[]> {
+    const statements = LIST_RUNS[state];
+    const listed = await unavailableWhenTransient("listRuns", async () => {
+      await this.#requireReady();
+      return this.#pool.query(rootOnly ? statements.rootRuns : statements.anyRuns, [
+        tenant,
+        after ?? NO_RUN_BEFORE_THE_FIRST,
+        limit + 1,
+      ]);
+    });
+    return listed.rows.map(runSummaryFromRow);
+  }
+
+  async runTree(tenant: string, runId: string): Promise<readonly string[] | undefined> {
+    const members = await this.#onRun("runTree", runId, () => this.#pool.query(SELECT_TREE, [tenant, runId]));
+    return members.rows.length === 0 ? undefined : members.rows.map((member) => String(member["run_id"]));
+  }
+
+  async #requireReady(): Promise<void> {
+    await this.#requireSessionSettings();
+    await this.#requireCurrentSchema();
+  }
+
   async #onRun<T>(operation: RunOperation, runId: string, work: () => Promise<T>): Promise<T> {
     try {
-      await this.#requireSessionSettings();
-      await this.#requireCurrentSchema();
+      await this.#requireReady();
       return await work();
     } catch (error) {
       throw isTransientDriverFailure(error) ? storeUnavailable(operation, runId, error) : error;

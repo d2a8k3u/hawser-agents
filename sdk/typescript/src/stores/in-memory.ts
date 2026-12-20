@@ -6,8 +6,13 @@ import {
   requireJournalVersion,
   requireWholeParent,
   validTenantRunCap,
+  runSummary,
   type Journal,
   type Parent,
+  type RunCatalog,
+  type RunQuery,
+  type RunState,
+  type RunSummary,
   type Store,
   type StoreOptions,
 } from "./store.ts";
@@ -18,10 +23,35 @@ type StoredRun = {
   readonly closedAtMs: number | undefined;
 };
 
-export class InMemoryStore implements Store {
+type TreeMember = {
+  readonly runId: string;
+  readonly createdAtMs: number;
+};
+
+function inState(closed: boolean, state: RunState): boolean {
+  return state === "all" || closed === (state === "closed");
+}
+
+function byRunId(first: string, second: string): number {
+  if (first === second) {
+    return 0;
+  }
+  return first < second ? -1 : 1;
+}
+
+function byCreation(first: TreeMember, second: TreeMember): number {
+  return first.createdAtMs - second.createdAtMs || byRunId(first.runId, second.runId);
+}
+
+function summaryOf(runId: string, { journal, createdAtMs, closedAtMs }: StoredRun): RunSummary {
+  return runSummary(runId, journal.closed, journal.parent?.runId, createdAtMs, closedAtMs);
+}
+
+export class InMemoryStore implements Store, RunCatalog {
   readonly #tenantRunCap: number | undefined;
   readonly #runsByTenant = new Map<string, Map<string, StoredRun>>();
   readonly #openRunsByTenant = new Map<string, number>();
+  readonly #childrenByTenant = new Map<string, Map<string, string[]>>();
 
   constructor(options: StoreOptions = {}) {
     this.#tenantRunCap = validTenantRunCap(options);
@@ -59,10 +89,47 @@ export class InMemoryStore implements Store {
       closedAtMs: closes ? createdAtMs : undefined,
     });
     this.#runsByTenant.set(tenant, runs);
+    if (parent !== undefined) {
+      this.#linkChild(tenant, parent.runId, runId);
+    }
     if (!closes) {
       this.#openRunsByTenant.set(tenant, openRuns + 1);
     }
     return INITIAL_EPOCH;
+  }
+
+  async listRuns(tenant: string, { state, rootOnly, after, limit }: RunQuery): Promise<readonly RunSummary[]> {
+    const runs = [...(this.#runsByTenant.get(tenant) ?? [])];
+    return runs
+      .filter(
+        ([runId, { journal }]) =>
+          (after === undefined || runId > after) &&
+          inState(journal.closed, state) &&
+          (!rootOnly || journal.parent === undefined),
+      )
+      .sort(([first], [second]) => byRunId(first, second))
+      .slice(0, limit + 1)
+      .map(([runId, run]) => summaryOf(runId, run));
+  }
+
+  async runTree(tenant: string, runId: string): Promise<readonly string[] | undefined> {
+    const runs = this.#runsByTenant.get(tenant);
+    if (runs?.has(runId) !== true) {
+      return undefined;
+    }
+    const children = this.#childrenByTenant.get(tenant);
+    const members = new Set([runId]);
+    for (const member of members) {
+      for (const child of children?.get(member) ?? []) {
+        members.add(child);
+      }
+    }
+    members.delete(runId);
+    const descendants = [...members].flatMap((member): TreeMember[] => {
+      const run = runs.get(member);
+      return run === undefined ? [] : [{ runId: member, createdAtMs: run.createdAtMs }];
+    });
+    return [runId, ...descendants.sort(byCreation).map((member) => member.runId)];
   }
 
   async load(tenant: string, runId: string): Promise<Journal | undefined> {
@@ -101,6 +168,12 @@ export class InMemoryStore implements Store {
 
   async migrate(): Promise<MigrationReport> {
     return migrationReport(SCHEMA_VERSION, [], false);
+  }
+
+  #linkChild(tenant: string, parentRunId: string, runId: string): void {
+    const children = this.#childrenByTenant.get(tenant) ?? new Map<string, string[]>();
+    children.set(parentRunId, [...(children.get(parentRunId) ?? []), runId]);
+    this.#childrenByTenant.set(tenant, children);
   }
 
   #openRuns(tenant: string): number {

@@ -3,7 +3,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import { JournalError, RunConflict, StoreSchemaNewer, StoreSchemaOutdated, TenantRunCap } from "../errors.ts";
 import { runConflict, tenantRunCapReached } from "./failures.ts";
-import { journalFromRows } from "./journal-rows.ts";
+import { journalFromRows, runSummaryFromRow } from "./journal-rows.ts";
 import {
   EMPTY_STORE_SCHEMA_VERSION,
   PARENT_LINK_CHECK,
@@ -15,7 +15,7 @@ import {
   type MigrationReport,
 } from "./schema-version.ts";
 import type { AppendRequest, Failure, Reply, Request, WorkerSettings } from "./sqlite-protocol.ts";
-import { INITIAL_EPOCH, type Journal, type Parent } from "./store.ts";
+import { INITIAL_EPOCH, type Journal, type Parent, type RunQuery, type RunState, type RunSummary } from "./store.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
 const SQLITE_BUSY = 5;
@@ -65,6 +65,28 @@ const SELECT_RUN =
   "SELECT next_seq, epoch, journal_version, closed, parent_run_id, parent_effect FROM hawser_agents_runs WHERE tenant = ? AND run_id = ?";
 const SELECT_ENTRIES = "SELECT seq, entry FROM hawser_agents_entries WHERE tenant = ? AND run_id = ? ORDER BY seq";
 
+const NO_RUN_BEFORE_THE_FIRST = "";
+const RUN_SUMMARY_COLUMNS = "run_id, closed, parent_run_id, created_at AS created_at_ms, closed_at AS closed_at_ms";
+const RUN_STATE_TERMS: Readonly<Record<RunState, readonly string[]>> = {
+  open: [`closed = ${OPEN}`],
+  closed: [`closed = ${CLOSED}`],
+  all: [],
+};
+const ROOT_TERMS: readonly string[] = ["parent_run_id IS NULL"];
+const RUN_STATE_INDEXES: Readonly<Record<RunState, string>> = {
+  open: " INDEXED BY hawser_agents_runs_open",
+  closed: "",
+  all: "",
+};
+const CLOSURE =
+  "run_tree (tenant, root_run_id, run_id) AS (SELECT tenant, run_id, run_id FROM hawser_agents_runs WHERE tenant = ?1 AND run_id IN (SELECT run_id FROM start_runs) UNION SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t JOIN hawser_agents_runs c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id AND c.parent_run_id IS NOT NULL)";
+const SELECT_TREE = `WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), ${CLOSURE} SELECT r.run_id FROM run_tree t JOIN hawser_agents_runs r ON r.tenant = t.tenant AND r.run_id = t.run_id ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id`;
+
+function listRunsText(state: RunState, rootOnly: boolean): string {
+  const terms = ["tenant = ?", ...RUN_STATE_TERMS[state], ...(rootOnly ? ROOT_TERMS : []), "run_id > ?"];
+  return `SELECT ${RUN_SUMMARY_COLUMNS} FROM hawser_agents_runs${RUN_STATE_INDEXES[state]} WHERE ${terms.join(" AND ")} ORDER BY run_id LIMIT ?`;
+}
+
 const SAVEPOINT_APPEND = "SAVEPOINT append_request";
 const ROLLBACK_TO_APPEND = "ROLLBACK TO append_request";
 const RELEASE_APPEND = "RELEASE append_request";
@@ -79,6 +101,13 @@ type Statements = {
   readonly claimRun: StatementSync;
   readonly selectRun: StatementSync;
   readonly selectEntries: StatementSync;
+  readonly listRuns: Readonly<Record<RunState, ListStatements>>;
+  readonly selectTree: StatementSync;
+};
+
+type ListStatements = {
+  readonly anyRuns: StatementSync;
+  readonly rootRuns: StatementSync;
 };
 
 function enterWalMode(database: DatabaseSync): void {
@@ -174,6 +203,19 @@ function prepareStatements(database: DatabaseSync): Statements {
     claimRun: database.prepare(CLAIM_RUN),
     selectRun: database.prepare(SELECT_RUN),
     selectEntries: database.prepare(SELECT_ENTRIES),
+    listRuns: {
+      open: prepareListStatements(database, "open"),
+      closed: prepareListStatements(database, "closed"),
+      all: prepareListStatements(database, "all"),
+    },
+    selectTree: database.prepare(SELECT_TREE),
+  };
+}
+
+function prepareListStatements(database: DatabaseSync, state: RunState): ListStatements {
+  return {
+    anyRuns: database.prepare(listRunsText(state, false)),
+    rootRuns: database.prepare(listRunsText(state, true)),
   };
 }
 
@@ -263,6 +305,10 @@ export class SqliteJournal {
         return { kind: "claimed", epoch: this.#claim(request.tenant, request.runId, request.epoch, request.length) };
       case "append":
         return { kind: "appended", failures: this.#appendBatch(request.batch) };
+      case "listRuns":
+        return { kind: "listed", runs: this.#listRuns(request.tenant, request.query) };
+      case "runTree":
+        return { kind: "tree", runIds: this.#runTree(request.tenant, request.runId) };
       case "createSchema":
         this.#onCurrentSchema();
         return { kind: "schemaReady" };
@@ -325,6 +371,17 @@ export class SqliteJournal {
       throw runConflict("claim", runId);
     }
     return Number(claimed["epoch"]);
+  }
+
+  #listRuns(tenant: string, { state, rootOnly, after, limit }: RunQuery): readonly RunSummary[] {
+    const statements = this.#onCurrentSchema().listRuns[state];
+    const statement = rootOnly ? statements.rootRuns : statements.anyRuns;
+    return statement.all(tenant, after ?? NO_RUN_BEFORE_THE_FIRST, limit + 1).map(runSummaryFromRow);
+  }
+
+  #runTree(tenant: string, runId: string): readonly string[] | undefined {
+    const members = this.#onCurrentSchema().selectTree.all(tenant, runId);
+    return members.length === 0 ? undefined : members.map((member) => String(member["run_id"]));
   }
 
   #appendBatch(batch: readonly AppendRequest[]): readonly (Failure | undefined)[] {

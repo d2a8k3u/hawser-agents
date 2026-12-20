@@ -1,8 +1,12 @@
 export const INITIAL_EPOCH = 1;
 export const DEFAULT_TENANT = "default";
+export const DEFAULT_RUN_PAGE = 100;
+export const MAX_RUN_PAGE = 1000;
 
 const SMALLEST_TENANT_RUN_CAP = 1;
 const LARGEST_JOURNAL_VERSION = 32767;
+const SMALLEST_RUN_PAGE = 1;
+const RUN_STATES: ReadonlySet<string> = new Set(["open", "closed", "all"]);
 
 export type Parent = {
   readonly runId: string;
@@ -20,6 +24,66 @@ export type Journal = {
 export type StoreOptions = {
   readonly tenantRunCap?: number;
 };
+
+export type RunState = "open" | "closed" | "all";
+
+export type RunQuery = {
+  readonly state: RunState;
+  readonly rootOnly: boolean;
+  readonly after: string | undefined;
+  readonly limit: number;
+};
+
+export type RunSummary = {
+  readonly runId: string;
+  readonly closed: boolean;
+  readonly parentRunId?: string;
+  readonly createdAt: Date;
+  readonly closedAt?: Date;
+};
+
+export type RunPage = {
+  readonly runs: readonly RunSummary[];
+  readonly nextAfter: string | undefined;
+};
+
+export function runSummary(
+  runId: string,
+  closed: boolean,
+  parentRunId: string | undefined,
+  createdAtMs: number,
+  closedAtMs: number | undefined,
+): RunSummary {
+  return {
+    runId,
+    closed,
+    ...(parentRunId === undefined ? {} : { parentRunId }),
+    createdAt: new Date(createdAtMs),
+    ...(closedAtMs === undefined ? {} : { closedAt: new Date(closedAtMs) }),
+  };
+}
+
+function isRunState(state: string): state is RunState {
+  return RUN_STATES.has(state);
+}
+
+export function runQuery(state: string, rootOnly: boolean, after: string | undefined, limit: number): RunQuery {
+  if (!isRunState(state)) {
+    throw new RangeError(`state must be one of ${[...RUN_STATES].join(", ")}, got ${state}`);
+  }
+  if (!Number.isInteger(limit) || limit < SMALLEST_RUN_PAGE || limit > MAX_RUN_PAGE) {
+    throw new RangeError(`limit must be an integer from ${SMALLEST_RUN_PAGE} to ${MAX_RUN_PAGE}, got ${limit}`);
+  }
+  if (after === "") {
+    throw new RangeError("after must be the run id of a listed run, got an empty string");
+  }
+  return { state, rootOnly, after, limit };
+}
+
+export function runPage(rows: readonly RunSummary[], limit: number): RunPage {
+  const runs = rows.slice(0, limit);
+  return { runs, nextAfter: rows.length > limit ? runs.at(-1)?.runId : undefined };
+}
 
 export function requireEntries(operation: "create" | "append", runId: string, entries: readonly string[]): void {
   if (entries.length === 0) {
@@ -77,4 +141,18 @@ export interface Store {
     entries: readonly string[],
     closes: boolean,
   ): Promise<void>;
+}
+
+export interface RunCatalog {
+  listRuns(tenant: string, query: RunQuery): Promise<readonly RunSummary[]>;
+  runTree(tenant: string, runId: string): Promise<readonly string[] | undefined>;
+}
+
+export function isRunCatalog(store: Store): store is Store & RunCatalog {
+  return (
+    "listRuns" in store &&
+    typeof store.listRuns === "function" &&
+    "runTree" in store &&
+    typeof store.runTree === "function"
+  );
 }

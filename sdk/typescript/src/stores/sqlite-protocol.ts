@@ -1,6 +1,6 @@
 import { JournalError, RunConflict, TenantRunCap } from "../errors.ts";
 import type { MigrationReport } from "./schema-version.ts";
-import type { Journal, Parent } from "./store.ts";
+import type { Journal, Parent, RunQuery, RunSummary } from "./store.ts";
 
 export const DOMAIN_ERRORS = { RunConflict, TenantRunCap, JournalError };
 
@@ -40,6 +40,8 @@ export type Request =
       readonly length: number;
     }
   | { readonly op: "append"; readonly batch: readonly AppendRequest[] }
+  | { readonly op: "listRuns"; readonly tenant: string; readonly query: RunQuery }
+  | { readonly op: "runTree"; readonly tenant: string; readonly runId: string }
   | { readonly op: "createSchema" }
   | { readonly op: "migrate"; readonly dryRun: boolean }
   | { readonly op: "close" };
@@ -61,6 +63,8 @@ export type Reply =
   | { readonly kind: "loaded"; readonly journal: Journal | undefined }
   | { readonly kind: "claimed"; readonly epoch: number }
   | { readonly kind: "appended"; readonly failures: readonly (Failure | undefined)[] }
+  | { readonly kind: "listed"; readonly runs: readonly RunSummary[] }
+  | { readonly kind: "tree"; readonly runIds: readonly string[] | undefined }
   | { readonly kind: "schemaReady" }
   | { readonly kind: "migrated"; readonly report: MigrationReport }
   | { readonly kind: "closed" }
@@ -74,13 +78,25 @@ const REPLY_KINDS: ReadonlySet<string> = new Set([
   "loaded",
   "claimed",
   "appended",
+  "listed",
+  "tree",
   "schemaReady",
   "migrated",
   "closed",
   "failed",
 ]);
 
-const REQUEST_OPS: ReadonlySet<string> = new Set(["create", "load", "claim", "append", "createSchema", "migrate", "close"]);
+const REQUEST_OPS: ReadonlySet<string> = new Set([
+  "create",
+  "load",
+  "claim",
+  "append",
+  "listRuns",
+  "runTree",
+  "createSchema",
+  "migrate",
+  "close",
+]);
 
 function isTagged(value: unknown, tag: string, tags: ReadonlySet<string>): boolean {
   return typeof value === "object" && value !== null && tag in value && tags.has(String(Reflect.get(value, tag)));

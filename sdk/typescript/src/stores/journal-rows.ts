@@ -1,5 +1,5 @@
 import { JournalError } from "../errors.ts";
-import type { Journal, Parent } from "./store.ts";
+import { runSummary, type Journal, type Parent, type RunSummary } from "./store.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
 
@@ -26,9 +26,25 @@ export function journalFromRows(runId: string, run: Row, entriesBySeq: readonly 
     entries,
     epoch: Number(run["epoch"]),
     journalVersion: Number(run["journal_version"]),
-    closed: run["closed"] === true || run["closed"] === SQLITE_TRUE,
+    closed: isClosed(run),
     parent: parentFromRow(runId, run),
   };
+}
+
+export function runSummaryFromRow(run: Row): RunSummary {
+  const parentRunId = run["parent_run_id"];
+  const closedAtMs = run["closed_at_ms"];
+  return runSummary(
+    String(run["run_id"]),
+    isClosed(run),
+    parentRunId === null ? undefined : String(parentRunId),
+    Number(run["created_at_ms"]),
+    closedAtMs === null ? undefined : Number(closedAtMs),
+  );
+}
+
+function isClosed(run: Row): boolean {
+  return run["closed"] === true || run["closed"] === SQLITE_TRUE;
 }
 
 function parentFromRow(runId: string, run: Row): Parent | undefined {

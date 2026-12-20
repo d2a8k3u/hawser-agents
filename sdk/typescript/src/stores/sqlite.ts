@@ -23,6 +23,9 @@ import {
   validTenantRunCap,
   type Journal,
   type Parent,
+  type RunCatalog,
+  type RunQuery,
+  type RunSummary,
   type Store,
   type StoreOptions,
 } from "./store.ts";
@@ -34,7 +37,7 @@ const MAX_ENTRY_BYTES_PER_COMMIT = 1024 * 1024;
 
 type Context =
   | { readonly operation: RunOperation; readonly runId: string }
-  | { readonly operation: "createSchema" | "migrate" | "close" };
+  | { readonly operation: "listRuns" | "createSchema" | "migrate" | "close" };
 
 type PendingReply = {
   readonly resolve: (reply: Reply) => void;
@@ -92,7 +95,7 @@ function unexpectedReply(reply: Reply): Error {
   return new Error(`the SQLite worker answered with ${reply.kind}, which its request does not allow`);
 }
 
-export class SqliteStore implements Store {
+export class SqliteStore implements Store, RunCatalog {
   readonly #settings: WorkerSettings;
   readonly #pendingReplies = new Map<number, PendingReply>();
   readonly #pendingAppends: PendingAppend[] = [];
@@ -185,6 +188,24 @@ export class SqliteStore implements Store {
       });
       this.#committer ??= this.#commitPendingAppends();
     });
+  }
+
+  async listRuns(tenant: string, query: RunQuery): Promise<readonly RunSummary[]> {
+    this.#requireOpen();
+    const reply = await this.#request({ op: "listRuns", tenant, query }, { operation: "listRuns" });
+    if (reply.kind !== "listed") {
+      throw unexpectedReply(reply);
+    }
+    return reply.runs;
+  }
+
+  async runTree(tenant: string, runId: string): Promise<readonly string[] | undefined> {
+    this.#requireOpen();
+    const reply = await this.#request({ op: "runTree", tenant, runId }, { operation: "runTree", runId });
+    if (reply.kind !== "tree") {
+      throw unexpectedReply(reply);
+    }
+    return reply.runIds;
   }
 
   async createSchema(): Promise<void> {
