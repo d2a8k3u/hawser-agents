@@ -2,15 +2,19 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Agent } from "../src/agent.ts";
 import { AgentMismatch, TenantRunCap } from "../src/errors.ts";
+import { Providers } from "../src/providers.ts";
+import type { TreeRuns } from "../src/runs.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
 import { DEFAULT_TENANT, type Journal, type Store } from "../src/stores/store.ts";
 import { tool } from "../src/tool.ts";
+import { agentStep, Workflow } from "../src/workflow.ts";
 import { fake, openaiAt } from "./agent-helpers.ts";
 import { CHILD_BUDGET_MS } from "./child-process.ts";
 import { PARKED_SIGNAL, SCENARIO_PROVIDERS, scenarioAgent } from "./crash-child.ts";
@@ -18,6 +22,21 @@ import { SCRIPT_USAGE, type Script } from "./fake-provider.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
 const CHILD_ENTRY = fileURLToPath(new URL("./crash-child.ts", import.meta.url));
+const AGENT_YAML = "schema_version: 1\nname: assistant\nmodel: gpt-5.5\n";
+const WORKFLOW_YAML = [
+  "schema_version: 2",
+  "agents:",
+  "  auditor:",
+  "    model: gpt-5.5",
+  "workflows:",
+  "  audit:",
+  "    steps:",
+  "      - kind: agent",
+  "        id: check",
+  "        agent: auditor",
+  "        input: /input/text",
+  "",
+].join("\n");
 const GUARDED_STEP: Script = { steps: [[{ name: "guarded", arguments: { id: 7 } }]], final: "done", usage: SCRIPT_USAGE };
 const GUARDED_CALL_ID = "call_0_0";
 const JOURNAL_VERSION_1 = 1;
@@ -167,4 +186,51 @@ test("closeRun terminal zero writes", async (t) => {
 
   assert.deepEqual(await stored(store, suspended.runId), before);
   assert.equal(requests(), requestsBefore);
+});
+
+function agentFile(t: TestContext, content = AGENT_YAML): string {
+  const path = join(temporaryDirectory(t), "agent.yaml");
+  writeFileSync(path, content);
+  return path;
+}
+
+const PROVIDER_OWNERSHIP_CASES: readonly [string, (t: TestContext) => TreeRuns, number][] = [
+  ["Agent without providers", () => new Agent({ name: "assistant", model: "gpt-5.5" }), 1],
+  ["Agent with providers", () => new Agent({ name: "assistant", model: "gpt-5.5", providers: new Providers() }), 0],
+  ["Agent.fromFile without providers", (t) => Agent.fromFile(agentFile(t)), 1],
+  ["Agent.fromFile with providers", (t) => Agent.fromFile(agentFile(t), { providers: new Providers() }), 0],
+  [
+    "Workflow",
+    () =>
+      new Workflow({
+        name: "flow",
+        steps: [agentStep("draft", new Agent({ name: "writer", model: "gpt-5.5", providers: new Providers() }))],
+      }),
+    0,
+  ],
+  [
+    "Workflow.fromFile without providers",
+    (t) => Workflow.fromFile(agentFile(t, WORKFLOW_YAML), { workflow: "audit" }),
+    1,
+  ],
+];
+
+test("close closes only the providers the SDK created", async (t) => {
+  for (const [name, create, expectedCloses] of PROVIDER_OWNERSHIP_CASES) {
+    await t.test(name, async (t) => {
+      const closeProviders = t.mock.method(Providers.prototype, "close");
+      const runs = create(t);
+
+      await runs.close();
+
+      assert.equal(closeProviders.mock.callCount(), expectedCloses);
+    });
+  }
+});
+
+test("close twice is harmless", async () => {
+  const agent = new Agent({ name: "assistant", model: "gpt-5.5" });
+
+  await agent.close();
+  await agent.close();
 });

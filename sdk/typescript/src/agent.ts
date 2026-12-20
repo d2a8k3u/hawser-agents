@@ -16,7 +16,7 @@ import { Providers, requireTimeoutS } from "./providers.ts";
 import type { RunResult } from "./result.ts";
 import { startRun } from "./runner.ts";
 import type { RunSetup } from "./tree-wiring.ts";
-import { TreeRuns, type RunOptions } from "./runs.ts";
+import { ownProviders, TreeRuns, type RunOptions } from "./runs.ts";
 import { InMemoryStore } from "./stores/in-memory.ts";
 import { StreamQueue, type StreamEvent } from "./stream.ts";
 import type { Store } from "./stores/store.ts";
@@ -266,7 +266,7 @@ export class Agent extends TreeRuns {
     tools = [],
     fallback = [],
     store = new InMemoryStore(),
-    providers = new Providers(),
+    providers,
     budgets = {},
     retry = {},
     models = {},
@@ -288,6 +288,7 @@ export class Agent extends TreeRuns {
     const asToolAgents = asTools.map((spec) => spec.agent.#setup);
     const handoffAgents = handoffs.filter((target) => typeof target !== "string").map((target) => target.#setup);
     const handoffNames = handoffs.map((target) => (typeof target === "string" ? target : target.#setup.name));
+    const agentProviders = providers ?? new Providers();
     const setup: RunSetup = {
       name,
       agent: {
@@ -307,7 +308,7 @@ export class Agent extends TreeRuns {
       mcp: new McpServers(mcp),
       memory,
       store,
-      providers,
+      providers: agentProviders,
       secrets: requirePlainSecrets(secrets),
       toolTimeoutMs: toolTimeoutMs(toolTimeoutS),
       modelTimeoutsS: modelTimeouts(models),
@@ -320,6 +321,9 @@ export class Agent extends TreeRuns {
     };
     super(setup);
     this.#setup = setup;
+    if (providers === undefined) {
+      ownProviders(this, agentProviders);
+    }
   }
 
   static fromFile(path: string, options: AgentFileOptions = {}): Agent {
@@ -328,7 +332,11 @@ export class Agent extends TreeRuns {
     if (file.name === undefined) {
       throw new AgentFileError(path, "file defines no root agent");
     }
-    return new FileAgents(file, wiring).build(file.name);
+    const root = new FileAgents(file, wiring).build(file.name);
+    if (options.providers === undefined) {
+      ownProviders(root, wiring.providers);
+    }
+    return root;
   }
 
   asTool({ name, description, parameters = AS_TOOL_PARAMETERS }: AgentToolOptions): AgentTool {
