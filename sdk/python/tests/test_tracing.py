@@ -620,7 +620,7 @@ def test_closed_child_span_is_named_after_the_tool_the_model_called() -> None:
     ]
 
 
-def test_handoff_limit_is_logged_at_info() -> None:
+def test_handoff_limit_logs_run_stopped_warning_then_info() -> None:
     script = reply_by_instructions(
         {
             "You are A.": defaultdict(
@@ -658,9 +658,19 @@ def test_handoff_limit_is_logged_at_info() -> None:
     ]
     assert result.reason == "handoff_limit"
     assert [(record.getMessage(), record.levelno) for record in stops] == [
-        ("handoff_limit", logging.INFO)
+        ("run_stopped", logging.WARNING),
+        ("handoff_limit", logging.INFO),
     ]
-    assert stops[0].__dict__["run_id"] == result.run_id
+    stopped, limited = stops
+    assert (stopped.__dict__["reason"], stopped.__dict__["run_id"]) == (
+        "handoff_limit",
+        result.run_id,
+    )
+    assert (
+        limited.__dict__["run_id"],
+        limited.__dict__["tenant"],
+        limited.__dict__["seq"],
+    ) == (result.run_id, stopped.__dict__["tenant"], stopped.__dict__["seq"])
 
 
 NON_BOOLEAN_CAPTURE_CONTENT = {"string_false": "false", "integer_one": 1}
