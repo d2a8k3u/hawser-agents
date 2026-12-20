@@ -639,9 +639,10 @@ test("proxy tunnel stall", async (t) => {
     const providers = builtUnderProxyEnv({ HTTPS_PROXY: through.url }, () =>
       checkedProviders("openai", `https://127.0.0.1:${stalledOrigin.port}`, {}, { connectTimeoutS, timeoutS }),
     );
+    const proxiedBefore = through.connections;
 
     assertFailedAt(await timedFailure(providers), failure, limitMs, name);
-    assert.ok(through.connections > 0, `${name}: the proxy saw no connection`);
+    assert.equal(through.connections, proxiedBefore + 1, `${name}: the call did not go through the proxy`);
   }
 });
 
