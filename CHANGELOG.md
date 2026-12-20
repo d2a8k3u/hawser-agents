@@ -6,7 +6,7 @@
 - TypeScript provider calls have a connect limit of 5 s (`connectTimeoutS`), where the fixed limit was 10 s. Raise `connectTimeoutS` on networks where connecting is slow.
 - TypeScript `McpHttp` has a connect limit of 10 s (`connectTimeoutS`); it had none.
 - TypeScript `Providers.close()` closes the HTTP connections, like `aclose()` in Python.
-- `Agent` and `Workflow` `close()` also close the `Providers` the SDK created for them, in both SDKs.
+- TypeScript `Agent` and `Workflow` `close()` also close the `Providers` the SDK created for them, as Python already did.
 - TypeScript `https` provider and `McpHttp` calls honour `HTTPS_PROXY` and `NO_PROXY` without `NODE_USE_ENV_PROXY`.
 - TypeScript `http` calls (loopback only) are never sent through a proxy, also with `NODE_USE_ENV_PROXY` set.
 - TypeScript rejects a provider API key that ends in a newline or contains a DEL character with `StartError` at check time.

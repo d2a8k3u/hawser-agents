@@ -115,6 +115,7 @@ const DEFAULT_TIMEOUT_S = 180;
 const DEFAULT_CONNECT_TIMEOUT_S = 5;
 const DEFAULT_MAX_IN_FLIGHT = 64;
 const MAX_TIMER_MS = 0xffff_ffff;
+const MAX_NODE_TIMER_MS = 2 ** 31 - 1;
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const PASSED_RESPONSE_HEADERS = ["retry-after", "retry-after-ms", "x-should-retry"] as const;
 const FIRST_SUCCESS_STATUS = 200;
@@ -122,11 +123,19 @@ const FIRST_STATUS_PAST_SUCCESS = 300;
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "[::1]"]);
 const IPV4_LOOPBACK_PREFIX = "127.";
 
-export function requireTimeoutS(timeoutS: number, field: string): number {
-  if (!(timeoutS > 0 && Math.ceil(timeoutS * 1000) <= MAX_TIMER_MS)) {
-    throw new RangeError(`${field} must be a positive number of seconds up to ${Math.floor(MAX_TIMER_MS / 1000)}`);
+function requireSecondsUpTo(seconds: number, field: string, maxMs: number): number {
+  if (!(seconds > 0 && Math.ceil(seconds * 1000) <= maxMs)) {
+    throw new RangeError(`${field} must be a positive number of seconds up to ${Math.floor(maxMs / 1000)}`);
   }
-  return timeoutS;
+  return seconds;
+}
+
+export function requireTimeoutS(timeoutS: number, field: string): number {
+  return requireSecondsUpTo(timeoutS, field, MAX_TIMER_MS);
+}
+
+export function requireConnectTimeoutS(connectTimeoutS: number, field: string): number {
+  return requireSecondsUpTo(connectTimeoutS, field, MAX_NODE_TIMER_MS);
 }
 
 export function requireMaxInFlight(maxInFlight: number): number {
@@ -317,12 +326,12 @@ export class Providers {
     clock = SYSTEM_CLOCK,
   }: ProvidersOptions = {}) {
     const configs = { openai: { ...openai }, anthropic: { ...anthropic }, gemini: { ...gemini }, local: { ...local } };
-    for (const [provider, config] of Object.entries(configs)) {
-      for (const limit of ["timeoutS", "connectTimeoutS"] as const) {
-        const seconds = config[limit];
-        if (seconds !== undefined) {
-          requireTimeoutS(seconds, `providers.${provider}.${limit}`);
-        }
+    for (const [provider, { timeoutS, connectTimeoutS }] of Object.entries(configs)) {
+      if (timeoutS !== undefined) {
+        requireTimeoutS(timeoutS, `providers.${provider}.timeoutS`);
+      }
+      if (connectTimeoutS !== undefined) {
+        requireConnectTimeoutS(connectTimeoutS, `providers.${provider}.connectTimeoutS`);
       }
     }
     this.#configs = configs;

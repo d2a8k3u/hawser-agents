@@ -990,6 +990,11 @@ const INVALID_SERVERS: readonly { readonly name: string; readonly build: () => u
     problem: /connectTimeoutS/,
   },
   {
+    name: "connect timeout past the Node timer range",
+    build: () => McpHttp({ name: SERVER, url: LOOPBACK_URL, connectTimeoutS: 2_147_484 }),
+    problem: /^RangeError: connectTimeoutS must be a positive number of seconds up to 2147483$/,
+  },
+  {
     name: "duplicate server names",
     build: () =>
       new Agent({

@@ -348,6 +348,8 @@ test("api key stays out of serialized providers", () => {
   assert.ok(!inspect(providers, { showHidden: true, depth: null }).includes(API_KEY));
 });
 
+const LONGEST_CONNECT_TIMEOUT_S = 2_147_483;
+
 test("invalid limits rejected at construction", () => {
   const cases: readonly [string, () => Providers][] = [
     ["maxInFlight 0", () => new Providers({ maxInFlight: 0 })],
@@ -359,10 +361,32 @@ test("invalid limits rejected at construction", () => {
   for (const [name, construct] of cases) {
     assert.throws(construct, RangeError, name);
   }
-  assert.throws(
-    () => new Providers({ openai: { connectTimeoutS: 0 } }),
-    (error: unknown) => error instanceof RangeError && error.message.startsWith("providers.openai.connectTimeoutS"),
-  );
+  for (const connectTimeoutS of [0, LONGEST_CONNECT_TIMEOUT_S + 1]) {
+    assert.throws(
+      () => new Providers({ openai: { connectTimeoutS } }),
+      (error: unknown) =>
+        error instanceof RangeError &&
+        error.message ===
+          `providers.openai.connectTimeoutS must be a positive number of seconds up to ${LONGEST_CONNECT_TIMEOUT_S}`,
+      `connectTimeoutS ${connectTimeoutS}`,
+    );
+  }
+  assert.doesNotThrow(() => new Providers({ openai: { connectTimeoutS: LONGEST_CONNECT_TIMEOUT_S } }));
+});
+
+test("invalid proxy variable is a start error without its value", () => {
+  const password = "p#ss";
+
+  const failure = (() => {
+    try {
+      return new HttpPool(1, { https_proxy: `http://u:${password}@127.0.0.1:1` });
+    } catch (thrown) {
+      return thrown;
+    }
+  })();
+
+  assert.ok(failure instanceof StartError, inspect(failure));
+  assert.ok(!inspect(failure, { depth: null }).includes(password));
 });
 
 test("redirect not followed", async (t) => {
@@ -644,6 +668,24 @@ test("proxy tunnel stall", async (t) => {
     assertFailedAt(await timedFailure(providers), failure, limitMs, name);
     assert.equal(through.connections, proxiedBefore + 1, `${name}: the call did not go through the proxy`);
   }
+});
+
+test("proxy variable without a scheme is an http proxy, as in Python", async (t) => {
+  const stalledOrigin = await proxy(t, "silent");
+  const tunnel = await proxy(t, "tunnel");
+  const providers = builtUnderProxyEnv({ HTTPS_PROXY: `127.0.0.1:${tunnel.port}` }, () =>
+    checkedProviders("openai", `https://127.0.0.1:${stalledOrigin.port}`, {}, {
+      connectTimeoutS: STALL_CONNECT_TIMEOUT_S,
+      timeoutS: LONG_TIMEOUT_S,
+    }),
+  );
+
+  const result = await providers.call(modelCall("openai"));
+
+  assert.deepEqual(
+    [result, tunnel.connectTargets],
+    [{ failure: "connection", random: FIXED_RANDOM }, [`127.0.0.1:${stalledOrigin.port}`]],
+  );
 });
 
 test("env proxy never carries cleartext http", async (t) => {
