@@ -944,6 +944,25 @@ def test_sqlite_delete_after_upgrade_leaves_no_marker_written_before_it(
     asyncio.run(scenario())
 
 
+def test_sqlite_upgrade_empties_the_wal_beside_an_open_connection(
+    sqlite_path: Path,
+) -> None:
+    shutil.copyfile(V1_SQLITE_STORE, sqlite_path)
+
+    async def scenario() -> None:
+        store = SQLiteStore(sqlite_path)
+        try:
+            with closing(sqlite3.connect(sqlite_path)) as reader:
+                reader.execute("PRAGMA journal_mode=WAL").fetchall()
+                reader.execute("SELECT count(*) FROM hawser_agents_runs").fetchall()
+                await store.migrate()
+                assert wal_file(sqlite_path).stat().st_size == 0
+        finally:
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_sqlite_blocked_checkpoint_keeps_success(sqlite_path: Path) -> None:
     async def scenario() -> None:
         store = SQLiteStore(sqlite_path)

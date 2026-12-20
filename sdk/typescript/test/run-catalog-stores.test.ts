@@ -746,6 +746,16 @@ describe("sqlite erase", () => {
     assert.equal(statSync(`${file}-wal`).size, 0);
   });
 
+  test("sqlite upgrade empties the wal", async (t) => {
+    const { store, file } = sqliteStore(t);
+    t.after(() => store.close());
+    copyFileSync(V1_SQLITE_STORE, file);
+
+    await store.migrate();
+
+    assert.equal(statSync(`${file}-wal`).size, 0);
+  });
+
   test("blocked checkpoint keeps success", async (t) => {
     const { store, file, storedTexts } = sqliteStore(t);
     t.after(() => store.close());
