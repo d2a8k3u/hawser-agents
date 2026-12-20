@@ -172,6 +172,7 @@ async function until(seen: () => boolean): Promise<void> {
 }
 
 const FAILS_WITHIN_MS = 500;
+const NODE_TIMER_RESOLUTION_MS = 1;
 
 async function timedFailure(run: CheckedRun): Promise<{ readonly result: ModelResult; readonly elapsedMs: number }> {
   const started = performance.now();
@@ -186,7 +187,10 @@ function assertFailedAt(
   name: string,
 ): void {
   assert.deepEqual(result, { failure, random: FIXED_RANDOM }, name);
-  assert.ok(elapsedMs >= limitMs && elapsedMs < limitMs + FAILS_WITHIN_MS, `${name} took ${elapsedMs} ms`);
+  assert.ok(
+    elapsedMs > limitMs - NODE_TIMER_RESOLUTION_MS && elapsedMs < limitMs + FAILS_WITHIN_MS,
+    `${name} took ${elapsedMs} ms`,
+  );
 }
 
 const TLS_CERT_PATH = fileURLToPath(new URL("./fixtures/tls/localhost-cert.pem", import.meta.url));
