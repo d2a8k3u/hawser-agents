@@ -51,4 +51,4 @@ The levels below are Python's; the TypeScript `level` of a `warning` event is `"
 | `tool_thread_running` | warning | Python only: a sync tool timed out and its thread is still running. |
 | `tool_task_running` | warning | Python only: an async tool was cancelled at its timeout and was still running a second later. |
 
-When a run stops with `handoff_limit` or `step_failed`, Python logs only that event, while TypeScript publishes it in addition to `run_stopped`.
+When a run stops with `handoff_limit` or `step_failed`, both SDKs emit `run_stopped` as well as that event.

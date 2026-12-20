@@ -36,7 +36,7 @@ Pass servers with `mcp`:
 
 | Python | TypeScript |
 | --- | --- |
-| `McpHttp(name, url, *, bearer_env, tools, connect_timeout_s=10, call_timeout_s=60, max_in_flight=16)` | `McpHttp({ name, url, bearerEnv, tools, callTimeoutS, maxInFlight })` |
+| `McpHttp(name, url, *, bearer_env, tools, connect_timeout_s=10, call_timeout_s=60, max_in_flight=16)` | `McpHttp({ name, url, bearerEnv, tools, connectTimeoutS, callTimeoutS, maxInFlight })` |
 | `McpStdio(name, command, args=(), *, env, tools, call_timeout_s=60, max_in_flight=16)` | `McpStdio({ name, command, args, env, tools, callTimeoutS, maxInFlight })` |
 
 In TypeScript, `McpHttp` and `McpStdio` are functions; an object literal is rejected. `McpServer` is the type of either. A server name is 1 to 32 characters of `A-Za-z0-9-`.
@@ -103,7 +103,11 @@ A tool the server no longer lists when you resume a run returns the error `tool_
 
 ### HTTP servers
 
-`McpHttp` accepts `https`, or `http` on loopback only, and does not follow redirects. `bearer_env` (`bearerEnv`) names an environment variable that holds the bearer token. The SDK reads it when a run starts, never journals it and redacts it; when the variable is unset the run fails to start with `StartError` naming it. `connect_timeout_s` exists only in Python.
+`McpHttp` accepts `https`, or `http` on loopback only, and does not follow redirects. `bearer_env` (`bearerEnv`) names an environment variable that holds the bearer token. The SDK reads it when a run starts, never journals it and redacts it; when the variable is unset the run fails to start with `StartError` naming it.
+
+`connect_timeout_s` (`connectTimeoutS`, default 10) limits opening the connection to the server. In TypeScript it is one budget for the DNS lookup, the TCP connection, a proxy tunnel and the TLS handshake. In Python it applies to the TCP connection and to the TLS handshake separately, so opening a connection can take up to twice that.
+
+TypeScript sends `https` calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`, and reads no other proxy variable. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings. Neither SDK sends a plain `http` call through a proxy, so the bearer token is never sent to a proxy in clear text.
 
 ### Stdio servers
 

@@ -78,7 +78,7 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 | `get(run_id, *, tenant)` | `get(runId, { tenant })` | Reads a run's current result without writing or calling anything. |
 | `close_run(run_id, *, tenant, actor)` | `closeRun(runId, { tenant, actor, signal })` | Stops an unfinished run. See [Abandoned runs](stores.md#abandoned-runs). |
 | `tree_run_ids(run_id, *, tenant)` | `treeRunIds(runId, { tenant })` | Returns the run id and every run it started below it. See [Memory](memory.md#erase-a-users-memory). |
-| `aclose()` | `close()` | Stops the MCP server processes the agent started. Call it when you are done with an agent that uses `McpStdio`. |
+| `aclose()` | `close()` | Stops the MCP server processes the agent started and closes the `Providers` the SDK created for it. Call it when you are done with an agent that uses `McpStdio` or that you built without passing `providers`. |
 
 `run_id` defaults to a random hex string. It must not start with `c-`, which is reserved for the runs of child agents, and starting a run id that exists raises `RunConflict`.
 

@@ -1,6 +1,5 @@
 SQLiteStore | SqliteStore | TS class naming
 sync_tool_threads | - | ts tools are async; blocking JS is the caller's defect
-connect_timeout_s | - | fetch has no connect timeout
 aclose | close | ts Agent.close()
 - | RunCancelled | py uses asyncio cancellation (CancelledError)
 case | whenCase | case is a JS reserved word

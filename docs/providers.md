@@ -92,20 +92,26 @@ Providers(*, openai, anthropic, gemini, local, max_in_flight=64, clock)
 ProviderConfig(base_url=None, api_key=None, timeout_s=180, connect_timeout_s=5, auth="bearer")
 
 new Providers({ openai, anthropic, gemini, local, maxInFlight: 64, clock })
-provider options: { baseUrl, apiKey, timeoutS, auth }
+provider options: { baseUrl, apiKey, timeoutS, connectTimeoutS: 5, auth }
 ```
 
 Python's `Providers` takes keyword arguments only. Without a provider's configuration the SDK reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`, and the optional `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL`. The default addresses are `https://api.openai.com/v1`, `https://api.anthropic.com` and `https://generativelanguage.googleapis.com`. A missing key raises `MissingApiKey` before anything is stored.
 
 A base URL must use `https`. Plain `http` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`, so a key is never sent in clear text to another host. Anything else, and any URL with credentials, raises `StartError`. Redirects are not followed: a 3xx reply suspends the run with `provider_rejected`.
 
-`timeout_s` (`timeoutS`, default 180) limits one request including reading the body, and a timeout is retried. Python also has `connect_timeout_s` (default 5); TypeScript has no separate connect timeout. A reply body larger than 16 MiB, or a streamed event larger than 1 MiB, suspends the run with `provider_response_invalid`.
+`timeout_s` (`timeoutS`, default 180) limits one request including reading the body, and a timeout is retried. `connect_timeout_s` (`connectTimeoutS`, default 5) limits opening the connection; raise it on networks where connecting is slow. In TypeScript it is one budget for the DNS lookup, the TCP connection, a proxy tunnel and the TLS handshake. In Python it applies to the TCP connection and to the TLS handshake separately, so opening a connection can take up to twice that. A reply body larger than 16 MiB, or a streamed event larger than 1 MiB, suspends the run with `provider_response_invalid`.
 
 ## Throughput
 
 `max_in_flight` (`maxInFlight`, default 64) caps concurrent model calls; further calls wait in order. Throughput is about `max_in_flight / model latency`: 64 calls in flight at 0.5 s per call is about 128 calls per second.
 
-The cap belongs to one `Providers` instance, so create one per process and pass it to every `Agent`; two instances each allow their own 64. In Python the cap applies per running event loop, and `await providers.aclose()` closes the HTTP connections before the loop ends.
+The cap belongs to one `Providers` instance, so create one per process and pass it to every `Agent`; two instances each allow their own 64. In Python the cap applies per running event loop. `await providers.aclose()` (`await providers.close()` in TypeScript) closes the HTTP connections of a `Providers` you created yourself; call it before the loop ends. A `Providers` the SDK created for an agent or workflow is closed by `Agent.close()` and `Workflow.close()` (`aclose()` in Python).
+
+## Proxies
+
+TypeScript sends `https` provider calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`. It reads no other proxy variable, and Node's `NODE_USE_ENV_PROXY` is not needed. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings.
+
+Neither SDK sends a plain `http` call (allowed on loopback only) through a proxy, so a key is never sent to a proxy in clear text.
 
 ## Retries
 
