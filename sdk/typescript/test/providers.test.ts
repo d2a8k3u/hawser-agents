@@ -688,6 +688,24 @@ test("proxy variable without a scheme is an http proxy, as in Python", async (t)
   );
 });
 
+test("host in NO_PROXY bypasses HTTPS_PROXY", async (t) => {
+  const stalledOrigin = await proxy(t, "silent");
+  const tunnel = await proxy(t, "tunnel");
+  const providers = builtUnderProxyEnv({ HTTPS_PROXY: tunnel.url, NO_PROXY: "127.0.0.1" }, () =>
+    checkedProviders("openai", `https://127.0.0.1:${stalledOrigin.port}`, {}, {
+      connectTimeoutS: STALL_CONNECT_TIMEOUT_S,
+      timeoutS: LONG_TIMEOUT_S,
+    }),
+  );
+
+  const result = await providers.call(modelCall("openai"));
+
+  assert.deepEqual(
+    [result, tunnel.connections, stalledOrigin.connections],
+    [{ failure: "connection", random: FIXED_RANDOM }, 0, 1],
+  );
+});
+
 test("env proxy never carries cleartext http", async (t) => {
   const silent = await proxy(t, "silent");
   const server = await fake(t, { replies: [{ body: "{}" }] });
