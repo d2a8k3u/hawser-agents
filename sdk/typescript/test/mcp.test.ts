@@ -38,7 +38,11 @@ import {
   type Script,
 } from "./fake-mcp.ts";
 import { SCRIPT_USAGE, type FakeProvider } from "./fake-provider.ts";
+import { startProxy, type LoopbackProxy } from "./loopback-proxy.ts";
+import { clearProxyEnv } from "./proxy-env.ts";
 import { logCapture, spanCapture, spanText } from "./telemetry.ts";
+
+clearProxyEnv();
 
 type Transport = "stdio" | "http" | "http-sse";
 
@@ -72,6 +76,9 @@ const BEARER_CANARY = "canary-bearer-9c41e7";
 const OBSERVATION_TIMEOUT_MS = 5_000;
 const OBSERVATION_POLL_MS = 10;
 const HANGING_TEST_TIMEOUT_MS = 20_000;
+const STALL_CONNECT_TIMEOUT_S = 0.3;
+const STALL_CONNECT_TIMEOUT_MS = 300;
+const STALL_FAILURE_BOUND_MS = 800;
 const NEVER_ABORTED = new AbortController().signal;
 let scratchFiles = 0;
 
@@ -723,6 +730,52 @@ test("unreachable and legacy fail start", async (t) => {
   }
 });
 
+async function silentProxy(t: TestContext): Promise<LoopbackProxy> {
+  const proxy = await startProxy("silent");
+  t.after(() => proxy.close());
+  return proxy;
+}
+
+test(
+  "connect stall fails start like an unreachable server within connectTimeoutS",
+  { timeout: HANGING_TEST_TIMEOUT_MS },
+  async (t) => {
+    const stalling = await silentProxy(t);
+    const provider = await greeting(t);
+    const server = McpHttp({
+      name: SERVER,
+      url: `https://127.0.0.1:${stalling.port}/mcp`,
+      connectTimeoutS: STALL_CONNECT_TIMEOUT_S,
+    });
+    const startedAtMs = performance.now();
+
+    const failure = await started(mcpAgent(t, provider, [server])).catch((thrown: unknown) => thrown);
+
+    const elapsedMs = performance.now() - startedAtMs;
+    assert.ok(failure instanceof McpServerUnavailable);
+    assert.ok(failure instanceof StartError);
+    assert.equal(failure.server, SERVER);
+    assert.ok(
+      elapsedMs >= STALL_CONNECT_TIMEOUT_MS && elapsedMs < STALL_FAILURE_BOUND_MS,
+      `start failed after ${elapsedMs} ms`,
+    );
+    assert.equal(provider.requests.length, 0);
+  },
+);
+
+test("env proxy never carries cleartext http to MCP", async (t) => {
+  const proxy = await silentProxy(t);
+  setEnv(t, "HTTP_PROXY", proxy.url);
+  setEnv(t, "http_proxy", proxy.url);
+  setEnv(t, BEARER_ENV, BEARER_CANARY);
+  const mcp = await fakeServer(t, "http", { tools: [textTool("search")] }, { bearerEnv: BEARER_ENV });
+
+  await started(mcpAgent(t, await greeting(t), [mcp.server]));
+
+  assert.equal(proxy.connections, 0);
+  assert.deepEqual(mcp.records().map((record) => record.headers?.authorization), [`Bearer ${BEARER_CANARY}`]);
+});
+
 test("legacy error names the protocol version the SDK speaks", async (t) => {
   const mcp = await fakeServer(t, "http", { tools: [textTool("search")], legacy: true });
 
@@ -932,6 +985,11 @@ const INVALID_SERVERS: readonly { readonly name: string; readonly build: () => u
     problem: /callTimeoutS/,
   },
   {
+    name: "connect timeout not positive",
+    build: () => McpHttp({ name: SERVER, url: LOOPBACK_URL, connectTimeoutS: 0 }),
+    problem: /connectTimeoutS/,
+  },
+  {
     name: "duplicate server names",
     build: () =>
       new Agent({
@@ -957,6 +1015,10 @@ test("invalid server rejected at construction", () => {
   for (const { name, build, problem } of INVALID_SERVERS) {
     assert.throws(build, problem, name);
   }
+});
+
+test("McpHttp connect timeout defaults to 10 s", () => {
+  assert.equal(McpHttp({ name: SERVER, url: LOOPBACK_URL }).connectTimeoutS, 10);
 });
 
 test("listing cached for ttl", async (t) => {

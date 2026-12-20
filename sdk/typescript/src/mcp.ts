@@ -1,6 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { Agent as HttpAgent, request as httpRequest, validateHeaderValue, type IncomingMessage } from "node:http";
-import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import type { IncomingMessage } from "node:http";
 import { constants } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -8,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { untilAborted } from "./cancel.ts";
 import { callJson, CoreRejected, type JsonObject, type McpRoute } from "./core.ts";
 import { CoreDefect, McpLegacyServer, McpServerUnavailable, StartError } from "./errors.ts";
+import { HttpPool, isSendableHeader } from "./http-pool.ts";
 import { BodyTooLarge, UNENCODED_REPLY_HEADERS, cappedChunks, isContentEncoded } from "./http-reply.ts";
 import { logWarning } from "./log.ts";
 import { baseUrlProblem, bearerAuthorization, requireMaxInFlight, requireTimeoutS } from "./providers.ts";
@@ -23,6 +23,7 @@ export type McpHttpOptions = {
   readonly bearerEnv?: string;
   readonly tools?: ToolSettings;
   readonly callTimeoutS?: number;
+  readonly connectTimeoutS?: number;
   readonly maxInFlight?: number;
 };
 
@@ -42,6 +43,7 @@ export type McpHttp = {
   readonly bearerEnv: string | undefined;
   readonly tools: ToolSettings;
   readonly callTimeoutS: number;
+  readonly connectTimeoutS: number;
   readonly maxInFlight: number;
 };
 
@@ -119,6 +121,7 @@ const TEXT_BLOCK = "text";
 const MCP_TOOL_DROPPED = "mcp_tool_dropped";
 const MCP_SERVER_RESTARTED = "mcp_server_restarted";
 const DEFAULT_CALL_TIMEOUT_S = 60;
+const DEFAULT_CONNECT_TIMEOUT_S = 10;
 const DEFAULT_MAX_IN_FLIGHT = 16;
 const RESPAWN_BACKOFF_BASE_S = 1;
 const RESPAWN_BACKOFF_CAP_S = 30;
@@ -204,14 +207,24 @@ export function McpHttp({
   bearerEnv,
   tools = {},
   callTimeoutS = DEFAULT_CALL_TIMEOUT_S,
+  connectTimeoutS = DEFAULT_CONNECT_TIMEOUT_S,
   maxInFlight = DEFAULT_MAX_IN_FLIGHT,
 }: McpHttpOptions): McpHttp {
   requireServer(name, callTimeoutS, maxInFlight);
+  requireTimeoutS(connectTimeoutS, "connectTimeoutS");
   const problem = baseUrlProblem(url);
   if (problem !== undefined) {
     throw new RangeError(`url: ${problem}`);
   }
-  return factoryBuilt({ name, url, bearerEnv, tools: frozenSettings(tools), callTimeoutS, maxInFlight });
+  return factoryBuilt({
+    name,
+    url,
+    bearerEnv,
+    tools: frozenSettings(tools),
+    callTimeoutS,
+    connectTimeoutS,
+    maxInFlight,
+  });
 }
 
 export function McpStdio({
@@ -515,16 +528,14 @@ async function httpReply(response: IncomingMessage, id: number, signal: AbortSig
 
 class HttpTransport implements Transport {
   readonly #url: URL;
-  readonly #sockets: HttpAgent;
-  readonly #send: typeof httpRequest;
+  readonly #pool: HttpPool;
+  readonly #connectTimeoutMs: number;
   #nextId = 1;
 
   constructor(server: McpHttp) {
     this.#url = new URL(server.url);
-    const pool = { keepAlive: true, maxSockets: server.maxInFlight + LISTING_CONNECTIONS };
-    const encrypted = this.#url.protocol === "https:";
-    this.#sockets = encrypted ? new HttpsAgent(pool) : new HttpAgent(pool);
-    this.#send = encrypted ? httpsRequest : httpRequest;
+    this.#pool = new HttpPool(server.maxInFlight + LISTING_CONNECTIONS, process.env);
+    this.#connectTimeoutMs = Math.ceil(server.connectTimeoutS * MS_PER_S);
   }
 
   async request(
@@ -548,20 +559,17 @@ class HttpTransport implements Transport {
   async confirmModern(): Promise<void> {}
 
   async close(): Promise<void> {
-    this.#sockets.destroy();
+    this.#pool.close();
   }
 
-  #posted(
+  async #posted(
     body: string,
     headers: Readonly<Record<string, string>>,
     bearer: string | undefined,
     signal: AbortSignal,
   ): Promise<IncomingMessage> {
-    return new Promise((resolve, reject) => {
-      const request = this.#send(this.#url, {
-        method: "POST",
-        agent: this.#sockets,
-        signal,
+    try {
+      return await this.#pool.post(this.#url, {
         headers: {
           ...headers,
           "content-type": "application/json",
@@ -570,11 +578,13 @@ class HttpTransport implements Transport {
           "mcp-protocol-version": PROTOCOL_VERSION,
           ...(bearer === undefined ? {} : { authorization: bearerAuthorization(bearer) }),
         },
+        body,
+        signal,
+        connectTimeoutMs: this.#connectTimeoutMs,
       });
-      request.once("response", resolve);
-      request.on("error", (error) => reject(transportFailure(error, signal)));
-      request.end(body);
-    });
+    } catch (error) {
+      throw transportFailure(error, signal);
+    }
   }
 }
 
@@ -1119,18 +1129,6 @@ class Connection {
   }
 }
 
-function isHeaderSafeBearer(bearer: string): boolean {
-  try {
-    validateHeaderValue("authorization", bearerAuthorization(bearer));
-  } catch (error) {
-    if (error instanceof TypeError) {
-      return false;
-    }
-    throw error;
-  }
-  return true;
-}
-
 function bearerOf(bearers: Bearers, server: string): string | undefined {
   return Object.hasOwn(bearers, server) ? bearers[server] : undefined;
 }
@@ -1167,7 +1165,7 @@ export class McpServers {
       if (bearer === undefined || bearer === "") {
         throw new StartError(`${source}: set ${variable}`);
       }
-      if (!isHeaderSafeBearer(bearer)) {
+      if (!isSendableHeader("authorization", bearerAuthorization(bearer))) {
         throw new StartError(`${source}: not a valid HTTP header value`);
       }
       bearers[server.name] = bearer;
