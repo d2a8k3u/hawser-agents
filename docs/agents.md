@@ -93,6 +93,20 @@ In TypeScript, `signal` takes an `AbortSignal` that cancels the call. Python can
 
 In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`.
 
+### Many runs in one Python process
+
+With about 1000 concurrent runs in one process, CPython's full garbage collections paused the event loop for 67 to 75 ms, 6 to 8 times in about 15 seconds (SDK benchmark, CPython 3.11). Every run waits out each pause. Once your process has started, freeze the objects it holds and raise the collection thresholds:
+
+```python
+import gc
+
+gc.collect()
+gc.freeze()
+gc.set_threshold(50_000, 20, 100)
+```
+
+Higher thresholds let more garbage build up between collections, so check the process's memory after you raise them.
+
 ## Run results
 
 Every run method returns a `RunResult`.

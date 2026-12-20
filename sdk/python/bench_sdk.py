@@ -214,6 +214,14 @@ METRICS_BY_MEASUREMENT: Mapping[str, tuple[str, ...]] = {
 }
 
 CONCURRENT_RUNS = 1_000
+LOAD_GC_YOUNG_THRESHOLD = 50_000
+LOAD_GC_MIDDLE_THRESHOLD = 20
+LOAD_GC_OLD_THRESHOLD = 100
+LOAD_GC_THRESHOLDS: tuple[int, int, int] = (
+    LOAD_GC_YOUNG_THRESHOLD,
+    LOAD_GC_MIDDLE_THRESHOLD,
+    LOAD_GC_OLD_THRESHOLD,
+)
 APPEND_P99_BUDGET_MS = 20.0
 MCP_BUSY_QUEUED_TARGET = 500
 MEMORY_SEARCH_P99_BUDGET_MS = 50.0
@@ -1093,10 +1101,24 @@ def new_run_ids(count: int) -> list[str]:
     return [uuid.uuid4().hex for _ in range(count)]
 
 
+@contextmanager
+def load_gc() -> Iterator[None]:
+    saved = gc.get_threshold()
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(*LOAD_GC_THRESHOLDS)
+    try:
+        yield
+    finally:
+        gc.set_threshold(*saved)
+        gc.unfreeze()
+
+
 async def steady_load(providers: Providers, store: Store) -> tuple[float, float]:
     timed = TimedStore(store)
     agent = bench_agent(providers, timed, LOAD_STEPS, fetch_page)
-    outcome = await drive_load(plain_run(agent), new_run_ids(CONCURRENT_RUNS))
+    with load_gc():
+        outcome = await drive_load(plain_run(agent), new_run_ids(CONCURRENT_RUNS))
     require_all(outcome.results, COMPLETED)
     window = steady_window(outcome.began_ns, outcome.ended_ns)
     steady = window.within(timed.samples)

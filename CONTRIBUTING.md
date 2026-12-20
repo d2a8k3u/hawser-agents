@@ -104,6 +104,14 @@ HAWSER_AGENTS_EXAMPLE_MODEL=gpt-5.5 OPENAI_API_KEY=... uv run python live/live_t
 
 `scripts/bench-gate.sh` runs the store and SDK benchmarks against their budgets. It needs an otherwise idle machine and Docker, and exits with 3 when other processes use too much CPU to measure.
 
+The gate starts its own Postgres, `hawser-agents-pg-bench` on `127.0.0.1:55433`, with its data on tmpfs and `fsync=off`, and removes it when it ends. It needs no `HAWSER_AGENTS_PG_DSN` and measures the SDK, not the disk. To measure appends against a Postgres that writes to disk, run:
+
+```
+export HAWSER_AGENTS_PG_DSN="$(scripts/pg-test.sh up)"
+cd sdk/python
+uv run python bench_sdk.py --only append_latency,append_throughput
+```
+
 ## Commits and pull requests
 
 Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/): `fix(core): ...`, `feat(python): ...`, `docs: ...`. A pull request runs the CI workflow on Linux and macOS; it must pass before review.

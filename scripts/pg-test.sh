@@ -7,9 +7,12 @@ readonly IMAGE="pgvector/pgvector:1.0.0-pg17"
 readonly READY_TIMEOUT_S=60
 readonly HOST_ADDRESS="127.0.0.1"
 readonly CONTAINER_PORT="5432/tcp"
+readonly BENCH_NAME="hawser-agents-pg-bench"
+readonly BENCH_PORT="55433"
+readonly DATA_DIR="/var/lib/postgresql/data"
 
 usage() {
-    printf 'usage: %s up [name] [port] | down [name]\n' "$0" >&2
+    printf 'usage: %s up [name] [port] | bench-up | down [name]\n' "$0" >&2
     exit 2
 }
 
@@ -49,6 +52,10 @@ wait_until_ready() {
     done
 }
 
+print_dsn() {
+    printf 'postgresql://postgres@%s:%s/postgres\n' "$HOST_ADDRESS" "$1"
+}
+
 up() {
     local name="${1:-$DEFAULT_NAME}"
     local port="${2:-$DEFAULT_PORT}"
@@ -62,7 +69,16 @@ up() {
             ;;
     esac
     wait_until_ready "$name"
-    printf 'postgresql://postgres@%s:%s/postgres\n' "$HOST_ADDRESS" "$port"
+    print_dsn "$port"
+}
+
+bench_up() {
+    down "$BENCH_NAME"
+    docker run -d --name "$BENCH_NAME" -p "$HOST_ADDRESS:$BENCH_PORT:$CONTAINER_PORT" \
+        --tmpfs "$DATA_DIR" -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE" \
+        postgres -c fsync=off >/dev/null
+    wait_until_ready "$BENCH_NAME"
+    print_dsn "$BENCH_PORT"
 }
 
 down() {
@@ -74,6 +90,7 @@ down() {
 
 case "${1:-}" in
     up) up "${2:-}" "${3:-}" ;;
+    bench-up) bench_up ;;
     down) down "${2:-}" ;;
     *) usage ;;
 esac

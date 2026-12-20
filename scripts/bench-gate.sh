@@ -5,11 +5,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_ROOT
 readonly PY_SDK="$REPO_ROOT/sdk/python"
 readonly TS_SDK="$REPO_ROOT/sdk/typescript"
+readonly PG_TEST="$REPO_ROOT/scripts/pg-test.sh"
+readonly BENCH_POSTGRES="hawser-agents-pg-bench"
 
 readonly DEFAULT_ROUNDS=3
 readonly BUILD_TIMEOUT_S=1800
 readonly BENCH_TIMEOUT_S=600
 readonly DOCKER_TIMEOUT_S=60
+readonly PG_START_TIMEOUT_S=180
 readonly IDLE_FOREIGN_CPU_PCT_MAX=50
 readonly ATTEMPTS_PER_ROUND=3
 readonly OWN_CONTAINER_PREFIX="hawser-agents"
@@ -73,6 +76,26 @@ build_artefacts() {
     (cd "$TS_SDK" && timeout "$BUILD_TIMEOUT_S" npm run build:native)
 }
 
+stop_bench_postgres() {
+    if ! timeout "$DOCKER_TIMEOUT_S" "$PG_TEST" down "$BENCH_POSTGRES"; then
+        printf 'bench-gate: could not remove %s; run scripts/pg-test.sh down %s\n' \
+            "$BENCH_POSTGRES" "$BENCH_POSTGRES" >&2
+    fi
+}
+
+start_bench_postgres() {
+    local dsn
+    trap stop_bench_postgres EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if ! dsn="$(timeout "$PG_START_TIMEOUT_S" "$PG_TEST" bench-up)"; then
+        printf 'bench-gate: bench postgres did not start\n' >&2
+        exit "$EXIT_BENCH_ERROR"
+    fi
+    export HAWSER_AGENTS_PG_DSN="$dsn"
+    printf 'bench postgres %s fsync=off tmpfs\n' "$dsn"
+}
+
 run_round() {
     local round="$1" attempt="$2"
     round_failed=0
@@ -103,9 +126,8 @@ main() {
     local rounds="${1:-$DEFAULT_ROUNDS}" gate_failed=0 gate_not_idle=0 round attempt verdict
     [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || usage_error "rounds must be a positive integer, got '$rounds'"
     require_commands "${REQUIRED_COMMANDS[@]}"
-    [[ -n "${HAWSER_AGENTS_PG_DSN:-}" ]] ||
-        usage_error "HAWSER_AGENTS_PG_DSN is not set; start Postgres with scripts/pg-test.sh up"
     build_artefacts
+    start_bench_postgres
     for ((round = 1; round <= rounds; round++)); do
         for ((attempt = 1; attempt <= ATTEMPTS_PER_ROUND; attempt++)); do
             run_round "$round" "$attempt"
