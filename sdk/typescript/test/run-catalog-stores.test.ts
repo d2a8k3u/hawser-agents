@@ -1,11 +1,12 @@
 import { after, before, describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import pg from "pg";
 
@@ -78,6 +79,10 @@ const LOCK_WAIT_POLL_MS = 5;
 const LOCK_WAIT_DEADLINE_MS = 3000;
 const SKIP_LOCKED_WAIT_MS = 2000;
 const BLOCKED = "blocked";
+const V1_SQLITE_STORE = fileURLToPath(new URL("../../../conformance/stores/v1/sqlite.db", import.meta.url));
+const V1_MARKED_ROOT = "v1-marked";
+const V1_KEPT_ROOT = "v1-kept";
+const V1_KEPT_ENTRY_COUNT = 4;
 const COUNT_LOCK_WAITS =
   "SELECT count(*) AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
 
@@ -697,6 +702,45 @@ describe("sqlite erase", () => {
     assert.ok(holds(await storedTexts(), marker));
 
     assert.equal((await store.purgeClosed(tenant, Date.now() + FAR_FUTURE_MS, undefined, PAGE)).deleted, 1);
+
+    assert.ok(!holds(await storedTexts(), marker));
+    assert.equal(statSync(`${file}-wal`).size, 0);
+  });
+
+  function writeV1StoreWithFreedMarkerCopy(file: string, tenant: string, entry: string): void {
+    copyFileSync(V1_SQLITE_STORE, file);
+    const writer = new DatabaseSync(file);
+    try {
+      writer.exec("PRAGMA journal_mode = WAL");
+      writer.exec("PRAGMA secure_delete = OFF");
+      const insertRun = writer.prepare(
+        "INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed) VALUES (?, ?, ?, 1, ?, 1)",
+      );
+      const insertEntry = writer.prepare("INSERT INTO hawser_agents_entries VALUES (?, ?, ?, ?)");
+      insertRun.run(tenant, V1_MARKED_ROOT, 1, JOURNAL_VERSION);
+      insertRun.run(tenant, V1_KEPT_ROOT, V1_KEPT_ENTRY_COUNT, JOURNAL_VERSION);
+      for (let seq = 0; seq < V1_KEPT_ENTRY_COUNT; seq += 1) {
+        insertEntry.run(tenant, V1_KEPT_ROOT, seq, ENTRY);
+      }
+      insertEntry.run(tenant, V1_MARKED_ROOT, 0, entry);
+      insertEntry.run(tenant, V1_MARKED_ROOT, 1, entry);
+      writer
+        .prepare("DELETE FROM hawser_agents_entries WHERE tenant = ? AND run_id = ? AND seq = ?")
+        .run(tenant, V1_MARKED_ROOT, 1);
+    } finally {
+      writer.close();
+    }
+  }
+
+  test("sqlite delete after upgrade leaves no marker written before it", async (t) => {
+    const { store, file, storedTexts } = sqliteStore(t);
+    t.after(() => store.close());
+    const tenant = randomUUID();
+    const { marker, entry } = markedEntry();
+    writeV1StoreWithFreedMarkerCopy(file, tenant, entry);
+
+    await store.migrate();
+    assert.equal(await store.deleteTree(tenant, V1_MARKED_ROOT), true);
 
     assert.ok(!holds(await storedTexts(), marker));
     assert.equal(statSync(`${file}-wal`).size, 0);

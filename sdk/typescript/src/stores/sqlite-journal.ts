@@ -15,6 +15,7 @@ import {
   EMPTY_STORE_SCHEMA_VERSION,
   PARENT_LINK_CHECK,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_WITHOUT_RUN_TIMES,
   migrationReport,
   migrationStepsFrom,
   requireCurrentSchema,
@@ -49,6 +50,7 @@ const OVERWRITE_DELETED_CONTENT = "PRAGMA secure_delete = ON";
 const CHECKPOINT_WAIT_MS = 1000;
 const SET_CHECKPOINT_WAIT = `PRAGMA busy_timeout = ${CHECKPOINT_WAIT_MS}`;
 const TRUNCATE_WAL = "PRAGMA wal_checkpoint(TRUNCATE)";
+const REWRITE_WITHOUT_FREE_SPACE = "VACUUM";
 
 const ADD_COLUMN_PLACEHOLDER_MS = 0;
 const CREATED_AT_COLUMN = `created_at INTEGER NOT NULL DEFAULT ${ADD_COLUMN_PLACEHOLDER_MS}`;
@@ -351,6 +353,17 @@ function migrateSchemaFrom(database: DatabaseSync, found: number): void {
   }
 }
 
+function migrateInTransaction(database: DatabaseSync): MigrationReport {
+  return inTransaction(database, "BEGIN IMMEDIATE", () => {
+    const found = storedSchemaVersion(database);
+    const steps = migrationStepsFrom(found);
+    if (steps.length > 0) {
+      migrateSchemaFrom(database, found);
+    }
+    return migrationReport(found, steps, steps.length > 0);
+  });
+}
+
 function appendRows(
   statements: Statements,
   { tenant, runId, epoch, seq, entries, closes }: AppendRequest,
@@ -554,14 +567,13 @@ export class SqliteJournal {
       return migrationReport(found, migrationStepsFrom(found), false);
     }
     const database = this.#connected();
-    return inTransaction(database, "BEGIN IMMEDIATE", () => {
-      const found = storedSchemaVersion(database);
-      const steps = migrationStepsFrom(found);
-      if (steps.length > 0) {
-        migrateSchemaFrom(database, found);
-      }
-      return migrationReport(found, steps, steps.length > 0);
-    });
+    if (storedSchemaVersion(database) !== SCHEMA_VERSION_WITHOUT_RUN_TIMES) {
+      return migrateInTransaction(database);
+    }
+    database.exec(REWRITE_WITHOUT_FREE_SPACE);
+    const report = migrateInTransaction(database);
+    truncateWal(database);
+    return report;
   }
 
   #connected(): DatabaseSync {

@@ -18,6 +18,7 @@ from hawser_agents.stores.contract import (
     PARENT_CONSTRAINT,
     RUNS_TABLE,
     SCHEMA_VERSION,
+    UPGRADABLE_SCHEMA_VERSION,
     WHOLE_PARENT_LINK,
     Journal,
     MigrationReport,
@@ -55,6 +56,7 @@ CHECKPOINT_WAIT_MS = 1000
 WAIT_FOR_LOCKS = f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}"
 WAIT_FOR_CHECKPOINT = f"PRAGMA busy_timeout = {CHECKPOINT_WAIT_MS}"
 CHECKPOINT_TRUNCATE = "PRAGMA wal_checkpoint(TRUNCATE)"
+REWRITE_WITHOUT_FREE_SPACE = "VACUUM"
 MAX_APPENDS_PER_COMMIT = 64
 MAX_ENTRY_BYTES_PER_COMMIT = 1024 * 1024
 PRIMARY_RESULT_CODE_MASK = 0xFF
@@ -445,7 +447,12 @@ def _migrate_file(path: str, dry_run: bool) -> MigrationReport:
     if dry_run:
         return _plan_file(path)
     with closing(connect_durable(path)) as connection:
-        return _migrate(connection, dry_run=False)
+        if _found_schema_version(connection) != UPGRADABLE_SCHEMA_VERSION:
+            return _migrate(connection, dry_run=False)
+        connection.execute(REWRITE_WITHOUT_FREE_SPACE)
+        report = _migrate(connection, dry_run=False)
+        _checkpoint_truncate(connection)
+        return report
 
 
 def _insert_entries(

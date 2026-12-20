@@ -2,7 +2,7 @@ import { StoreSchemaNewer, StoreSchemaOutdated } from "../errors.ts";
 
 export const SCHEMA_VERSION = 2;
 export const EMPTY_STORE_SCHEMA_VERSION = 0;
-const SCHEMA_VERSION_WITHOUT_RUN_TIMES = 1;
+export const SCHEMA_VERSION_WITHOUT_RUN_TIMES = 1;
 const CREATE_SCHEMA_STEP = `create schema version ${SCHEMA_VERSION}`;
 const ADD_RUN_TIMES_STEP = `upgrade schema version ${SCHEMA_VERSION_WITHOUT_RUN_TIMES} to ${SCHEMA_VERSION}: add run times and run indexes`;
 const PARENT_LINK_CHECK_NAME = "hawser_agents_runs_parent";

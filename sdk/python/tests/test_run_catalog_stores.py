@@ -1,5 +1,6 @@
 import asyncio
 import re
+import shutil
 import sqlite3
 import time
 from collections.abc import Sequence
@@ -13,6 +14,7 @@ import pytest
 from store_harness import (
     JOURNAL_VERSION,
     NEXT_ENTRY,
+    V1_SQLITE_STORE,
     DurableBackend,
     OpenStores,
     as_catalog,
@@ -111,6 +113,18 @@ PURGE_STATEMENT_BUDGET = 3
 MARKER = "erase-me-7f3a9c"
 MARKED_ENTRY = '{"note":"' + MARKER * 400 + '"}'
 BLOCKED_DELETE_BOUND_S = 3.0
+V1_MARKED_ROOT = "v1-marked"
+V1_KEPT_ROOT = "v1-kept"
+V1_KEPT_ENTRY_COUNT = 4
+V1_MARKED_ENTRY = '{"note":"' + MARKER + '"}'
+V1_INSERT_RUN = (
+    "INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, "
+    "journal_version, closed) VALUES (?, ?, ?, 1, ?, 1)"
+)
+V1_INSERT_ENTRY = "INSERT INTO hawser_agents_entries VALUES (?, ?, ?, ?)"
+V1_DELETE_ENTRY = (
+    "DELETE FROM hawser_agents_entries WHERE tenant = ? AND run_id = ? AND seq = ?"
+)
 RACED_TREES = 50
 RACED_BATCH = 10
 PLAN_TENANTS = 300
@@ -886,6 +900,42 @@ def test_sqlite_delete_leaves_no_marker_on_disk(sqlite_path: Path) -> None:
             await create_marked_root(store, "marked")
             assert marker_is_on_disk(sqlite_path)
             assert await store.delete_tree(TENANT, "marked") is True
+            assert not marker_is_on_disk(sqlite_path)
+            assert wal_file(sqlite_path).stat().st_size == 0
+        finally:
+            await store.close()
+
+    asyncio.run(scenario())
+
+
+def write_v1_store_with_freed_marker_copy(path: Path) -> None:
+    shutil.copyfile(V1_SQLITE_STORE, path)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA secure_delete = OFF")
+        connection.execute(V1_INSERT_RUN, (TENANT, V1_MARKED_ROOT, 1, JOURNAL_VERSION))
+        connection.execute(
+            V1_INSERT_RUN, (TENANT, V1_KEPT_ROOT, V1_KEPT_ENTRY_COUNT, JOURNAL_VERSION)
+        )
+        for seq in range(V1_KEPT_ENTRY_COUNT):
+            connection.execute(V1_INSERT_ENTRY, (TENANT, V1_KEPT_ROOT, seq, NEXT_ENTRY))
+        for seq in range(2):
+            connection.execute(
+                V1_INSERT_ENTRY, (TENANT, V1_MARKED_ROOT, seq, V1_MARKED_ENTRY)
+            )
+        connection.execute(V1_DELETE_ENTRY, (TENANT, V1_MARKED_ROOT, 1))
+
+
+def test_sqlite_delete_after_upgrade_leaves_no_marker_written_before_it(
+    sqlite_path: Path,
+) -> None:
+    write_v1_store_with_freed_marker_copy(sqlite_path)
+
+    async def scenario() -> None:
+        store = SQLiteStore(sqlite_path)
+        try:
+            await store.migrate()
+            assert await store.delete_tree(TENANT, V1_MARKED_ROOT) is True
             assert not marker_is_on_disk(sqlite_path)
             assert wal_file(sqlite_path).stat().st_size == 0
         finally:
