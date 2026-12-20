@@ -3,9 +3,11 @@ import {
   createServer,
   type IncomingHttpHeaders,
   type IncomingMessage,
+  type RequestListener,
   type Server,
   type ServerResponse,
 } from "node:http";
+import { createServer as createTlsServer, type Server as TlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -14,7 +16,8 @@ export type SseFixtureEvent = { readonly event: string; readonly data: string };
 
 export type FakeReply = {
   readonly status?: number;
-  readonly headers?: Readonly<Record<string, string>>;
+  readonly headers?: Readonly<Record<string, string | string[]>>;
+  readonly delayMs?: number;
   readonly body?: string;
   readonly bodyBytes?: Uint8Array;
   readonly dripMs?: number;
@@ -48,6 +51,7 @@ export type FakeOptions = {
   readonly maxBodyBytes?: number;
   readonly holdAt?: number;
   readonly streamPieces?: number;
+  readonly tls?: { readonly key: Buffer; readonly cert: Buffer };
 };
 
 export type RecordedRequest = {
@@ -107,24 +111,33 @@ const CONTEXT_EXCEEDED: Readonly<Record<Format, FakeReply>> = {
 };
 
 export class FakeProvider {
-  readonly #server: Server;
+  readonly #server: Server | TlsServer;
   readonly #options: FakeOptions;
   readonly #requests: RecordedRequest[] = [];
   readonly #held = Promise.withResolvers<void>();
   #inFlight = 0;
   #maxConcurrency = 0;
+  #connections = 0;
+  #closedConnections = 0;
   #eventsSent = 0;
   #peerClosedAt: number | undefined;
   readonly #cutting = new WeakSet<ServerResponse>();
 
   private constructor(options: FakeOptions) {
     this.#options = options;
-    this.#server = createServer((request, response) => {
+    const listener: RequestListener = (request, response) => {
       this.#serve(request, response).catch((error: unknown) => {
         if (!response.headersSent) {
           response.writeHead(500, { "content-type": "text/plain" });
         }
         response.end(`fake provider failed: ${String(error)}`);
+      });
+    };
+    this.#server = options.tls === undefined ? createServer(listener) : createTlsServer(options.tls, listener);
+    this.#server.on("connection", (socket) => {
+      this.#connections += 1;
+      socket.once("close", () => {
+        this.#closedConnections += 1;
       });
     });
   }
@@ -150,7 +163,7 @@ export class FakeProvider {
   }
 
   get url(): string {
-    return `http://${LOOPBACK_HOST}:${this.port}`;
+    return `${this.#options.tls === undefined ? "http" : "https"}://${LOOPBACK_HOST}:${this.port}`;
   }
 
   get requests(): readonly RecordedRequest[] {
@@ -159,6 +172,14 @@ export class FakeProvider {
 
   get maxConcurrency(): number {
     return this.#maxConcurrency;
+  }
+
+  get connections(): number {
+    return this.#connections;
+  }
+
+  get closedConnections(): number {
+    return this.#closedConnections;
   }
 
   get held(): Promise<void> {
@@ -198,6 +219,9 @@ export class FakeProvider {
       }
       await sleep(this.#options.delayMs ?? 0);
       const reply = this.#replyFor(path, body, ordinal);
+      if (reply.delayMs !== undefined) {
+        await sleep(reply.delayMs);
+      }
       if (reply.events === undefined) {
         await send(response, reply);
       } else {

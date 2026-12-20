@@ -1,9 +1,11 @@
+import type { IncomingMessage } from "node:http";
 import { isIPv4 } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ModelCall, ProviderName } from "./core.ts";
 import { Countdown, StreamPauses } from "./deadline.ts";
 import { CoreDefect, MissingApiKey, StartError } from "./errors.ts";
+import { ConnectionLost, HttpPool, isSendableHeader, responseChunks } from "./http-pool.ts";
 import { BodyTooLarge, UNENCODED_REPLY_HEADERS, cappedChunks, isContentEncoded } from "./http-reply.ts";
 import { SseFramer, SseTooLarge, streamBatches, type SseEvent } from "./stream.ts";
 
@@ -13,6 +15,7 @@ export type ProviderConfig = {
   readonly baseUrl?: string;
   readonly apiKey?: string;
   readonly timeoutS?: number;
+  readonly connectTimeoutS?: number;
   readonly auth?: ProviderAuth;
 };
 
@@ -60,7 +63,12 @@ export type ProvidersOptions = {
 
 type KeyHeaders = Readonly<Record<string, string>>;
 
-type Endpoint = { readonly baseUrl: string; readonly keyHeaders: KeyHeaders; readonly timeoutS: number };
+type Endpoint = {
+  readonly baseUrl: string;
+  readonly keyHeaders: KeyHeaders;
+  readonly timeoutS: number;
+  readonly connectTimeoutS: number;
+};
 
 export type RunEndpoints = ReadonlyMap<ProviderName, Endpoint>;
 
@@ -104,10 +112,13 @@ const PROVIDER_DEFAULTS: Readonly<Record<HostedProvider, ProviderDefaults>> = {
 
 const PROVIDER_NAMES: readonly ProviderName[] = ["openai", "anthropic", "gemini", LOCAL_PROVIDER];
 const DEFAULT_TIMEOUT_S = 180;
+const DEFAULT_CONNECT_TIMEOUT_S = 5;
 const DEFAULT_MAX_IN_FLIGHT = 64;
 const MAX_TIMER_MS = 0xffff_ffff;
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const PASSED_RESPONSE_HEADERS = ["retry-after", "retry-after-ms", "x-should-retry"] as const;
+const FIRST_SUCCESS_STATUS = 200;
+const FIRST_STATUS_PAST_SUCCESS = 300;
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "[::1]"]);
 const IPV4_LOOPBACK_PREFIX = "127.";
 
@@ -156,13 +167,8 @@ export function bearerAuthorization(apiKey: string): string {
 }
 
 function requireHeaderSafeKey(provider: ProviderName, keyHeaders: KeyHeaders): KeyHeaders {
-  try {
-    new Headers(keyHeaders);
-  } catch (error) {
-    if (error instanceof TypeError) {
-      throw new StartError(`providers.${provider}.api_key: not a valid HTTP header value`);
-    }
-    throw error;
+  if (!Object.entries(keyHeaders).every(([name, value]) => isSendableHeader(name, value))) {
+    throw new StartError(`providers.${provider}.api_key: not a valid HTTP header value`);
   }
   return keyHeaders;
 }
@@ -191,12 +197,19 @@ function localKeyHeaders(config: ProviderConfig, baseUrl: string): KeyHeaders {
   throw new MissingApiKey(`set new Providers({ local: { apiKey } }) or auth: "none" for a model server off loopback`);
 }
 
+function resolvedLimits(config: ProviderConfig): Pick<Endpoint, "timeoutS" | "connectTimeoutS"> {
+  return {
+    timeoutS: config.timeoutS ?? DEFAULT_TIMEOUT_S,
+    connectTimeoutS: config.connectTimeoutS ?? DEFAULT_CONNECT_TIMEOUT_S,
+  };
+}
+
 function resolveLocalEndpoint(config: ProviderConfig): Endpoint {
   if (!config.baseUrl) {
     throw new StartError(`providers.${LOCAL_PROVIDER}.base_url: required`);
   }
   const baseUrl = requireSafeBaseUrl(LOCAL_PROVIDER, config.baseUrl);
-  return { baseUrl, keyHeaders: localKeyHeaders(config, baseUrl), timeoutS: config.timeoutS ?? DEFAULT_TIMEOUT_S };
+  return { baseUrl, keyHeaders: localKeyHeaders(config, baseUrl), ...resolvedLimits(config) };
 }
 
 function resolveEndpoint(provider: ProviderName, config: ProviderConfig, env: Environment): Endpoint {
@@ -213,25 +226,26 @@ function resolveEndpoint(provider: ProviderName, config: ProviderConfig, env: En
     throw new MissingApiKey(`set ${defaults.apiKeyEnv} or new Providers({ ${provider}: { apiKey } })`);
   }
   const keyHeaders = requireHeaderSafeKey(provider, defaults.keyHeaders(apiKey));
-  return { baseUrl, keyHeaders, timeoutS: config.timeoutS ?? DEFAULT_TIMEOUT_S };
+  return { baseUrl, keyHeaders, ...resolvedLimits(config) };
 }
 
-function passedHeaders(headers: Headers): Record<string, string> {
+function joinedHeader(response: IncomingMessage, name: string): string | undefined {
+  return response.headersDistinct[name]?.join(", ");
+}
+
+function passedHeaders(response: IncomingMessage): Record<string, string> {
   const passed: Record<string, string> = {};
   for (const name of PASSED_RESPONSE_HEADERS) {
-    const value = headers.get(name);
-    if (value !== null) {
+    const value = joinedHeader(response, name);
+    if (value !== undefined) {
       passed[name] = value;
     }
   }
   return passed;
 }
 
-async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<string | undefined> {
-  if (body === null) {
-    return "";
-  }
-  const chunks: Uint8Array[] = [];
+async function readCapped(body: AsyncIterable<Buffer>): Promise<string | undefined> {
+  const chunks: Buffer[] = [];
   try {
     for await (const chunk of cappedChunks(body, MAX_BODY_BYTES)) {
       chunks.push(chunk);
@@ -245,14 +259,7 @@ async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<stri
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function readStream(
-  body: ReadableStream<Uint8Array> | null,
-  onStream: StreamBatchSink,
-  pauses: StreamPauses,
-): Promise<void> {
-  if (body === null) {
-    return;
-  }
+async function readStream(body: AsyncIterable<Buffer>, onStream: StreamBatchSink, pauses: StreamPauses): Promise<void> {
   const framer = new SseFramer();
   try {
     for await (const chunk of cappedChunks(body, MAX_BODY_BYTES)) {
@@ -265,14 +272,8 @@ async function readStream(
   }
 }
 
-function transportFailure(error: unknown): TransportFailure | undefined {
-  if (error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError")) {
-    return "timeout";
-  }
-  if (error instanceof TypeError) {
-    return "connection";
-  }
-  return undefined;
+function isTimeoutOrAbort(error: unknown): boolean {
+  return error instanceof DOMException && (error.name === "TimeoutError" || error.name === "AbortError");
 }
 
 class FifoSlots {
@@ -304,6 +305,7 @@ class FifoSlots {
 export class Providers {
   readonly #configs: Readonly<Record<ProviderName, ProviderConfig>>;
   readonly #slots: FifoSlots;
+  readonly #pool: HttpPool;
   readonly #clock: Clock;
 
   constructor({
@@ -316,13 +318,21 @@ export class Providers {
   }: ProvidersOptions = {}) {
     const configs = { openai: { ...openai }, anthropic: { ...anthropic }, gemini: { ...gemini }, local: { ...local } };
     for (const [provider, config] of Object.entries(configs)) {
-      if (config.timeoutS !== undefined) {
-        requireTimeoutS(config.timeoutS, `providers.${provider}.timeoutS`);
+      for (const limit of ["timeoutS", "connectTimeoutS"] as const) {
+        const seconds = config[limit];
+        if (seconds !== undefined) {
+          requireTimeoutS(seconds, `providers.${provider}.${limit}`);
+        }
       }
     }
     this.#configs = configs;
     this.#slots = new FifoSlots(requireMaxInFlight(maxInFlight));
+    this.#pool = new HttpPool(maxInFlight, process.env);
     this.#clock = clock;
+  }
+
+  async close(): Promise<void> {
+    this.#pool.close();
   }
 
   resolvedKeys(): Readonly<Record<string, string>> {
@@ -380,45 +390,58 @@ export class Providers {
     const timeoutMs = Math.ceil(timeoutS * MS_PER_S);
     const deadline = new Countdown(timeoutMs, MODEL_DEADLINE_REASON);
     const pauseBudget = new Countdown(timeoutMs, PAUSE_BUDGET_REASON);
-    const request = new Request(endpoint.baseUrl + effect.http.path, {
-      method: "POST",
-      headers: { ...effect.http.headers, ...UNENCODED_REPLY_HEADERS, ...endpoint.keyHeaders },
-      body: effect.request,
-      redirect: "manual",
-      signal: cancel === undefined ? deadline.signal : AbortSignal.any([deadline.signal, cancel]),
-    });
     deadline.start();
     try {
-      const response = await fetch(request);
-      if (response.ok && isContentEncoded(response.headers.get("content-encoding"))) {
-        await response.body?.cancel();
-        return this.#failure("connection");
+      const response = await this.#pool.post(new URL(endpoint.baseUrl + effect.http.path), {
+        headers: { ...effect.http.headers, ...UNENCODED_REPLY_HEADERS, ...endpoint.keyHeaders },
+        body: effect.request,
+        signal: cancel === undefined ? deadline.signal : AbortSignal.any([deadline.signal, cancel]),
+        connectTimeoutMs: Math.ceil(endpoint.connectTimeoutS * MS_PER_S),
+      });
+      try {
+        return await this.#received(response, onStream, new StreamPauses(deadline, pauseBudget));
+      } finally {
+        response.destroy();
       }
-      if (onStream !== undefined && response.ok) {
-        await readStream(response.body, onStream, new StreamPauses(deadline, pauseBudget));
-        return { stream_end: { status: response.status, headers: passedHeaders(response.headers) }, ...this.#stamp() };
-      }
-      const body = await readCapped(response.body);
-      if (body === undefined) {
-        return this.#failure("too_large");
-      }
-      return { http: { status: response.status, headers: passedHeaders(response.headers), body }, ...this.#stamp() };
     } catch (error) {
       if (cancel?.aborted) {
-        throw error;
+        throw error instanceof ConnectionLost ? cancel.reason : error;
       }
       if (error instanceof SseTooLarge) {
         return this.#failure("too_large");
       }
-      const failure = transportFailure(error);
-      if (failure === undefined) {
-        throw error;
+      if (error instanceof ConnectionLost) {
+        return this.#failure(deadline.signal.aborted ? "timeout" : "connection");
       }
-      return this.#failure(failure);
+      if (isTimeoutOrAbort(error)) {
+        return this.#failure("timeout");
+      }
+      throw error;
     } finally {
       deadline.stop();
       pauseBudget.stop();
     }
+  }
+
+  async #received(
+    response: IncomingMessage,
+    onStream: StreamBatchSink | undefined,
+    pauses: StreamPauses,
+  ): Promise<ModelResult> {
+    const status = response.statusCode ?? 0;
+    const succeeded = status >= FIRST_SUCCESS_STATUS && status < FIRST_STATUS_PAST_SUCCESS;
+    if (succeeded && isContentEncoded(joinedHeader(response, "content-encoding"))) {
+      return this.#failure("connection");
+    }
+    if (onStream !== undefined && succeeded) {
+      await readStream(responseChunks(response), onStream, pauses);
+      return { stream_end: { status, headers: passedHeaders(response) }, ...this.#stamp() };
+    }
+    const body = await readCapped(responseChunks(response));
+    if (body === undefined) {
+      return this.#failure("too_large");
+    }
+    return { http: { status, headers: passedHeaders(response), body }, ...this.#stamp() };
   }
 
   #stamp(): { readonly now_ms: number; readonly random: number } {
