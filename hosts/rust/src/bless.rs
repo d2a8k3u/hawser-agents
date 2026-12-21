@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::HISTORY_TOOL_OUTPUT_PATH;
 use crate::bench::{BENCH_DIR, ProviderCodec, governed_fixtures, tree_fixtures};
-use crate::driver::{Drive, DriveError, drive};
+use crate::driver::{Drive, DriveError, drive, drive_drift};
 use crate::expect::{Mismatch, check};
 use crate::scenario::{Scenario, Suite};
 use crate::tools::{HISTORY_TOOL_OUTPUT_MIN_BYTES, fixture_tool, records};
@@ -77,7 +77,10 @@ pub fn bless(scenarios: &[Scenario]) -> Result<Vec<Blessed>, Vec<Refusal>> {
 
 fn goldens(scenario: &Scenario) -> Result<(Drive, Vec<Blessed>), DriveError> {
     if scenario.suite != Suite::Composition {
-        let drive = drive(scenario, fixture_tool)?;
+        let drive = match scenario.suite {
+            Suite::Drift => drive_drift(scenario, fixture_tool)?,
+            _ => drive(scenario, fixture_tool)?,
+        };
         let golden = Blessed {
             path: scenario.suite.golden_relative_path(&scenario.name),
             contents: drive.golden(),

@@ -56,6 +56,10 @@ pub fn governance_golden_path(scenario: &str) -> PathBuf {
     conformance_dir().join(Suite::Governance.golden_relative_path(scenario))
 }
 
+pub fn drift_golden_path(scenario: &str) -> PathBuf {
+    conformance_dir().join(Suite::Drift.golden_relative_path(scenario))
+}
+
 pub fn composition_golden_dir(scenario: &str) -> PathBuf {
     conformance_dir().join(Suite::Composition.run_golden_relative_dir(scenario))
 }

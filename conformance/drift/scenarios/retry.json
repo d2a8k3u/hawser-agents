@@ -1,0 +1,34 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "retry",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [],
+      "runtime": {
+        "fallback": ["gpt-6-luna"],
+        "retry": {"base_ms": 100, "cap_ms": 30000, "max_retries": 3}
+      }
+    },
+    "input": "Say hello."
+  },
+  "recorded_runtime": {
+    "fallback": ["gpt-6-luna"],
+    "retry": {"base_ms": 1000, "cap_ms": 30000, "max_retries": 3}
+  },
+  "model": [
+    {"http": {"status": 503, "headers": {}, "body": "{\"error\":{\"message\":\"The server is overloaded. Please retry.\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"}},
+    {"http": {"status": 200, "headers": {}, "body_file": "openai-text.json"}}
+  ],
+  "random": 2147483648,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "Hello! How can I help you today?",
+    "tool_invocations": {}
+  }
+}

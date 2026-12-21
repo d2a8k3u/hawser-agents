@@ -63,6 +63,15 @@ const COMPOSITION_SCENARIO_FIELDS: &[&str] = &[
     "start",
     "tool_outputs",
 ];
+const DRIFT_SCENARIO_FIELDS: &[&str] = &[
+    "approvals",
+    "expect",
+    "model",
+    "now_ms",
+    "random",
+    "recorded_runtime",
+    "start",
+];
 const APPROVAL_FIELDS: &[&str] = &["approved", "reason"];
 const GOVERNANCE_APPROVAL_FIELDS: &[&str] = &["actor", "approved", "reason"];
 const CLOSE_FIELDS: &[&str] = &["actor"];
@@ -91,14 +100,16 @@ pub enum Suite {
     Providers,
     Governance,
     Composition,
+    Drift,
 }
 
 impl Suite {
-    pub const ALL: [Suite; 4] = [
+    pub const ALL: [Suite; 5] = [
         Suite::Core,
         Suite::Providers,
         Suite::Governance,
         Suite::Composition,
+        Suite::Drift,
     ];
 
     pub fn scenario_names(self) -> Result<Vec<String>, ScenarioError> {
@@ -128,6 +139,7 @@ impl Suite {
             Suite::Providers => Path::new("providers"),
             Suite::Governance => Path::new("governance"),
             Suite::Composition => Path::new("composition"),
+            Suite::Drift => Path::new("drift"),
         }
     }
 
@@ -175,6 +187,7 @@ pub struct Scenario {
     pub agents_model: BTreeMap<String, Vec<ModelEntry>>,
     pub memory_hits: BTreeMap<MemoryQuery, Vec<Value>>,
     pub crash_after_entries: BTreeMap<String, usize>,
+    pub recorded_runtime: Option<Value>,
     pub expect: Expectation,
 }
 
@@ -308,6 +321,10 @@ impl Scenario {
         load(Suite::Composition, name)
     }
 
+    pub fn load_drift(name: &str) -> Result<Scenario, ScenarioError> {
+        load(Suite::Drift, name)
+    }
+
     pub fn load_suite(suite: Suite) -> Result<Vec<Scenario>, ScenarioError> {
         suite
             .scenario_names()?
@@ -333,6 +350,10 @@ impl Scenario {
 
     pub fn parse_governance(name: &str, text: &str) -> Result<Scenario, ScenarioError> {
         parse(Suite::Governance, name, text)
+    }
+
+    pub fn parse_drift(name: &str, text: &str) -> Result<Scenario, ScenarioError> {
+        parse(Suite::Drift, name, text)
     }
 }
 
@@ -361,13 +382,14 @@ fn parse_scenario(suite: Suite, name: &str, text: &str) -> Result<Scenario, Stri
         Suite::Providers => (PROVIDER_SCENARIO_FIELDS, APPROVAL_FIELDS),
         Suite::Governance => (GOVERNANCE_SCENARIO_FIELDS, GOVERNANCE_APPROVAL_FIELDS),
         Suite::Composition => (COMPOSITION_SCENARIO_FIELDS, GOVERNANCE_APPROVAL_FIELDS),
+        Suite::Drift => (DRIFT_SCENARIO_FIELDS, GOVERNANCE_APPROVAL_FIELDS),
     };
     only_fields(root, known_fields, "scenario")?;
     let start = required(root, "start", "scenario")?;
     let start_fields = object(start, "start")?;
     let journal_version = match suite {
         Suite::Core | Suite::Providers => None,
-        Suite::Governance => Some(JOURNAL_VERSION_1),
+        Suite::Governance | Suite::Drift => Some(JOURNAL_VERSION_1),
         Suite::Composition => Some(JOURNAL_VERSION_2),
     };
     if let Some(version) = journal_version
@@ -378,7 +400,7 @@ fn parse_scenario(suite: Suite, name: &str, text: &str) -> Result<Scenario, Stri
     let entries = array(required(root, "model", "scenario")?, "model")?;
     let model = match suite {
         Suite::Core => entries.iter().cloned().map(ModelEntry::Response).collect(),
-        Suite::Providers | Suite::Governance | Suite::Composition => {
+        Suite::Providers | Suite::Governance | Suite::Composition | Suite::Drift => {
             parse_model_entries(suite, entries, "model", &parse_host_inputs(root)?)?
         }
     };
@@ -432,13 +454,23 @@ fn parse_scenario(suite: Suite, name: &str, text: &str) -> Result<Scenario, Stri
             .map(parse_crash_after_entries)
             .transpose()?
             .unwrap_or_default(),
+        recorded_runtime: match suite {
+            Suite::Drift => Some(parse_recorded_runtime(root)?),
+            Suite::Core | Suite::Providers | Suite::Governance | Suite::Composition => None,
+        },
         expect: match suite {
             Suite::Core => parse_expectation(expect)?,
-            Suite::Providers | Suite::Governance | Suite::Composition => {
+            Suite::Providers | Suite::Governance | Suite::Composition | Suite::Drift => {
                 parse_status_expectation(expect)?
             }
         },
     })
+}
+
+fn parse_recorded_runtime(root: &Map<String, Value>) -> Result<Value, String> {
+    let runtime = required(root, "recorded_runtime", "scenario")?;
+    object(runtime, "recorded_runtime")?;
+    Ok(runtime.clone())
 }
 
 fn root_agent(start: &Value) -> Option<&str> {
@@ -684,7 +716,7 @@ fn parse_agent_file(suite: Suite, value: &Value) -> Result<AgentFile, String> {
     let fields = object(value, "agent_file")?;
     let known = match suite {
         Suite::Composition => WORKFLOW_AGENT_FILE_FIELDS,
-        Suite::Core | Suite::Providers | Suite::Governance => AGENT_FILE_FIELDS,
+        Suite::Core | Suite::Providers | Suite::Governance | Suite::Drift => AGENT_FILE_FIELDS,
     };
     only_fields(fields, known, "agent_file")?;
     let format = string(
