@@ -17,10 +17,56 @@ const NO_MESSAGES_DROPPED: u64 = 0;
 const DEFAULT_CASE: &str = "default";
 const CALL_ID: &str = "call_id";
 const STEP: &str = "step";
+const REASON: &str = "reason";
 
 pub enum Recorded {
     Input(Box<Input>),
-    Effect,
+    Decision(Decision),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    ModelCalled {
+        attempt: Option<u64>,
+        delay_ms: Option<u64>,
+        model: Option<String>,
+    },
+    HistoryTrimmed {
+        dropped: u64,
+        from_seq: Option<u64>,
+        to_seq: Option<u64>,
+    },
+    Suspended(Reason),
+    Stopped(StopReason),
+    Other,
+}
+
+#[derive(Clone, Copy)]
+pub struct Decisions<'j> {
+    first_seq: u64,
+    entries: &'j [Decision],
+}
+
+impl<'j> Decisions<'j> {
+    pub const NONE: Decisions<'static> = Decisions {
+        first_seq: 0,
+        entries: &[],
+    };
+
+    pub fn starting_at(first_seq: u64, entries: &'j [Decision]) -> Decisions<'j> {
+        Decisions { first_seq, entries }
+    }
+
+    pub fn at(&self, seq: u64) -> Option<&'j Decision> {
+        self.from(seq).first()
+    }
+
+    pub fn from(&self, seq: u64) -> &'j [Decision] {
+        seq.checked_sub(self.first_seq)
+            .and_then(|offset| usize::try_from(offset).ok())
+            .and_then(|offset| self.entries.get(offset..))
+            .unwrap_or(&[])
+    }
 }
 
 impl Recorded {
@@ -124,11 +170,12 @@ fn parse_payload(fields: &Fields) -> Result<Recorded, CoreError> {
         "redaction_failed" => protocol::parse_redaction_failed(fields)
             .map(Input::RedactionFailed)
             .map(input),
-        "model_called" => decision_entry(
+        "model_called" => check_members(
             fields,
             &[],
             &[("attempt", Count), ("delay_ms", Count), ("model", Text)],
-        ),
+        )
+        .and_then(|()| model_called(fields)),
         "tool_called" | "approval_requested" => {
             decision_entry(fields, &[("call_id", Text), ("tool", Text)], &[])
         }
@@ -138,15 +185,19 @@ fn parse_payload(fields: &Fields) -> Result<Recorded, CoreError> {
             &[("rule", Text)],
         ),
         "run_completed" => decision_entry(fields, &[("output", Text)], &[]),
-        "history_trimmed" => decision_entry(
+        "history_trimmed" => check_members(
             fields,
             &[("dropped", Count)],
             &[("from_seq", Count), ("to_seq", Count)],
-        ),
-        "run_suspended" => decision_entry(fields, &[("reason", Text)], &[]),
-        "run_stopped" => {
-            decision_entry(fields, &[("reason", Text)], &[(STEP, Text), ("tool", Text)])
-        }
+        )
+        .and_then(|()| history_trimmed(fields)),
+        "run_suspended" => check_members(fields, &[(REASON, Text)], &[]).and_then(|()| {
+            decision_for_reason(fields, Reason::from_wire_name, Decision::Suspended)
+        }),
+        "run_stopped" => check_members(fields, &[(REASON, Text)], &[(STEP, Text), ("tool", Text)])
+            .and_then(|()| {
+                decision_for_reason(fields, StopReason::from_wire_name, Decision::Stopped)
+            }),
         "step_started" => decision_entry(
             fields,
             &[("effect", Count), (STEP, Text)],
@@ -196,6 +247,39 @@ fn decision_entry(
     required: &[(&'static str, Member)],
     optional: &[(&'static str, Member)],
 ) -> Result<Recorded, CoreError> {
+    check_members(fields, required, optional).map(|()| Recorded::Decision(Decision::Other))
+}
+
+fn model_called(fields: &Fields) -> Result<Recorded, CoreError> {
+    Ok(Recorded::Decision(Decision::ModelCalled {
+        attempt: fields.optional_u64("attempt")?,
+        delay_ms: fields.optional_u64("delay_ms")?,
+        model: fields.optional_string("model")?.map(str::to_owned),
+    }))
+}
+
+fn history_trimmed(fields: &Fields) -> Result<Recorded, CoreError> {
+    Ok(Recorded::Decision(Decision::HistoryTrimmed {
+        dropped: fields.u64("dropped")?,
+        from_seq: fields.optional_u64("from_seq")?,
+        to_seq: fields.optional_u64("to_seq")?,
+    }))
+}
+
+fn decision_for_reason<R>(
+    fields: &Fields,
+    from_wire_name: fn(&str) -> Option<R>,
+    decision: fn(R) -> Decision,
+) -> Result<Recorded, CoreError> {
+    let reason = from_wire_name(fields.string(REASON)?);
+    Ok(Recorded::Decision(reason.map_or(Decision::Other, decision)))
+}
+
+fn check_members(
+    fields: &Fields,
+    required: &[(&'static str, Member)],
+    optional: &[(&'static str, Member)],
+) -> Result<(), CoreError> {
     let allowed: Vec<&str> = required
         .iter()
         .chain(optional)
@@ -210,7 +294,7 @@ fn decision_entry(
             member.check(fields, key)?;
         }
     }
-    Ok(Recorded::Effect)
+    Ok(())
 }
 
 fn parse_model_failed(fields: &Fields) -> Result<ModelFailure, CoreError> {
@@ -822,4 +906,98 @@ fn count<'a>(value: u64) -> Cow<'a, str> {
 
 fn tool_error(message: &str) -> Canonical {
     canonical::object(&[("message", canonical::string(message).as_str())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Decision, Decisions, Recorded, Versioned, parse_entry};
+    use crate::policy::{Reason, StopReason};
+
+    fn decision(entry: &str) -> Decision {
+        match parse_entry(entry, 1) {
+            Ok(Versioned {
+                recorded: Recorded::Decision(decision),
+                ..
+            }) => decision,
+            Ok(_) => panic!("{entry} parses to an input"),
+            Err(error) => panic!("{entry} is rejected: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn recorded_decisions_parse_to_typed_values() {
+        let cases = [
+            (
+                r#"{"attempt":2,"delay_ms":250,"model":"m1","seq":1,"type":"model_called","v":1}"#,
+                Decision::ModelCalled {
+                    attempt: Some(2),
+                    delay_ms: Some(250),
+                    model: Some("m1".to_owned()),
+                },
+            ),
+            (
+                r#"{"seq":1,"type":"model_called","v":1}"#,
+                Decision::ModelCalled {
+                    attempt: None,
+                    delay_ms: None,
+                    model: None,
+                },
+            ),
+            (
+                r#"{"dropped":2,"from_seq":3,"seq":1,"to_seq":5,"type":"history_trimmed","v":1}"#,
+                Decision::HistoryTrimmed {
+                    dropped: 2,
+                    from_seq: Some(3),
+                    to_seq: Some(5),
+                },
+            ),
+            (
+                r#"{"dropped":0,"seq":1,"type":"history_trimmed","v":1}"#,
+                Decision::HistoryTrimmed {
+                    dropped: 0,
+                    from_seq: None,
+                    to_seq: None,
+                },
+            ),
+            (
+                r#"{"reason":"budget_steps","seq":1,"type":"run_stopped","v":1}"#,
+                Decision::Stopped(StopReason::BudgetSteps),
+            ),
+            (
+                r#"{"reason":"made_up","seq":1,"type":"run_stopped","v":1}"#,
+                Decision::Other,
+            ),
+            (
+                r#"{"reason":"models_exhausted","seq":1,"type":"run_suspended","v":1}"#,
+                Decision::Suspended(Reason::ModelsExhausted),
+            ),
+            (
+                r#"{"reason":"made_up","seq":1,"type":"run_suspended","v":1}"#,
+                Decision::Other,
+            ),
+        ];
+
+        for (entry, expected) in cases {
+            assert_eq!(decision(entry), expected, "{entry}");
+        }
+    }
+
+    #[test]
+    fn decisions_are_addressed_by_their_journal_seq() {
+        let recorded = [
+            Decision::Stopped(StopReason::BudgetSteps),
+            Decision::Suspended(Reason::Refused),
+        ];
+        let decisions = Decisions::starting_at(7, &recorded);
+
+        assert_eq!(decisions.at(6), None);
+        assert_eq!(decisions.at(7), Some(&recorded[0]));
+        assert_eq!(decisions.at(8), Some(&recorded[1]));
+        assert_eq!(decisions.at(9), None);
+        assert_eq!(decisions.from(6), &[]);
+        assert_eq!(decisions.from(7), &recorded);
+        assert_eq!(decisions.from(8), &recorded[1..]);
+        assert_eq!(decisions.from(9), &[]);
+        assert_eq!(Decisions::NONE.at(0), None);
+    }
 }

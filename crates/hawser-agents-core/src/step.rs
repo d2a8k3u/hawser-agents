@@ -1,5 +1,5 @@
 use crate::canonical::Canonical;
-use crate::journal::Entry;
+use crate::journal::{Decision, Decisions, Entry};
 
 pub(crate) const CHILD_RUN: &str = "child_run";
 
@@ -10,19 +10,26 @@ pub struct Step {
     pub delta: Option<String>,
 }
 
-pub(crate) struct StepBuilder {
+pub(crate) struct StepBuilder<'r> {
     next_seq: u64,
     version: u64,
     capture_content: bool,
+    recorded: Decisions<'r>,
     step: Step,
 }
 
-impl StepBuilder {
-    pub(crate) fn new(next_seq: u64, version: u64, capture_content: bool) -> StepBuilder {
+impl<'r> StepBuilder<'r> {
+    pub(crate) fn new(
+        next_seq: u64,
+        version: u64,
+        capture_content: bool,
+        recorded: Decisions<'r>,
+    ) -> StepBuilder<'r> {
         StepBuilder {
             next_seq,
             version,
             capture_content,
+            recorded,
             step: Step {
                 entries: Vec::new(),
                 events: Vec::new(),
@@ -34,6 +41,14 @@ impl StepBuilder {
 
     pub(crate) fn next_seq(&self) -> u64 {
         self.next_seq
+    }
+
+    pub(crate) fn recorded(&self) -> Option<&'r Decision> {
+        self.recorded.at(self.next_seq)
+    }
+
+    pub(crate) fn recorded_ahead(&self) -> &'r [Decision] {
+        self.recorded.from(self.next_seq)
     }
 
     pub(crate) fn entry(&mut self, entry: Entry) -> u64 {

@@ -77,7 +77,7 @@ fn providers_tampered_entry_is_non_determinism() {
             parsed.get("delay_ms").is_some().then_some((seq, parsed))
         })
         .expect("retry_after golden has a delayed model_called");
-    retry["delay_ms"] = json!(retry["delay_ms"].as_u64().unwrap() + 1);
+    retry["attempt"] = json!(retry["attempt"].as_u64().unwrap() + 1);
     journal[seq] = retry.to_string();
 
     let result = drive_resumed(

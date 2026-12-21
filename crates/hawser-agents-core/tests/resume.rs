@@ -313,6 +313,12 @@ fn divergent_journals() -> Vec<Rejected> {
             3,
         ),
         rejected(
+            "tool_called tool name changed two entries before an unparseable one",
+            replaced(&replaced(&calls, 3, &tampered_tool_called), 5, "{"),
+            "non_determinism",
+            3,
+        ),
+        rejected(
             "model_called seq field changed",
             replaced(&calls, 1, r#"{"seq":5,"type":"model_called","v":0}"#),
             "non_determinism",
@@ -402,6 +408,18 @@ fn wrong_version_is_invalid_journal_with_seq() {
 }
 
 #[test]
+fn lookahead_keeps_error_kind_and_seq() {
+    assert_rejected(&cases_named(
+        invalid_journals(),
+        &["effect entry missing a field", "wrong version"],
+    ));
+    assert_rejected(&cases_named(
+        divergent_journals(),
+        &["tool_called tool name changed two entries before an unparseable one"],
+    ));
+}
+
+#[test]
 fn tampered_effect_entry_is_non_determinism_with_seq() {
     assert_rejected(&cases_named(
         divergent_journals(),
@@ -440,6 +458,58 @@ fn rejected_replay_input_keeps_the_reason_the_core_gave() {
         "journal[6]: replay produces no entry here: effect: 9 is not an outstanding tool_call effect",
         "{doc}"
     );
+}
+
+fn managed_start() -> Value {
+    let mut start = start();
+    start["agent"]["model"] = json!("gpt-5.5");
+    start["agent"]["runtime"] = json!({});
+    start
+}
+
+fn decision_like(entry: &str, seq: u64, kind: &str, members: Value) -> String {
+    let mut decision = members;
+    decision["seq"] = json!(seq);
+    decision["type"] = json!(kind);
+    decision["v"] = parsed(entry)["v"].clone();
+    decision.to_string()
+}
+
+fn renumbered(entry: &str, seq: u64) -> String {
+    let mut entry = parsed(entry);
+    entry["seq"] = json!(seq);
+    entry.to_string()
+}
+
+#[test]
+fn resume_adopts_the_gate_decision_the_journal_recorded() {
+    let live = record(&[managed_start()]).journal;
+    let [run_started, model_called] = live.as_slice() else {
+        panic!("a managed start journals run_started and model_called, got {live:?}");
+    };
+    let stopped_at_the_gate = vec![
+        run_started.clone(),
+        decision_like(
+            model_called,
+            1,
+            "run_stopped",
+            json!({"reason": "budget_steps"}),
+        ),
+    ];
+    let trimmed_at_the_gate = vec![
+        run_started.clone(),
+        decision_like(model_called, 1, "history_trimmed", json!({"dropped": 0})),
+        renumbered(model_called, 2),
+    ];
+
+    let stopped = resume(&mut Run::new(), &stopped_at_the_gate);
+    let trimmed = resume(&mut Run::new(), &trimmed_at_the_gate);
+
+    assert_eq!(entries(&stopped), Vec::<String>::new());
+    assert_eq!(status(&stopped), "stopped");
+    assert_eq!(entries(&trimmed), Vec::<String>::new());
+    assert_eq!(status(&trimmed), "running");
+    assert_eq!(parsed(&trimmed)["ok"]["effects"][0]["seq"], 2, "{trimmed}");
 }
 
 #[test]
