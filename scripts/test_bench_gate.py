@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import subprocess
 from collections.abc import Mapping
@@ -15,6 +16,12 @@ UNCAUGHT_EXCEPTION = 1
 GATE_PASSED = 0
 GATE_OVER_BUDGET = 1
 GATE_BENCH_ERROR = 4
+GATE_INVALID_CONFIGURATION = 2
+GATE_NOT_IDLE = 3
+LOADAVG_VAR = "FAKE_LOADAVG"
+CPUS_VAR = "FAKE_CPUS"
+QUIET_MACOS_LOADAVG = "{ 0.50 0.50 0.50 }"
+DEFAULT_CPUS = "14"
 SUCCEEDING_COMMANDS = ("cargo", "npm")
 PG_DSN_VAR = "HAWSER_AGENTS_PG_DSN"
 UNREACHABLE_DSN = "postgresql://postgres@127.0.0.1:1/postgres"
@@ -25,6 +32,9 @@ DOCKER_LOG = "docker.log"
 DSN_LOG = "dsn.log"
 REMOVE_FAILS_AFTER_RUN_VAR = "FAKE_DOCKER_RM_FAILS_AFTER_RUN"
 RUN_EXIT_VAR = "FAKE_DOCKER_RUN_EXIT"
+AWK_FAILS_ON_VAR = "FAKE_AWK_FAILS_ON"
+HOST_LOAD_CHECK_PROGRAM = "host load before python load"
+AWK_FATAL_EXIT = 2
 
 
 def fake_command(directory: Path, name: str, body: str) -> None:
@@ -46,6 +56,19 @@ case "$1" in
 esac"""
 
 
+def failing_awk_body(real_awk: str) -> str:
+    return f"""if [ -n "${{{AWK_FAILS_ON_VAR}:-}}" ]; then
+    case "$*" in
+        *"${{{AWK_FAILS_ON_VAR}}}"*)
+            echo "awk: fatal: simulated failure" >&2
+            exit {AWK_FATAL_EXIT}
+            ;;
+    esac
+fi
+exec "{real_awk}" "$@"
+"""
+
+
 def record_dsn_body(dsn_log: Path) -> str:
     return f'printf \'%s\\n\' "${PG_DSN_VAR}" >> "{dsn_log}"'
 
@@ -59,6 +82,17 @@ def fake_bin(tmp_path: Path) -> Path:
     record_dsn = record_dsn_body(tmp_path / DSN_LOG)
     fake_command(tmp_path, "uv", f'[ "$1" != run ] || {record_dsn}')
     fake_command(tmp_path, "node", f'{record_dsn}\nexit "$FAKE_NODE_EXIT"')
+    fake_command(
+        tmp_path,
+        "sysctl",
+        f"quiet='{QUIET_MACOS_LOADAVG}'\nprintf '%s\\n' \"${{{LOADAVG_VAR}:-$quiet}}\"",
+    )
+    fake_command(
+        tmp_path, "getconf", f"printf '%s\\n' \"${{{CPUS_VAR}:-{DEFAULT_CPUS}}}\""
+    )
+    real_awk = shutil.which("awk")
+    assert real_awk is not None
+    fake_command(tmp_path, "awk", failing_awk_body(real_awk))
     return tmp_path
 
 
@@ -171,3 +205,42 @@ def test_gate_fails_as_a_bench_error_when_its_postgres_does_not_start(
     assert gate.returncode == GATE_BENCH_ERROR, gate.stderr
     assert "bench-gate: bench postgres did not start" in gate.stderr
     assert not (fake_bin / DSN_LOG).exists()
+
+
+def test_busy_host_voids_the_round_instead_of_failing_it(fake_bin: Path) -> None:
+    gate = run_gate(
+        fake_bin, BENCH_OVER_BUDGET, {LOADAVG_VAR: "2.81 2.81 2.81 3/512 4242"}
+    )
+
+    assert gate.returncode == GATE_NOT_IDLE, gate.stderr
+    assert "host load above 0.2 per cpu" in gate.stdout
+    assert "no idle attempt" in gate.stderr
+    assert "over budget" not in gate.stderr
+
+
+def test_host_load_at_the_limit_is_idle(fake_bin: Path) -> None:
+    gate = run_gate(
+        fake_bin, BENCH_PASSED, {LOADAVG_VAR: "{ 2.00 9.00 9.00 }", CPUS_VAR: "10"}
+    )
+
+    assert gate.returncode == GATE_PASSED, gate.stderr
+    assert "host load before python load: 2.00 (max 2 for 10 cpus)" in gate.stdout
+
+
+@pytest.mark.parametrize(
+    "unreadable_probe",
+    [
+        {LOADAVG_VAR: "unknown"},
+        {CPUS_VAR: "0"},
+        {AWK_FAILS_ON_VAR: HOST_LOAD_CHECK_PROGRAM},
+    ],
+    ids=["load", "cpus", "failing-awk"],
+)
+def test_unreadable_host_load_is_an_invalid_configuration(
+    fake_bin: Path, unreadable_probe: dict[str, str]
+) -> None:
+    gate = run_gate(fake_bin, BENCH_PASSED, unreadable_probe)
+
+    assert gate.returncode == GATE_INVALID_CONFIGURATION, gate.stderr
+    assert "bench-gate: cannot read the host load per cpu" in gate.stderr
+    assert "== round 1 pass" not in gate.stdout
