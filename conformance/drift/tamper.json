@@ -1,0 +1,150 @@
+[
+  {
+    "golden": "core/answer",
+    "replace": {"1": "{\"output\":\"Hello.\",\"seq\":1,\"type\":\"run_completed\",\"v\":0}"},
+    "error": ["non_determinism", 1]
+  },
+  {
+    "golden": "core/approve",
+    "replace": {"5": "{\"call_id\":\"call_2\",\"seq\":5,\"tool\":\"add\",\"type\":\"tool_called\",\"v\":0}"},
+    "error": ["non_determinism", 5]
+  },
+  {
+    "golden": "core/answer",
+    "replace": {"3": "{\"output\":\"Goodbye.\",\"seq\":3,\"type\":\"run_completed\",\"v\":0}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "core/approve",
+    "replace": {"3": "{\"call_id\":\"call_1\",\"seq\":3,\"tool\":\"add\",\"type\":\"tool_called\",\"v\":0}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "governance/permission_deny_over_allow",
+    "replace": {"4": "{\"call_id\":\"call_other\",\"rule\":\"deny[0]\",\"seq\":4,\"tool\":\"echo\",\"type\":\"tool_denied\",\"v\":1}"},
+    "error": ["non_determinism", 4]
+  },
+  {
+    "golden": "governance/permission_deny_over_allow",
+    "replace": {
+      "3": "{\"call_id\":\"call_echo\",\"rule\":\"deny[0]\",\"seq\":3,\"tool\":\"echo\",\"type\":\"tool_denied\",\"v\":1}",
+      "4": "{\"call_id\":\"call_add\",\"seq\":4,\"tool\":\"add\",\"type\":\"tool_called\",\"v\":1}"
+    },
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "providers/invalid_response",
+    "replace": {"3": "{\"reason\":\"budget_steps\",\"seq\":3,\"type\":\"run_stopped\",\"v\":0}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "providers/budget_steps",
+    "replace": {"5": "{\"output\":\"5\",\"seq\":5,\"type\":\"run_completed\",\"v\":0}"},
+    "error": ["non_determinism", 5]
+  },
+  {
+    "golden": "composition/wf_branch/wf_branch",
+    "replace": {"3": "{\"effect\":1,\"seq\":3,\"step\":\"refund\",\"type\":\"step_started\",\"v\":2}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "composition/wf_branch/wf_branch",
+    "replace": {"1": "{\"case\":0,\"seq\":1,\"step\":\"route\",\"type\":\"branch_taken\",\"v\":2}"},
+    "error": ["non_determinism", 1]
+  },
+  {
+    "golden": "composition/handoff/handoff",
+    "replace": {"5": "{\"call_id\":\"call_other\",\"seq\":5,\"to\":\"c-a62c4ab89605ec6649766c417a850314\",\"type\":\"handed_off\",\"v\":2}"},
+    "error": ["non_determinism", 5]
+  },
+  {
+    "golden": "composition/wf_fail_fast/wf_fail_fast",
+    "replace": {"6": "{\"effect\":1,\"run_id\":\"c-5549a51cf3d6d002bb673b5e60c206d5\",\"seq\":6,\"type\":\"close_child\",\"v\":2}"},
+    "error": ["non_determinism", 6]
+  },
+  {
+    "golden": "composition/agent_file_multi/agent_file_multi",
+    "replace": {"4": "{\"agent\":\"calculator\",\"call_id\":\"call_other\",\"effect\":4,\"mode\":\"tool\",\"run_id\":\"c-19f30196e3d2ce874fc656b3b6a9315b\",\"seq\":4,\"type\":\"child_started\",\"v\":2}"},
+    "error": ["non_determinism", 4]
+  },
+  {
+    "golden": "drift/trim",
+    "replace": {"9": "{\"dropped\":1,\"from_seq\":2,\"seq\":9,\"to_seq\":4,\"type\":\"history_trimmed\",\"v\":1}"},
+    "error": ["non_determinism", 9]
+  },
+  {
+    "golden": "drift/trim",
+    "replace": {"9": "{\"dropped\":50,\"from_seq\":2,\"seq\":9,\"to_seq\":4,\"type\":\"history_trimmed\",\"v\":1}"},
+    "error": ["non_determinism", 9]
+  },
+  {
+    "golden": "drift/trim",
+    "replace": {"9": "{\"dropped\":2,\"from_seq\":3,\"seq\":9,\"to_seq\":4,\"type\":\"history_trimmed\",\"v\":1}"},
+    "error": ["non_determinism", 9]
+  },
+  {
+    "golden": "drift/trim",
+    "replace": {"9": "{\"dropped\":2,\"from_seq\":1,\"seq\":9,\"to_seq\":4,\"type\":\"history_trimmed\",\"v\":1}"},
+    "error": ["non_determinism", 9]
+  },
+  {
+    "golden": "drift/retry",
+    "replace": {"3": "{\"attempt\":1,\"delay_ms\":500,\"model\":\"gpt-9\",\"seq\":3,\"type\":\"model_called\",\"v\":1}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "drift/retry",
+    "replace": {"3": "{\"attempt\":4,\"delay_ms\":500,\"model\":\"gpt-5.5\",\"seq\":3,\"type\":\"model_called\",\"v\":1}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "drift/retry",
+    "replace": {"3": "{\"attempt\":2,\"delay_ms\":500,\"model\":\"gpt-5.5\",\"seq\":3,\"type\":\"model_called\",\"v\":1}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "drift/fallback",
+    "replace": {"3": "{\"attempt\":0,\"delay_ms\":500,\"model\":\"gpt-6-luna\",\"seq\":3,\"type\":\"model_called\",\"v\":1}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "drift/retry",
+    "replace": {"3": "{\"attempt\":1,\"delay_ms\":30001,\"model\":\"gpt-5.5\",\"seq\":3,\"type\":\"model_called\",\"v\":1}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "drift/retry",
+    "replace": {"0": "{\"agent\":{\"instructions\":\"Answer briefly.\",\"model\":\"gpt-5.5\",\"name\":\"assistant\",\"runtime\":{\"budgets\":{\"model_calls\":50,\"steps\":25,\"tool_calls_per_tool\":20},\"chain\":[{\"context_window\":1050000,\"max_output_tokens\":8192,\"model\":\"gpt-5.5\",\"provider\":\"openai\"},{\"context_window\":1050000,\"max_output_tokens\":8192,\"model\":\"gpt-6-luna\",\"provider\":\"openai\"}],\"retry\":{\"base_ms\":100,\"cap_ms\":30000,\"max_retries\":0},\"trim_margin_pct\":15},\"tools\":[]},\"input\":\"Say hello.\",\"run_id\":\"retry\",\"seq\":0,\"tenant\":\"acme\",\"type\":\"run_started\",\"v\":1}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "drift/trim",
+    "replace": {"9": "{\"reason\":\"budget_tokens\",\"seq\":9,\"type\":\"run_stopped\",\"v\":1}"},
+    "error": ["non_determinism", 9]
+  },
+  {
+    "golden": "drift/trim",
+    "replace": {"9": "{\"reason\":\"budget_unknown\",\"seq\":9,\"type\":\"run_stopped\",\"v\":1}"},
+    "error": ["non_determinism", 9]
+  },
+  {
+    "golden": "providers/invalid_response",
+    "replace": {"3": "{\"reason\":\"provider_unknown\",\"seq\":3,\"type\":\"run_suspended\",\"v\":0}"},
+    "error": ["non_determinism", 3]
+  },
+  {
+    "golden": "composition/wf_branch/wf_branch",
+    "replace": {"1": "{\"case\":9,\"seq\":1,\"step\":\"route\",\"type\":\"branch_taken\",\"v\":2}"},
+    "error": ["non_determinism", 1]
+  },
+  {
+    "golden": "composition/agent_file_multi/agent_file_multi",
+    "replace": {"4": "{\"agent\":\"calculator\",\"call_id\":\"call_calc\",\"effect\":9,\"mode\":\"tool\",\"run_id\":\"c-19f30196e3d2ce874fc656b3b6a9315b\",\"seq\":4,\"type\":\"child_started\",\"v\":2}"},
+    "error": ["non_determinism", 4]
+  },
+  {
+    "golden": "drift/retry",
+    "replace": {"3": "{\"attempt\":1,\"delay_ms\":500,\"model\":\"gpt-5.5\",\"seq\":3,\"type\":\"model_called\",\"v\":99}"},
+    "error": ["invalid_journal", 3]
+  }
+]
