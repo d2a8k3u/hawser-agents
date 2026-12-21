@@ -102,7 +102,7 @@ HAWSER_AGENTS_EXAMPLE_MODEL=gpt-5.5 OPENAI_API_KEY=... uv run python live/live_t
 
 ## Benchmarks
 
-`scripts/bench-gate.sh` runs the store and SDK benchmarks against their budgets. It needs an otherwise idle machine and Docker, and exits with 3 when other processes use too much CPU to measure.
+`scripts/bench-gate.sh` runs the store and SDK benchmarks against their budgets. It needs Docker and an otherwise idle machine. The gate checks only the CPU of other Docker containers, not the load of the host, so stop other heavy programs yourself. It exits with 3 when other containers use more than 50% CPU in every attempt of a round, and with 1 when a budget is exceeded.
 
 The gate starts its own Postgres, `hawser-agents-pg-bench` on `127.0.0.1:55433`, with its data on tmpfs and `fsync=off`, and removes it when it ends. It needs no `HAWSER_AGENTS_PG_DSN` and measures the SDK, not the disk. To measure appends against a Postgres that writes to disk, run:
 
