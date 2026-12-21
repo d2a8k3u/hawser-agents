@@ -77,7 +77,10 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 | `deny(run_id, call_id, reason, *, tenant, actor)` | `deny(runId, callId, { reason, tenant, actor, signal })` | Denies a pending tool call; the model gets `reason`. |
 | `get(run_id, *, tenant)` | `get(runId, { tenant })` | Reads a run's current result without writing or calling anything. |
 | `close_run(run_id, *, tenant, actor)` | `closeRun(runId, { tenant, actor, signal })` | Stops an unfinished run. See [Abandoned runs](stores.md#abandoned-runs). |
-| `tree_run_ids(run_id, *, tenant)` | `treeRunIds(runId, { tenant })` | Returns the run id and every run it started below it. See [Memory](memory.md#erase-a-users-memory). |
+| `tree_run_ids(run_id, *, tenant)` | `treeRunIds(runId, { tenant })` | Returns the run id and every run it started below it, the root first. See [Memory](memory.md#erase-a-users-memory). |
+| `list_runs(*, tenant, state, root_only, after, limit)` | `listRuns({ tenant, state, rootOnly, after, limit })` | Lists a tenant's runs, a page at a time. See [List, delete and purge runs](stores.md#list-delete-and-purge-runs). |
+| `delete_tree(run_id, *, tenant)` | `deleteTree(runId, { tenant })` | Deletes a closed root run and every run below it. See [List, delete and purge runs](stores.md#list-delete-and-purge-runs). |
+| `purge_runs(closed_before, *, tenant, batch_size)` | `purgeRuns(closedBefore, { tenant, batchSize, signal })` | Deletes the run trees of a tenant that were closed before a time. See [List, delete and purge runs](stores.md#list-delete-and-purge-runs). |
 | `aclose()` | `close()` | Stops the MCP server processes the agent started and closes the `Providers` the SDK created for it. Call it when you are done with an agent that uses `McpStdio` or that you built without passing `providers`. |
 
 `run_id` defaults to a random hex string. It must not start with `c-`, which is reserved for the runs of child agents, and starting a run id that exists raises `RunConflict`.
@@ -88,7 +91,21 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 
 In TypeScript, `signal` takes an `AbortSignal` that cancels the call. Python cancels with asyncio. See [Streaming and cancellation](streaming.md).
 
-In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions` and `CancelOptions`.
+In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`.
+
+### Many runs in one Python process
+
+With about 1000 concurrent runs in one process, CPython's full garbage collections paused the event loop for 67 to 75 ms, 6 to 8 times in about 15 seconds (SDK benchmark, CPython 3.11). Every run waits out each pause. Once your process has started, freeze the objects it holds and raise the collection thresholds:
+
+```python
+import gc
+
+gc.collect()
+gc.freeze()
+gc.set_threshold(50_000, 20, 100)
+```
+
+Higher thresholds let more garbage build up between collections, so check the process's memory after you raise them.
 
 ## Run results
 

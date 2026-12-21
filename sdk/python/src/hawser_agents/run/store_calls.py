@@ -12,6 +12,11 @@ from hawser_agents.errors import (
 from hawser_agents.stores.contract import (
     Journal,
     Parent,
+    PurgeBatch,
+    PurgeCursor,
+    RunCatalog,
+    RunQuery,
+    RunSummary,
     Store,
     run_action,
     unavailable,
@@ -22,6 +27,22 @@ Stored = TypeVar("Stored")
 STORE_CALL_TIMEOUT_S = 5
 STORE_RETRY_BACKOFFS_S = (0.5, 1.0)
 OUTCOME_UNKNOWN = "outcome unknown, resume the run to continue it"
+LIST_RUNS_ACTION = "list of runs"
+PURGE_ACTION = "purge of closed runs"
+CATALOG_STORES_REQUIRED = (
+    "list_runs, delete_tree, purge_runs and tree_run_ids need InMemoryStore, "
+    "SQLiteStore or PostgresStore"
+)
+
+
+def run_catalog(store: Store) -> RunCatalog:
+    if not isinstance(store, RunCatalog):
+        raise TypeError(CATALOG_STORES_REQUIRED)
+    return store
+
+
+def run_not_found(run_id: str) -> RunNotFound:
+    return RunNotFound(f"run {run_id!r} is not in the store")
 
 
 def holds_batch(
@@ -81,8 +102,47 @@ class StoreCalls:
     async def load_existing(self, run_id: str) -> Journal:
         journal = await self.load(run_id)
         if journal is None:
-            raise RunNotFound(f"run {run_id!r} is not in the store")
+            raise run_not_found(run_id)
         return journal
+
+    async def list_runs(self, query: RunQuery) -> tuple[RunSummary, ...]:
+        catalog = run_catalog(self._store)
+        return await self._call(
+            LIST_RUNS_ACTION, lambda: catalog.list_runs(self._tenant, query)
+        )
+
+    async def run_tree(self, run_id: str) -> tuple[str, ...]:
+        catalog = run_catalog(self._store)
+        tree = await self._call(
+            run_action("tree read", run_id),
+            lambda: catalog.run_tree(self._tenant, run_id),
+        )
+        if tree is None:
+            raise run_not_found(run_id)
+        return tree
+
+    async def delete_tree(self, run_id: str) -> None:
+        catalog = run_catalog(self._store)
+
+        async def delete_unless_gone(retrying: bool) -> None:
+            deleted = await _within_store_timeout(
+                catalog.delete_tree(self._tenant, run_id)
+            )
+            if not deleted and not retrying:
+                raise run_not_found(run_id)
+
+        await self._retried(run_action("tree delete", run_id), delete_unless_gone)
+
+    async def purge_batch(
+        self, closed_before_ms: int, after: PurgeCursor | None, limit: int
+    ) -> PurgeBatch:
+        catalog = run_catalog(self._store)
+        try:
+            return await _within_store_timeout(
+                catalog.purge_closed(self._tenant, closed_before_ms, after, limit)
+            )
+        except TimeoutError as timed_out:
+            raise unavailable(PURGE_ACTION, "timed out") from timed_out
 
     async def claim(self, run_id: str, epoch: int, length: int) -> int:
         action = run_action("claim", run_id)

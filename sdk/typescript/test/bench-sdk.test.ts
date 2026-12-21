@@ -305,6 +305,17 @@ test("tree measurement names parse", () => {
   assert.deepEqual(parseOnly(names.join(",")), new Set(names));
 });
 
+test("purge measurement parses and is held to its ceilings", () => {
+  const atCeilings = { sqlite_purge_batch_ms: 1_000, sqlite_tree_delete_ms: 1_000, pg_purge_batch_ms: 2_000 };
+
+  assert.deepEqual(parseOnly("purge"), new Set(["purge"]));
+  assert.deepEqual(overBudget(atCeilings, 1), []);
+  assert.deepEqual(
+    overBudget({ sqlite_purge_batch_ms: 1_000.001, sqlite_tree_delete_ms: 1_000.001, pg_purge_batch_ms: 2_000.001 }, 1),
+    ["sqlite_purge_batch_ms", "sqlite_tree_delete_ms", "pg_purge_batch_ms"],
+  );
+});
+
 const MS_NS = 1_000_000n;
 
 test("hol wait ratio", () => {

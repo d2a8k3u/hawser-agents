@@ -1,5 +1,5 @@
 import { JournalError } from "../errors.ts";
-import type { Journal, Parent } from "./store.ts";
+import { runSummary, type Journal, type Parent, type PurgeCandidate, type RunSummary } from "./store.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
 
@@ -26,9 +26,36 @@ export function journalFromRows(runId: string, run: Row, entriesBySeq: readonly 
     entries,
     epoch: Number(run["epoch"]),
     journalVersion: Number(run["journal_version"]),
-    closed: run["closed"] === true || run["closed"] === SQLITE_TRUE,
+    closed: isClosed(run),
     parent: parentFromRow(runId, run),
   };
+}
+
+export function runSummaryFromRow(run: Row): RunSummary {
+  const parentRunId = run["parent_run_id"];
+  const closedAtMs = run["closed_at_ms"];
+  return runSummary(
+    String(run["run_id"]),
+    isClosed(run),
+    parentRunId === null ? undefined : String(parentRunId),
+    Number(run["created_at_ms"]),
+    closedAtMs === null ? undefined : Number(closedAtMs),
+  );
+}
+
+export function purgeCandidateFromRow(root: Row): PurgeCandidate {
+  return {
+    key: { closedAtMs: Number(root["closed_at_ms"]), runId: String(root["run_id"]) },
+    purged: isStoredTrue(root["purgeable"]),
+  };
+}
+
+export function isStoredTrue(stored: unknown): boolean {
+  return stored === true || stored === SQLITE_TRUE;
+}
+
+function isClosed(run: Row): boolean {
+  return isStoredTrue(run["closed"]);
 }
 
 function parentFromRow(runId: string, run: Row): Parent | undefined {

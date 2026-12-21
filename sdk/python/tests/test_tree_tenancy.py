@@ -2,13 +2,11 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import asyncpg
 import pytest
 from crash_child import (
     Park,
@@ -101,12 +99,6 @@ OPEN_RUN_ROWS = "SELECT count(*) FROM hawser_agents_runs WHERE NOT closed"
 OPEN_RUN_SLOTS = "SELECT coalesce(max(open_runs), 0) FROM hawser_agents_tenants"
 RUN_IDS = "SELECT run_id FROM hawser_agents_runs"
 MEMORY_RUN_IDS = "SELECT id, run_id FROM hawser_agents_memory ORDER BY id"
-REMOVE_ENTRIES = (
-    "DELETE FROM hawser_agents_entries WHERE tenant = $1 AND run_id = ANY($2::text[])"
-)
-REMOVE_RUNS = (
-    "DELETE FROM hawser_agents_runs WHERE tenant = $1 AND run_id = ANY($2::text[])"
-)
 
 AgentScript = Mapping[str, Callable[[RecordedRequest], Reply]]
 Lookup = Callable[[Tree, str, str], Coroutine[Any, Any, RunResult]]
@@ -607,26 +599,14 @@ async def rehearsed_blocked_child(
     return blocked_id, journal
 
 
-@asynccontextmanager
-async def connected(dsn: str) -> AsyncIterator[asyncpg.Connection]:
-    connection = await asyncpg.connect(dsn)
-    try:
-        yield connection
-    finally:
-        await connection.close()
-
-
-async def erase_tree(
-    root: Agent, memory: Memory, root_id: str, dsn: str
-) -> tuple[str, ...]:
+async def erase_tree(root: Agent, memory: Memory, root_id: str) -> tuple[str, ...]:
+    await root.close_run(root_id, tenant=TENANT_A)
     ids = await root.tree_run_ids(root_id, tenant=TENANT_A)
     for start in range(0, len(ids), ERASE_CHUNK):
         await memory.delete(
             tenant=TENANT_A, run_ids=list(ids[start : start + ERASE_CHUNK])
         )
-    async with connected(dsn) as connection, connection.transaction():
-        await connection.execute(REMOVE_ENTRIES, TENANT_A, list(ids))
-        await connection.execute(REMOVE_RUNS, TENANT_A, list(ids))
+    await root.delete_tree(root_id, tenant=TENANT_A)
     return ids
 
 
@@ -693,7 +673,7 @@ def test_erase_recipe_removes_the_whole_tree_and_keeps_every_other_row(
             grandchild_id = started_children(await store.load(TENANT_A, child_id))[0]
             refused_id = started_children(await store.load(TENANT_A, grandchild_id))[0]
             memory_before = await memory_rows()
-            ids = await erase_tree(tree.root, tree.memory, root_id, vector_database_dsn)
+            ids = await erase_tree(tree.root, tree.memory, root_id)
             memory_after = await memory_rows()
         runs_after = sorted(
             str(run_id)
@@ -718,7 +698,14 @@ def test_erase_recipe_removes_the_whole_tree_and_keeps_every_other_row(
         + [(app_id, None) for app_id in erasure.app_ids]
     )
     tree_rows = [row for row in erasure.memory_before if row[1] in erasure.ids]
-    assert erasure.tree_names == ["root", "child", "closer", "grandchild", "worker"]
+    assert erasure.tree_names[0] == "root"
+    assert sorted(erasure.tree_names) == [
+        "child",
+        "closer",
+        "grandchild",
+        "root",
+        "worker",
+    ]
     assert erasure.ids[0] == root_id
     assert {erasure.blocked_id, erasure.refused_id}.isdisjoint(erasure.ids)
     assert len(tree_rows) == 2

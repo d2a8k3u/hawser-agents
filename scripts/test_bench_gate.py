@@ -1,6 +1,7 @@
 import os
 import stat
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -8,12 +9,22 @@ import pytest
 BENCH_GATE = Path(__file__).resolve().parent / "bench-gate.sh"
 ONE_ROUND = "1"
 GATE_TIMEOUT_S = 60
+BENCH_PASSED = 0
 BENCH_OVER_BUDGET = 3
 UNCAUGHT_EXCEPTION = 1
+GATE_PASSED = 0
 GATE_OVER_BUDGET = 1
 GATE_BENCH_ERROR = 4
-SUCCEEDING_COMMANDS = ("cargo", "uv", "npm", "docker")
+SUCCEEDING_COMMANDS = ("cargo", "npm")
+PG_DSN_VAR = "HAWSER_AGENTS_PG_DSN"
 UNREACHABLE_DSN = "postgresql://postgres@127.0.0.1:1/postgres"
+BENCH_POSTGRES = "hawser-agents-pg-bench"
+BENCH_POSTGRES_DSN = "postgresql://postgres@127.0.0.1:55433/postgres"
+REMOVE_BENCH_POSTGRES = f"rm -f {BENCH_POSTGRES}"
+DOCKER_LOG = "docker.log"
+DSN_LOG = "dsn.log"
+REMOVE_FAILS_AFTER_RUN_VAR = "FAKE_DOCKER_RM_FAILS_AFTER_RUN"
+RUN_EXIT_VAR = "FAKE_DOCKER_RUN_EXIT"
 
 
 def fake_command(directory: Path, name: str, body: str) -> None:
@@ -22,21 +33,43 @@ def fake_command(directory: Path, name: str, body: str) -> None:
     command.chmod(command.stat().st_mode | stat.S_IXUSR)
 
 
+def fake_docker_body(docker_log: Path) -> str:
+    return f"""printf '%s\\n' "$*" >> "{docker_log}"
+case "$1" in
+    inspect) echo true ;;
+    run) exit "${{{RUN_EXIT_VAR}:-0}}" ;;
+    rm)
+        if [ -n "${{{REMOVE_FAILS_AFTER_RUN_VAR}:-}}" ] && grep -q '^run ' "{docker_log}"; then
+            exit 1
+        fi
+        ;;
+esac"""
+
+
+def record_dsn_body(dsn_log: Path) -> str:
+    return f'printf \'%s\\n\' "${PG_DSN_VAR}" >> "{dsn_log}"'
+
+
 @pytest.fixture
 def fake_bin(tmp_path: Path) -> Path:
     for name in SUCCEEDING_COMMANDS:
         fake_command(tmp_path, name, "exit 0")
     fake_command(tmp_path, "timeout", 'shift\nexec "$@"')
-    fake_command(tmp_path, "node", 'exit "$FAKE_NODE_EXIT"')
+    fake_command(tmp_path, "docker", fake_docker_body(tmp_path / DOCKER_LOG))
+    record_dsn = record_dsn_body(tmp_path / DSN_LOG)
+    fake_command(tmp_path, "uv", f'[ "$1" != run ] || {record_dsn}')
+    fake_command(tmp_path, "node", f'{record_dsn}\nexit "$FAKE_NODE_EXIT"')
     return tmp_path
 
 
-def run_gate(fake_bin: Path, node_exit: int) -> subprocess.CompletedProcess[str]:
+def run_gate(
+    fake_bin: Path, node_exit: int, extra_environment: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     environment = {
-        **os.environ,
+        **{name: value for name, value in os.environ.items() if name != PG_DSN_VAR},
         "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
         "FAKE_NODE_EXIT": str(node_exit),
-        "HAWSER_AGENTS_PG_DSN": UNREACHABLE_DSN,
+        **(extra_environment or {}),
     }
     return subprocess.run(
         ["bash", str(BENCH_GATE), ONE_ROUND],
@@ -45,6 +78,22 @@ def run_gate(fake_bin: Path, node_exit: int) -> subprocess.CompletedProcess[str]
         text=True,
         timeout=GATE_TIMEOUT_S,
         check=False,
+    )
+
+
+def docker_calls(fake_bin: Path) -> list[str]:
+    return (fake_bin / DOCKER_LOG).read_text(encoding="utf-8").splitlines()
+
+
+def bench_dsns(fake_bin: Path) -> list[str]:
+    return (fake_bin / DSN_LOG).read_text(encoding="utf-8").splitlines()
+
+
+def bench_postgres_run_index(calls: list[str]) -> int:
+    return next(
+        index
+        for index, call in enumerate(calls)
+        if call.startswith("run ") and f"--name {BENCH_POSTGRES}" in call
     )
 
 
@@ -63,3 +112,62 @@ def test_crashed_bench_fails_the_gate_as_a_bench_error_naming_it(
     assert gate.returncode == GATE_BENCH_ERROR, gate.stderr
     assert "bench typescript failed with exit 1" in gate.stderr
     assert "over budget" not in gate.stderr
+
+
+def test_gate_measures_against_its_own_postgres_on_tmpfs_without_fsync(
+    fake_bin: Path,
+) -> None:
+    gate = run_gate(fake_bin, BENCH_PASSED, {PG_DSN_VAR: UNREACHABLE_DSN})
+
+    assert gate.returncode == GATE_PASSED, gate.stderr
+    calls = docker_calls(fake_bin)
+    run_index = bench_postgres_run_index(calls)
+    assert REMOVE_BENCH_POSTGRES in calls[:run_index]
+    run_call = calls[run_index]
+    assert "-p 127.0.0.1:55433:5432/tcp" in run_call
+    assert "--tmpfs /var/lib/postgresql/data" in run_call
+    assert run_call.endswith("postgres -c fsync=off")
+    dsns = bench_dsns(fake_bin)
+    assert dsns
+    assert set(dsns) == {BENCH_POSTGRES_DSN}
+
+
+def test_gate_runs_without_a_dsn_in_the_environment(fake_bin: Path) -> None:
+    gate = run_gate(fake_bin, BENCH_PASSED)
+
+    assert gate.returncode == GATE_PASSED, gate.stderr
+
+
+@pytest.mark.parametrize(
+    ("node_exit", "gate_exit"),
+    [(BENCH_OVER_BUDGET, GATE_OVER_BUDGET), (UNCAUGHT_EXCEPTION, GATE_BENCH_ERROR)],
+    ids=["over-budget", "crashed-bench"],
+)
+def test_gate_removes_its_postgres_when_it_ends(
+    fake_bin: Path, node_exit: int, gate_exit: int
+) -> None:
+    gate = run_gate(fake_bin, node_exit)
+
+    assert gate.returncode == gate_exit, gate.stderr
+    calls = docker_calls(fake_bin)
+    assert calls[-1] == REMOVE_BENCH_POSTGRES
+    assert bench_postgres_run_index(calls) < len(calls) - 1
+
+
+def test_gate_keeps_its_verdict_when_removing_its_postgres_fails(
+    fake_bin: Path,
+) -> None:
+    gate = run_gate(fake_bin, BENCH_OVER_BUDGET, {REMOVE_FAILS_AFTER_RUN_VAR: "1"})
+
+    assert gate.returncode == GATE_OVER_BUDGET, gate.stderr
+    assert f"could not remove {BENCH_POSTGRES}" in gate.stderr
+
+
+def test_gate_fails_as_a_bench_error_when_its_postgres_does_not_start(
+    fake_bin: Path,
+) -> None:
+    gate = run_gate(fake_bin, BENCH_PASSED, {RUN_EXIT_VAR: "1"})
+
+    assert gate.returncode == GATE_BENCH_ERROR, gate.stderr
+    assert "bench-gate: bench postgres did not start" in gate.stderr
+    assert not (fake_bin / DSN_LOG).exists()

@@ -1,10 +1,13 @@
+import gc
 import json
 from collections import Counter
+from collections.abc import Iterator
 
 import pytest
 
 from bench import BUDGET_SCALE_VAR, INVALID_CONFIGURATION
 from bench_sdk import (
+    LOAD_GC_THRESHOLDS,
     MEASUREMENTS,
     METRICS_BY_MEASUREMENT,
     PG_DSN_VAR,
@@ -22,6 +25,7 @@ from bench_sdk import (
     hol_wait_ratio,
     journal_defects,
     journal_faults,
+    load_gc,
     load_kind,
     main,
     mean_recall,
@@ -41,6 +45,45 @@ SECOND_NS = 1_000_000_000
 MS_NS = 1_000_000
 LOAD_BEGAN_NS = 10 * SECOND_NS
 LOAD_ENDED_NS = 20 * SECOND_NS
+CPYTHON_DEFAULT_GC_THRESHOLDS = (700, 10, 10)
+
+
+@pytest.fixture
+def default_gc() -> Iterator[None]:
+    original = gc.get_threshold()
+    gc.set_threshold(*CPYTHON_DEFAULT_GC_THRESHOLDS)
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+        gc.set_threshold(*original)
+
+
+@pytest.mark.usefixtures("default_gc")
+def test_load_gc_freezes_tracked_objects_and_raises_thresholds_during_the_load() -> (
+    None
+):
+    with load_gc():
+        assert gc.get_threshold() == LOAD_GC_THRESHOLDS
+        assert gc.get_freeze_count() > 0
+
+
+@pytest.mark.usefixtures("default_gc")
+def test_load_gc_restores_thresholds_and_unfreezes_after_the_load() -> None:
+    with load_gc():
+        pass
+
+    assert gc.get_threshold() == CPYTHON_DEFAULT_GC_THRESHOLDS
+    assert gc.get_freeze_count() == 0
+
+
+@pytest.mark.usefixtures("default_gc")
+def test_load_gc_restores_thresholds_when_the_load_raises() -> None:
+    with pytest.raises(RuntimeError, match="load failed"), load_gc():
+        raise RuntimeError("load failed")
+
+    assert gc.get_threshold() == CPYTHON_DEFAULT_GC_THRESHOLDS
+    assert gc.get_freeze_count() == 0
 
 
 def sample(began_ns: int, entries: int = 1, run_id: str = "run") -> AppendSample:
@@ -355,6 +398,20 @@ def test_tree_measurement_names_parse() -> None:
     names += ",streams_beside_children"
 
     assert parse_only(names) == frozenset(names.split(","))
+
+
+def test_purge_measurement_parses_and_gates_each_of_its_metrics() -> None:
+    at_budget = {
+        "sqlite_purge_batch_ms": 1_000.0,
+        "sqlite_tree_delete_ms": 1_000.0,
+        "pg_purge_batch_ms": 2_000.0,
+    }
+    just_over = {name: budget + 0.001 for name, budget in at_budget.items()}
+
+    assert parse_only("purge") == frozenset({"purge"})
+    assert selected_metrics(at_budget, frozenset({"purge"})) == at_budget
+    assert over_budget(at_budget, 1.0) == []
+    assert sorted(over_budget(just_over, 1.0)) == sorted(at_budget)
 
 
 def test_hol_wait_ratio() -> None:

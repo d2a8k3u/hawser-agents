@@ -15,6 +15,8 @@ const EXIT_MEMORY_DIMENSIONS_MISUSED = 2;
 const CONNECT_TIMEOUT_MS = 30_000;
 const MODULE_NOT_FOUND = "ERR_MODULE_NOT_FOUND";
 const SQLSTATE = /^[0-9A-Z]{5}$/;
+const LOCK_NOT_AVAILABLE_SQLSTATE = "55P03";
+const LOCK_NOT_AVAILABLE_HINT = ": another session holds a lock: stop the app, then rerun migrate";
 const ENVIRONMENT_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DECIMAL_INTEGER = /^[0-9]+$/;
 const PROGRAM = "hawser-agents-migrate";
@@ -99,7 +101,8 @@ function failureLine(error: unknown): string {
   const sqlstate = sqlstateOf(error);
   const code = sqlstate === undefined ? "" : ` (SQLSTATE ${sqlstate})`;
   const ownMessage = error instanceof HawserAgentsError ? `: ${error.message}` : "";
-  return `failed: ${errorClass}${code}${ownMessage}`;
+  const lockHint = sqlstate === LOCK_NOT_AVAILABLE_SQLSTATE ? LOCK_NOT_AVAILABLE_HINT : "";
+  return `failed: ${errorClass}${code}${ownMessage}${lockHint}`;
 }
 
 function outcomeLine({ applied, steps }: MigrationReport): string {

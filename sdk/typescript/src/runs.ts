@@ -1,12 +1,36 @@
 import type { Providers } from "./providers.ts";
 import type { RunResult } from "./result.ts";
-import { closeRun, decideRun, readRun, resumeRun, treeRunIds } from "./runner.ts";
+import {
+  closeRun,
+  decideRun,
+  deleteTree,
+  listRuns,
+  purgeRuns,
+  readRun,
+  resumeRun,
+  treeRunIds,
+} from "./runner.ts";
 import { closeServers, type RunRoot } from "./tree-wiring.ts";
-import { DEFAULT_TENANT } from "./stores/store.ts";
+import {
+  DEFAULT_PURGE_BATCH,
+  DEFAULT_RUN_PAGE,
+  DEFAULT_TENANT,
+  type RunPage,
+  type RunState,
+} from "./stores/store.ts";
 
 export type TenantOptions = { readonly tenant?: string };
 
 export type CancelOptions = TenantOptions & { readonly signal?: AbortSignal };
+
+export type ListRunsOptions = TenantOptions & {
+  readonly state?: RunState;
+  readonly rootOnly?: boolean;
+  readonly after?: string;
+  readonly limit?: number;
+};
+
+export type PurgeOptions = CancelOptions & { readonly batchSize?: number };
 
 export type RunOptions = CancelOptions & { readonly runId?: string; readonly memoryNamespace?: string };
 
@@ -51,6 +75,27 @@ export class TreeRuns {
 
   async treeRunIds(runId: string, { tenant = DEFAULT_TENANT }: TenantOptions = {}): Promise<readonly string[]> {
     return treeRunIds(this.#root, tenant, runId);
+  }
+
+  async listRuns({
+    tenant = DEFAULT_TENANT,
+    state = "all",
+    rootOnly = true,
+    after,
+    limit = DEFAULT_RUN_PAGE,
+  }: ListRunsOptions = {}): Promise<RunPage> {
+    return listRuns(this.#root, tenant, { state, rootOnly, after, limit });
+  }
+
+  async deleteTree(runId: string, { tenant = DEFAULT_TENANT }: TenantOptions = {}): Promise<void> {
+    return deleteTree(this.#root, tenant, runId);
+  }
+
+  async purgeRuns(
+    closedBefore: Date,
+    { tenant = DEFAULT_TENANT, batchSize = DEFAULT_PURGE_BATCH, signal }: PurgeOptions = {},
+  ): Promise<number> {
+    return purgeRuns(this.#root, tenant, closedBefore, batchSize, signal);
   }
 
   async close(): Promise<void> {

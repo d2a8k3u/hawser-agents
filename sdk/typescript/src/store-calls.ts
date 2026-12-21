@@ -1,8 +1,19 @@
 import { RunConflict, StoreMisconfigured, StoreUnavailable, TenantRunCap } from "./errors.ts";
 import { storeUnavailable, type RunOperation } from "./stores/failures.ts";
-import type { Journal, Parent, Store } from "./stores/store.ts";
+import {
+  isRunCatalog,
+  type Journal,
+  type Parent,
+  type PurgeBatch,
+  type PurgeCursor,
+  type RunCatalog,
+  type RunQuery,
+  type RunSummary,
+  type Store,
+} from "./stores/store.ts";
 
 const STORE_CALL_TIMEOUT_MS = 5_000;
+const CATALOG_REQUIRED = "listRuns, deleteTree, purgeRuns and treeRunIds need InMemoryStore, SqliteStore or PostgresStore";
 const STORE_RETRY_BACKOFFS_MS = [500, 1_000] as const;
 
 class StoreCallTimedOut extends Error {
@@ -89,6 +100,46 @@ export class StoreCalls implements Store {
     });
   }
 
+  async listRuns(tenant: string, query: RunQuery): Promise<readonly RunSummary[]> {
+    const catalog = this.#catalog();
+    return this.#retried("listRuns", undefined, () => catalog.listRuns(tenant, query));
+  }
+
+  async runTree(tenant: string, runId: string): Promise<readonly string[] | undefined> {
+    const catalog = this.#catalog();
+    return this.#retried("runTree", runId, () => catalog.runTree(tenant, runId));
+  }
+
+  async deleteTree(tenant: string, runId: string): Promise<boolean> {
+    const catalog = this.#catalog();
+    return this.#retried("deleteTree", runId, async (attempt) => {
+      const deleted = await catalog.deleteTree(tenant, runId);
+      const earlierAttemptMayHaveDeleted = attempt > 0;
+      return deleted || earlierAttemptMayHaveDeleted;
+    });
+  }
+
+  async purgeBatch(
+    tenant: string,
+    closedBeforeMs: number,
+    after: PurgeCursor | undefined,
+    limit: number,
+  ): Promise<PurgeBatch> {
+    const catalog = this.#catalog();
+    try {
+      return await withinStoreCallTimeout(catalog.purgeClosed(tenant, closedBeforeMs, after, limit));
+    } catch (error) {
+      throw error instanceof StoreCallTimedOut ? storeUnavailable("purgeRuns", undefined, error) : error;
+    }
+  }
+
+  #catalog(): RunCatalog {
+    if (!isRunCatalog(this.#store)) {
+      throw new TypeError(CATALOG_REQUIRED);
+    }
+    return this.#store;
+  }
+
   async #holdsBatch(
     tenant: string,
     runId: string,
@@ -124,7 +175,11 @@ export class StoreCalls implements Store {
     }
   }
 
-  async #retried<T>(operation: RunOperation, runId: string, call: (attempt: number) => Promise<T>): Promise<T> {
+  async #retried<T>(
+    operation: RunOperation,
+    runId: string | undefined,
+    call: (attempt: number) => Promise<T>,
+  ): Promise<T> {
     let failure: unknown;
     for (let attempt = 0; attempt <= STORE_RETRY_BACKOFFS_MS.length; attempt += 1) {
       if (attempt > 0) {

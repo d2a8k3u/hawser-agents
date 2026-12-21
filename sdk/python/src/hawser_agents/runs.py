@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 
 from hawser_agents.core import check_tenant
 from hawser_agents.providers import Providers
@@ -8,12 +9,24 @@ from hawser_agents.run.inputs import ApprovalDecision
 from hawser_agents.run.operations import (
     close_run,
     decide_approval,
+    delete_tree,
+    list_runs,
+    purge_runs,
     read_run,
     resume_run,
     tree_run_ids,
 )
 from hawser_agents.run.tree import Tree, Wiring
-from hawser_agents.stores.contract import DEFAULT_TENANT
+from hawser_agents.stores.contract import (
+    DEFAULT_PURGE_BATCH,
+    DEFAULT_RUN_PAGE,
+    DEFAULT_TENANT,
+    RunPage,
+    RunState,
+    checked_purge_batch,
+    purge_cutoff_ms,
+    run_query,
+)
 from hawser_agents.tracing import RUN_FAILURES, AgentTracing, RunTracing
 
 
@@ -70,6 +83,37 @@ class TreeRuns(ABC):
     ) -> tuple[str, ...]:
         check_tenant(tenant)
         return await tree_run_ids(self._wiring, run_id, tenant)
+
+    async def list_runs(
+        self,
+        *,
+        tenant: str = DEFAULT_TENANT,
+        state: RunState = "all",
+        root_only: bool = True,
+        after: str | None = None,
+        limit: int = DEFAULT_RUN_PAGE,
+    ) -> RunPage:
+        check_tenant(tenant)
+        query = run_query(state, root_only, after, limit)
+        return await list_runs(self._wiring, tenant, query)
+
+    async def delete_tree(self, run_id: str, *, tenant: str = DEFAULT_TENANT) -> None:
+        check_tenant(tenant)
+        await delete_tree(self._wiring, run_id, tenant)
+
+    async def purge_runs(
+        self,
+        closed_before: datetime,
+        *,
+        tenant: str = DEFAULT_TENANT,
+        batch_size: int = DEFAULT_PURGE_BATCH,
+    ) -> int:
+        check_tenant(tenant)
+        closed_before_ms = purge_cutoff_ms(closed_before)
+        checked_batch_size = checked_purge_batch(batch_size)
+        return await purge_runs(
+            self._wiring, tenant, closed_before_ms, checked_batch_size
+        )
 
     async def close_run(
         self, run_id: str, *, tenant: str = DEFAULT_TENANT, actor: str | None = None

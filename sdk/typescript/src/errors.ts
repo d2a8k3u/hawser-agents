@@ -75,6 +75,28 @@ export class RunNotFound extends HawserAgentsError {
   }
 }
 
+type RunNotDeletableReason = "open_run" | "child_run";
+
+const RUN_NOT_DELETABLE_MESSAGES: Readonly<Record<RunNotDeletableReason, (runId: string) => string>> = {
+  open_run: (runId) => `run ${runId} is open: close it with closeRun, then delete the tree`,
+  child_run: (runId) => `run ${runId} is a child run: delete the tree from its root run`,
+};
+
+export class RunNotDeletable extends HawserAgentsError {
+  static {
+    this.prototype.name = "RunNotDeletable";
+  }
+
+  readonly runId: string;
+  readonly reason: RunNotDeletableReason;
+
+  constructor(runId: string, reason: RunNotDeletableReason) {
+    super(RUN_NOT_DELETABLE_MESSAGES[reason](runId));
+    this.runId = runId;
+    this.reason = reason;
+  }
+}
+
 export class ApprovalNotPending extends HawserAgentsError {
   static {
     this.prototype.name = "ApprovalNotPending";

@@ -148,7 +148,7 @@ const report = new Workflow({
 const result = await report.run({ pages: [{ url: "a" }, { url: "b" }] }, { tenant: "acme" });
 ```
 
-`Workflow` takes `name`, `steps`, `max_concurrency` (default 8), `on_failure` (default `"fail_fast"`), `output`, `budgets`, `permissions`, `store`, `tracer`, `capture_content`, `mcp`, `secrets` and `tool_timeout_s`, plus `sync_tool_threads` in Python. It has no providers: each agent step uses the providers of its own agent. `run` takes any JSON value as input, and `resume`, `approve`, `deny`, `get`, `close_run`, `tree_run_ids` and `aclose` (`close`) work as on `Agent`.
+`Workflow` takes `name`, `steps`, `max_concurrency` (default 8), `on_failure` (default `"fail_fast"`), `output`, `budgets`, `permissions`, `store`, `tracer`, `capture_content`, `mcp`, `secrets` and `tool_timeout_s`, plus `sync_tool_threads` in Python. It has no providers: each agent step uses the providers of its own agent. `run` takes any JSON value as input, and `resume`, `approve`, `deny`, `get`, `close_run`, `tree_run_ids`, `list_runs`, `delete_tree`, `purge_runs` and `aclose` (`close`) work as on `Agent`.
 
 ### Steps
 

@@ -2,44 +2,151 @@ from collections.abc import Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager
 from typing import Any, Protocol
 
+from hawser_agents.errors import RunNotDeletable
 from hawser_agents.stores.contract import (
     EMPTY_STORE_VERSION,
     INITIAL_EPOCH,
     PARENT_CONSTRAINT,
+    RUNS_TABLE,
     SCHEMA_VERSION,
     WHOLE_PARENT_LINK,
     Journal,
     MigrationReport,
     Parent,
+    PurgeBatch,
+    PurgeCursor,
+    RunQuery,
+    RunSummary,
     cap_reached,
     checked_tenant_run_cap,
+    closed_root_candidates,
     conflict,
+    create_runs_indexes,
     entries_from_rows,
     migration_report,
     migration_steps,
     misconfigured,
     parent_columns,
     parent_from_columns,
+    purge_batch,
+    purge_params,
     require_entries,
     require_schema_version,
     require_whole_parent,
     run_action,
+    run_closure,
+    run_list_filters,
+    run_summary,
     unavailable,
 )
 
 CONNECTION_EXCEPTION_SQLSTATE_CLASS = "08"
 SERVER_UNREACHABLE_SQLSTATES = frozenset({"57P01", "57P02", "57P03", "53300"})
 UNIQUE_VIOLATION_SQLSTATE = "23505"
-RUNS_TABLE = "hawser_agents_runs"
 NON_DURABLE_SYNCHRONOUS_COMMIT = "off"
 READ_COMMITTED_ISOLATION = "read committed"
 NON_READ_COMMITTED_ISOLATIONS = frozenset({"repeatable read", "serializable"})
 MIGRATE_COMMAND = "hawser-agents-migrate --postgres-env <ENV_VAR_WITH_DSN>"
 MIGRATE_ACTION = "migrate"
+LIST_RUNS_ACTION = "list_runs"
+PURGE_CLOSED_ACTION = "purge_closed"
 
+MIGRATE_LOCK_TIMEOUT = "2s"
+BOUND_MIGRATE_LOCK_WAIT = f"SET LOCAL lock_timeout = '{MIGRATE_LOCK_TIMEOUT}'"
+NOW_MS = "date_trunc('milliseconds', now())"
+CLOSED_AT_CONSTRAINT = "hawser_agents_runs_closed_at"
+CLOSED_MATCHES_CLOSED_AT = "closed = (closed_at IS NOT NULL)"
+OPEN_RUN = "NOT closed"
+CLOSED_RUN = "closed"
+CREATE_RUNS_INDEXES = ";\n".join(create_runs_indexes(open_run=OPEN_RUN))
+CLOSURE = run_closure(tenant_param="$1", join_child_rows=f"JOIN {RUNS_TABLE} c")
+
+
+def at_ms(param: str) -> str:
+    return f"(timestamptz 'epoch' + {param}::bigint * interval '1 millisecond')"
+
+
+def ms_of(moment: str) -> str:
+    return f"round(extract(epoch FROM {moment}) * 1000)::bigint"
+
+
+LIST_RUNS = {
+    shape: f"""
+    SELECT run_id, closed, parent_run_id,
+        {ms_of("created_at")} AS created_at_ms,
+        {ms_of("closed_at")} AS closed_at_ms
+    FROM {RUNS_TABLE}
+    WHERE tenant = $1{filters} AND run_id > $2
+    ORDER BY run_id LIMIT $3
+    """
+    for shape, filters in run_list_filters(OPEN_RUN, CLOSED_RUN).items()
+}
+TREE_OF_RUN = f"WITH RECURSIVE start_runs (run_id) AS (SELECT $2::text), {CLOSURE}"
+TREE_MEMBER_ROWS = f"""
+run_tree t
+JOIN {RUNS_TABLE} r ON r.tenant = t.tenant AND r.run_id = t.run_id
+"""
+SELECT_RUN_TREE = f"""
+{TREE_OF_RUN}
+SELECT r.run_id FROM {TREE_MEMBER_ROWS}
+ORDER BY r.run_id <> t.root_run_id, r.created_at, r.run_id
+"""
+LOCK_RUN = f"""
+SELECT EXISTS (
+    SELECT 1 FROM {RUNS_TABLE} p
+    WHERE p.tenant = r.tenant AND p.run_id = r.parent_run_id
+) AS has_parent_row
+FROM {RUNS_TABLE} r
+WHERE r.tenant = $1 AND r.run_id = $2
+FOR UPDATE OF r
+"""
+SELECT_TREE_MEMBERS = f"""
+{TREE_OF_RUN}
+SELECT r.run_id, r.closed FROM {TREE_MEMBER_ROWS}
+ORDER BY r.created_at, r.run_id
+"""
+DELETE_ENTRIES_OF_RUNS = """
+DELETE FROM hawser_agents_entries WHERE tenant = $1 AND run_id = ANY($2::text[])
+"""
+DELETE_RUNS = f"""
+DELETE FROM {RUNS_TABLE} WHERE tenant = $1 AND run_id = ANY($2::text[])
+"""
+PURGE_CUTOFF = at_ms("$2")
+PURGE_CANDIDATES = {
+    after_cursor: closed_root_candidates(
+        tenant_param="$1",
+        cutoff=PURGE_CUTOFF,
+        after=f"({at_ms('$4')}, $5)" if after_cursor else None,
+        limit_param="$3",
+    )
+    + " FOR UPDATE SKIP LOCKED"
+    for after_cursor in (False, True)
+}
+MEMBER_CLOSED_BEFORE_CUTOFF = f"""
+SELECT r.closed AND r.closed_at < {PURGE_CUTOFF} FROM {RUNS_TABLE} r
+WHERE r.tenant = t.tenant AND r.run_id = t.run_id
+"""
+SELECT_PURGE_CANDIDATES = {
+    after_cursor: f"""
+    WITH RECURSIVE candidates AS ({candidates}),
+    start_runs (run_id) AS (SELECT run_id FROM candidates), {CLOSURE},
+    eligible AS (
+        SELECT t.root_run_id, array_agg(t.run_id) AS member_ids
+        FROM run_tree t
+        GROUP BY t.root_run_id
+        HAVING bool_and(coalesce(({MEMBER_CLOSED_BEFORE_CUTOFF}), false))
+    )
+    SELECT c.run_id, {ms_of("c.closed_at")} AS closed_at_ms, e.member_ids
+    FROM candidates c
+    LEFT JOIN eligible e ON e.root_run_id = c.run_id
+    ORDER BY c.closed_at, c.run_id
+    """
+    for after_cursor, candidates in PURGE_CANDIDATES.items()
+}
 LOCK_SCHEMA = "SELECT pg_advisory_xact_lock(hashtext('hawser_agents_schema'))"
 MARKER_TABLE_EXISTS = "SELECT to_regclass('hawser_agents_schema') IS NOT NULL"
 SELECT_SCHEMA_VERSION = "SELECT version FROM hawser_agents_schema"
+RECORD_SCHEMA_VERSION = f"UPDATE hawser_agents_schema SET version = {SCHEMA_VERSION}"
 CREATE_SCHEMA = f"""
 CREATE TABLE {RUNS_TABLE} (
     tenant text NOT NULL,
@@ -50,9 +157,13 @@ CREATE TABLE {RUNS_TABLE} (
     closed boolean NOT NULL DEFAULT false,
     parent_run_id text NULL,
     parent_effect bigint NULL,
+    created_at timestamptz NOT NULL,
+    closed_at timestamptz NULL,
     PRIMARY KEY (tenant, run_id),
-    CONSTRAINT {PARENT_CONSTRAINT} CHECK ({WHOLE_PARENT_LINK})
+    CONSTRAINT {PARENT_CONSTRAINT} CHECK ({WHOLE_PARENT_LINK}),
+    CONSTRAINT {CLOSED_AT_CONSTRAINT} CHECK ({CLOSED_MATCHES_CLOSED_AT})
 );
+{CREATE_RUNS_INDEXES};
 CREATE TABLE hawser_agents_entries (
     seq integer NOT NULL,
     tenant text NOT NULL,
@@ -69,6 +180,19 @@ CREATE TABLE hawser_agents_schema (
     version integer NOT NULL
 );
 INSERT INTO hawser_agents_schema (version) VALUES ({SCHEMA_VERSION})"""
+UPGRADE_SCHEMA = f"""
+{BOUND_MIGRATE_LOCK_WAIT};
+ALTER TABLE {RUNS_TABLE}
+    ADD COLUMN created_at timestamptz NOT NULL DEFAULT {NOW_MS},
+    ADD COLUMN closed_at timestamptz NULL DEFAULT {NOW_MS};
+ALTER TABLE {RUNS_TABLE}
+    ALTER COLUMN created_at DROP DEFAULT,
+    ALTER COLUMN closed_at DROP DEFAULT;
+UPDATE {RUNS_TABLE} SET closed_at = NULL WHERE NOT closed;
+ALTER TABLE {RUNS_TABLE}
+    ADD CONSTRAINT {CLOSED_AT_CONSTRAINT} CHECK ({CLOSED_MATCHES_CLOSED_AT});
+{CREATE_RUNS_INDEXES};
+{RECORD_SCHEMA_VERSION}"""
 SHOW_SESSION_DEFAULTS = """
 SELECT current_setting('synchronous_commit'),
        current_setting('default_transaction_isolation')
@@ -86,9 +210,9 @@ WITH existing AS (
 ), run AS (
     INSERT INTO {RUNS_TABLE}
         (tenant, run_id, next_seq, epoch, journal_version, closed,
-         parent_run_id, parent_effect)
+         parent_run_id, parent_effect, created_at, closed_at)
     SELECT $1, $2, $3::bigint, $4::bigint, $8::smallint, $9::boolean,
-        $10::text, $11::bigint
+        $10::text, $11::bigint, {NOW_MS}, CASE WHEN $9::boolean THEN {NOW_MS} END
     WHERE NOT EXISTS (SELECT 1 FROM existing)
         AND ($9::boolean OR EXISTS (SELECT 1 FROM slot))
     RETURNING 1
@@ -105,7 +229,8 @@ APPEND_ENTRIES = f"""
 WITH tenant_lock AS (
     SELECT 1 FROM hawser_agents_tenants WHERE tenant = $1 AND $8 FOR UPDATE
 ), bump AS (
-    UPDATE {RUNS_TABLE} SET next_seq = $4, closed = $8
+    UPDATE {RUNS_TABLE} SET next_seq = $4, closed = $8,
+        closed_at = CASE WHEN $8 THEN {NOW_MS} ELSE closed_at END
     WHERE tenant = $1 AND run_id = $2 AND next_seq = $3 AND epoch = $5
         AND NOT closed
         AND (NOT $8 OR EXISTS (SELECT 1 FROM tenant_lock))
@@ -157,6 +282,8 @@ class Pool(Queries, Protocol):
     async def execute(self, query: str, *args: Any) -> str: ...
 
     async def fetchrow(self, query: str, *args: Any) -> Any: ...
+
+    async def fetch(self, query: str, *args: Any) -> Sequence[Any]: ...
 
 
 def is_transient(error: Exception) -> bool:
@@ -213,6 +340,27 @@ async def _locked_schema_version(connection: Connection) -> int | None:
     return await _found_schema_version(connection)
 
 
+async def _delete_runs(
+    connection: Connection, tenant: str, run_ids: Sequence[str]
+) -> None:
+    await connection.execute(DELETE_ENTRIES_OF_RUNS, tenant, run_ids)
+    await connection.execute(DELETE_RUNS, tenant, run_ids)
+
+
+async def _delete_closed_tree(connection: Connection, tenant: str, run_id: str) -> bool:
+    run = await connection.fetchrow(LOCK_RUN, tenant, run_id)
+    if run is None:
+        return False
+    if run["has_parent_row"]:
+        raise RunNotDeletable(run_id, "child_run")
+    members = await connection.fetch(SELECT_TREE_MEMBERS, tenant, run_id)
+    open_members = [member["run_id"] for member in members if not member["closed"]]
+    if open_members:
+        raise RunNotDeletable(open_members[0], "open_run")
+    await _delete_runs(connection, tenant, [member["run_id"] for member in members])
+    return True
+
+
 class PostgresStore:
     def __init__(self, pool: Pool, *, tenant_run_cap: int | None = None) -> None:
         self._tenant_run_cap = checked_tenant_run_cap(tenant_run_cap)
@@ -247,7 +395,9 @@ class PostgresStore:
                     found = await _locked_schema_version(connection)
                 steps = migration_steps(found)
                 if steps and not dry_run:
-                    await connection.execute(CREATE_SCHEMA)
+                    await connection.execute(
+                        CREATE_SCHEMA if found is None else UPGRADE_SCHEMA
+                    )
         return migration_report(found, steps, dry_run)
 
     async def create(
@@ -314,6 +464,65 @@ class PostgresStore:
         if claimed_epoch is None:
             raise conflict("claim", run_id)
         return int(claimed_epoch)
+
+    async def list_runs(self, tenant: str, query: RunQuery) -> tuple[RunSummary, ...]:
+        statement = LIST_RUNS[(query.state, query.root_only)]
+        page = (tenant, query.after or "", query.limit + 1)
+        with transient_failures_as_unavailable(LIST_RUNS_ACTION):
+            await self._require_usable(LIST_RUNS_ACTION)
+            rows = await self._pool.fetch(statement, *page)
+        return tuple(
+            run_summary(
+                row["run_id"],
+                row["closed"],
+                row["parent_run_id"],
+                row["created_at_ms"],
+                row["closed_at_ms"],
+            )
+            for row in rows
+        )
+
+    async def run_tree(self, tenant: str, run_id: str) -> tuple[str, ...] | None:
+        action = run_action("run_tree", run_id)
+        with transient_failures_as_unavailable(action):
+            await self._require_usable(action)
+            rows = await self._pool.fetch(SELECT_RUN_TREE, tenant, run_id)
+        return tuple(row["run_id"] for row in rows) or None
+
+    async def delete_tree(self, tenant: str, run_id: str) -> bool:
+        action = run_action("delete_tree", run_id)
+        with transient_failures_as_unavailable(action):
+            await self._require_usable(action)
+            async with (
+                self._pool.acquire() as connection,
+                connection.transaction(isolation="read_committed", readonly=False),
+            ):
+                return await _delete_closed_tree(connection, tenant, run_id)
+
+    async def purge_closed(
+        self,
+        tenant: str,
+        closed_before_ms: int,
+        after: PurgeCursor | None,
+        limit: int,
+    ) -> PurgeBatch:
+        statement = SELECT_PURGE_CANDIDATES[after is not None]
+        params = purge_params(tenant, closed_before_ms, after, limit)
+        with transient_failures_as_unavailable(PURGE_CLOSED_ACTION):
+            await self._require_usable(PURGE_CLOSED_ACTION)
+            async with (
+                self._pool.acquire() as connection,
+                connection.transaction(isolation="read_committed", readonly=False),
+            ):
+                rows = await connection.fetch(statement, *params)
+                eligible_trees = [
+                    row["member_ids"] for row in rows if row["member_ids"] is not None
+                ]
+                if eligible_trees:
+                    members = [member for tree in eligible_trees for member in tree]
+                    await _delete_runs(connection, tenant, members)
+        candidates = [PurgeCursor(row["closed_at_ms"], row["run_id"]) for row in rows]
+        return purge_batch(len(eligible_trees), candidates, limit)
 
     async def append(
         self,

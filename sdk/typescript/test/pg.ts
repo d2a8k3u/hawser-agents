@@ -32,7 +32,12 @@ type Queryable = {
   query(text: string): Promise<{ readonly rows: readonly Record<string, unknown>[] }>;
 };
 
-export async function snapshotDatabase(database: Queryable): Promise<unknown> {
+export type DatabaseSnapshot = {
+  readonly catalog: Readonly<Record<string, unknown>>;
+  readonly tables: Readonly<Record<string, unknown>>;
+};
+
+export async function snapshotDatabase(database: Queryable): Promise<DatabaseSnapshot> {
   const catalog = await Promise.all(
     Object.entries(CATALOG_QUERIES).map(async ([name, query]) => [name, (await database.query(query)).rows] as const),
   );

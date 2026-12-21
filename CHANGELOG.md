@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The store schema is version 2. Stop your app and run `hawser-agents-migrate` before you upgrade: this release refuses a version 1 store with `StoreSchemaOutdated`, and older releases refuse a version 2 store. There is no step back, restore a backup instead. See [Migrate the store schema](docs/stores.md#migrate-the-store-schema).
+- `Agent` and `Workflow` have `list_runs`, `delete_tree` and `purge_runs` (`listRuns`, `deleteTree` and `purgeRuns` in TypeScript) for listing runs, deleting a run tree and purging old runs. TypeScript exports the option types `ListRunsOptions` and `PurgeOptions`. See [List, delete and purge runs](docs/stores.md#list-delete-and-purge-runs).
+- `RunNotDeletable` is raised by `delete_tree` for a tree with an open run or for a child run.
+- To erase a user's data, delete the facts with `memory.delete`, then the run tree with `delete_tree`. See [Erase a user's memory](docs/memory.md#erase-a-users-memory).
+- `tree_run_ids` lists the root first and then the runs in the order they were created, where it listed them in the order they started. It reads the stored run links, so it also works on a journal that no longer replays. It raises `TypeError` on a custom `Store`.
+- SQLite zeroes deleted content and removes it from the database file and the `-wal` file when a delete or purge batch ends.
 - Python logs `run_stopped` at WARNING when a run stops with `handoff_limit` or `step_failed`, before the INFO event of that name. Alerting on WARNING now sees those runs.
 - TypeScript provider calls have a connect limit of 5 s (`connectTimeoutS`), where the fixed limit was 10 s. Raise `connectTimeoutS` on networks where connecting is slow.
 - TypeScript `McpHttp` has a connect limit of 10 s (`connectTimeoutS`); it had none.
@@ -11,7 +17,7 @@
 - TypeScript `http` calls (loopback only) are never sent through a proxy, also with `NODE_USE_ENV_PROXY` set.
 - TypeScript rejects a provider API key that ends in a newline or contains a DEL character with `StartError` at check time.
 
-Unfinished runs resume on this version without changes.
+Once the store is migrated, unfinished runs resume on this version without changes.
 
 ## 0.1.2 (2026-12-20)
 

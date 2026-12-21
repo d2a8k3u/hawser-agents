@@ -87,11 +87,11 @@ After a crash, call `resume(run_id)` on an `Agent` that has the same tools and t
 
 ### Upgrade the SDK
 
-Replay compares every decision with the journal byte for byte. A release that changes retry, fallback, trimming or request encoding makes in-flight runs fail to resume with `JournalError`, so let in-flight runs finish before you upgrade. A run's journal is never rewritten; the store schema is migrated separately.
+Replay compares every decision with the journal byte for byte. A release that changes retry, fallback, trimming or request encoding makes in-flight runs fail to resume with `JournalError`, so let in-flight runs finish before you upgrade. A run's journal is never rewritten. A release that raises the store schema version needs `hawser-agents-migrate` run first: see [Migrate the store schema](#migrate-the-store-schema).
 
 ## Abandoned runs
 
-A run stays open until it completes or stops. A process killed with `kill -9`, a run suspended for an approval nobody gives and a client that never comes back all leave runs open, and each one holds a slot of the tenant's run cap. The SDK has no call that lists runs, so keep the run ids you start.
+A run stays open until it completes or stops. A process killed with `kill -9`, a run suspended for an approval nobody gives and a client that never comes back all leave runs open, and each one holds a slot of the tenant's run cap. Find them with `list_runs(state="open")`, see [List, delete and purge runs](#list-delete-and-purge-runs).
 
 Close such a run:
 
@@ -111,14 +111,103 @@ The run becomes `stopped` with reason `closed`, its slot is freed, and the grant
 
 Close only runs whose process is gone. `close_run` takes ownership of the run, and a process still working on it stops with `RunConflict` at its next journal write, but a tool call it already started still finishes. Closing a run whose owner is merely slow can therefore run a tool after you closed the run.
 
+## List, delete and purge runs
+
+`Agent` and `Workflow` list the runs of a tenant, delete a run with everything below it, and purge old runs in bulk. All three work on `InMemoryStore`, `SQLiteStore` and `PostgresStore`; a custom `Store` raises `TypeError`. They cover every run of the tenant in the store, whichever agent started it.
+
+`list_runs` (`listRuns`) returns a `RunPage`: its `runs` are `RunSummary` values with `run_id`, `closed`, `parent_run_id`, `created_at` and `closed_at` (`runId`, `parentRunId`, `createdAt` and `closedAt` as `Date` in TypeScript; the parent id and `closed_at` are empty when there is none), and `next_after` (`nextAfter`) is empty on the last page. Pass it as `after` to get the next page.
+
+- `state` is `"open"`, `"closed"` or `"all"` (the default).
+- `root_only` (`rootOnly`) is true by default and lists only runs that no run started. Pass false to list child runs too. A child whose parent row is gone, an orphan, is listed with its parent id.
+- `limit` is 1 to 1000 and defaults to 100.
+
+Pages follow the order of the run ids. This sample closes every open run that is more than a day old:
+
+```python
+from datetime import datetime, timedelta, timezone
+
+oldest_to_keep = datetime.now(timezone.utc) - timedelta(days=1)
+page = await agent.list_runs(tenant="acme", state="open")
+while True:
+    for run in page.runs:
+        if run.created_at < oldest_to_keep:
+            await agent.close_run(run.run_id, tenant="acme", actor="ops-7")
+    if page.next_after is None:
+        break
+    page = await agent.list_runs(tenant="acme", state="open", after=page.next_after)
+```
+
+```ts
+import type { Agent } from "hawser-agents";
+
+export async function closeOldOpenRuns(agent: Agent, tenant: string, oldestToKeep: Date): Promise<void> {
+  let page = await agent.listRuns({ tenant, state: "open" });
+  for (;;) {
+    for (const run of page.runs) {
+      if (run.createdAt < oldestToKeep) {
+        await agent.closeRun(run.runId, { tenant, actor: "ops-7" });
+      }
+    }
+    if (page.nextAfter === undefined) {
+      return;
+    }
+    page = await agent.listRuns({ tenant, state: "open", after: page.nextAfter });
+  }
+}
+```
+
+As with `close_run`, close only runs whose process is gone.
+
+`delete_tree(run_id, tenant=...)` (`deleteTree(runId, { tenant })`) deletes a root run and every run below it in one transaction. Pass the id of a root run or of an orphan. Delete a tree only when the process that ran it is gone: a process that still works on a closed tree can start a child run after the delete, and that open run is left as an orphan.
+
+- An unknown run id, or one of another tenant, raises `RunNotFound`.
+- A tree with an open run raises `RunNotDeletable` with `reason` `open_run`; its `run_id` (`runId`) is the open run. Close it with `close_run`, then delete again.
+- A child run raises `RunNotDeletable` with `reason` `child_run`. Delete from its root.
+
+`purge_runs(closed_before, tenant=..., batch_size=...)` (`purgeRuns(closedBefore, { tenant, batchSize, signal })`) deletes every tree whose runs were all closed before the cutoff and returns the number of trees deleted. It works on one tenant at a time, so loop over your tenants. Like `delete_tree`, run it only for trees whose process is gone. It looks at root runs only: an orphan is never purged, remove it with `delete_tree`. Each batch of `batch_size` trees is one transaction, 50 by default and up to 1000. Batches that finished stay deleted if a call fails or `signal` aborts; call it again to continue. Python needs a timezone-aware `datetime` for the cutoff, TypeScript a `Date`.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+cutoff = datetime.now(timezone.utc) - timedelta(days=90)
+deleted = await agent.purge_runs(cutoff, tenant="acme")
+```
+
+```ts
+import type { Agent } from "hawser-agents";
+
+const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
+
+export async function purgeOldRuns(agent: Agent): Promise<number> {
+  return agent.purgeRuns(new Date(Date.now() - NINETY_DAYS_MS), { tenant: "acme" });
+}
+```
+
+Runs that were migrated from schema version 1 carry the time of the migration as `created_at` and `closed_at`, so a purge reaches them once the cutoff is later than the migration.
+
+Deleted runs cannot be read or resumed. Where the data goes depends on the store:
+
+- SQLite zeroes deleted content and removes it from the database file and from the `-wal` file at the end of each delete and each purge batch. A reader that holds an old snapshot for more than 1 s postpones the `-wal` cleanup to the next delete or purge, or to the moment the last connection closes. For trees with many entries, use a smaller `batch_size`.
+- Postgres keeps deleted rows until `VACUUM` removes them.
+- Backups keep everything they held. The SDK does not touch them.
+
+To erase one user's runs together with the facts they wrote, see [Erase a user's memory](memory.md#erase-a-users-memory).
+
 ## Migrate the store schema
 
-The store schema starts at version 1. An empty database gets it from `create_schema()` or from the migrate command. A store that records a newer version, written by a newer release, is refused with `StoreSchemaNewer`.
+The store schema is at version 2. An empty database gets it from `create_schema()` or from the migrate command. A store that records version 1 is refused with `StoreSchemaOutdated`, and a store that records a newer version, written by a newer release, with `StoreSchemaNewer`. There is no step back: to return to an older release, restore a backup taken before the migration.
 
-The package installs the command `hawser-agents-migrate`; in a TypeScript project run it with `npx`.
+Version 2 stores when each run was created and closed, and adds the indexes that `list_runs` and `purge_runs` use. The step is named `upgrade schema version 1 to 2: add run times and run indexes`; a dry run lists it.
 
-1. Preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
-2. Migrate: `hawser-agents-migrate --sqlite <path>`.
+The package installs the command `hawser-agents-migrate`; in a TypeScript project run it with `npx`. To upgrade a version 1 store:
+
+1. Let runs in flight finish, then stop every process that uses the store.
+2. Preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
+3. Migrate: `hawser-agents-migrate --sqlite <path>`.
+4. Start the new release.
+5. Close the runs the old release left open. List them with `list_runs(state="open", root_only=False)` and close each abandoned one with `close_run`, as in [List, delete and purge runs](#list-delete-and-purge-runs). Only close runs whose process is gone.
+
+The migration locks the runs table. Postgres gives up after 2 s of waiting for the lock with SQLSTATE `55P03` and the message `stop the app, then rerun migrate`; SQLite gives up after 5 s. Postgres holds the lock for about 6 s per million rows (an estimate). On SQLite the migration first runs `VACUUM`, which rewrites the database file and needs free disk space for a copy of it; if it fails, the store stays at version 1 and you can run the command again.
 
 For Postgres, use `--postgres-env <VAR>` instead of `--sqlite <path>`. `<VAR>` is the name of an environment variable that holds the DSN; the DSN is never taken from the command line and never printed. The command exits with 0 when it finished or had nothing to do, 1 when it failed (including an unset variable) and 2 when the database driver is missing. A failure prints the error class and the SQLSTATE, not the driver's message. Running it again is a no-op.
 

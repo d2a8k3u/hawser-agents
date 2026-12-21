@@ -45,7 +45,13 @@ import {
 import { inTransaction } from "./src/stores/postgres.ts";
 import { EXACT_SCAN_MAX_ITEMS } from "./src/stores/postgres-memory.ts";
 import type { RunResult } from "./src/result.ts";
-import { DEFAULT_TENANT, type Journal, type Store } from "./src/stores/store.ts";
+import {
+  DEFAULT_PURGE_BATCH,
+  DEFAULT_TENANT,
+  type Journal,
+  type RunCatalog,
+  type Store,
+} from "./src/stores/store.ts";
 import type { Tool } from "./src/tool.ts";
 
 export const MEASUREMENTS = [
@@ -67,6 +73,7 @@ export const MEASUREMENTS = [
   "tree_resume",
   "workflow_scheduling",
   "streams_beside_children",
+  "purge",
 ] as const;
 export const PG_DSN_VAR = "HAWSER_AGENTS_PG_DSN";
 export const STAGGER_S = 1.5;
@@ -125,6 +132,7 @@ const METRICS_BY_MEASUREMENT: Readonly<Record<Measurement, readonly string[]>> =
     "child_stream_rss_kib_per_active",
     "child_stream_order_defects",
   ],
+  purge: ["sqlite_purge_batch_ms", "sqlite_tree_delete_ms", "pg_purge_batch_ms"],
 };
 
 const CONCURRENT_RUNS = 1_000;
@@ -137,6 +145,8 @@ const PARENT_BYTES_PER_CHILD_BUDGET = 1_024;
 const WORKFLOW_STEP_P99_BUDGET_MS = 1;
 const WORKFLOW_CAP = 8;
 const WORKFLOW_RUNS = 100;
+const SQLITE_ERASE_BUDGET_MS = 1_000;
+const PG_PURGE_BATCH_BUDGET_MS = 2_000;
 const CEILINGS: Readonly<Record<string, number>> = {
   pg_append_p99_ms: APPEND_P99_BUDGET_MS,
   sqlite_append_p99_ms: APPEND_P99_BUDGET_MS,
@@ -171,6 +181,9 @@ const CEILINGS: Readonly<Record<string, number>> = {
   child_stream_first_delta_overhead_p99_ms: 5,
   child_stream_rss_kib_per_active: 256,
   child_stream_order_defects: 0,
+  sqlite_purge_batch_ms: SQLITE_ERASE_BUDGET_MS,
+  sqlite_tree_delete_ms: SQLITE_ERASE_BUDGET_MS,
+  pg_purge_batch_ms: PG_PURGE_BATCH_BUDGET_MS,
 };
 const TARGET_ENTRIES_PER_S = 1_900;
 const FLOORS: Readonly<Record<string, number>> = {
@@ -338,6 +351,26 @@ SELECT pg_total_relation_size('hawser_agents_entries')
        count(*) AS entries,
        coalesce(sum(octet_length(entry)), 0) AS entry_bytes
 FROM hawser_agents_entries`;
+
+const PURGE_TREES = 2 * DEFAULT_PURGE_BATCH;
+const PURGE_TREE_CHILDREN = 9;
+const PURGE_TREE_ID_DIGITS = 4;
+const PURGE_RUN_ENTRIES = 200;
+const PURGE_ENTRY_BYTES = 1024;
+const PURGE_ENTRY = "x".repeat(PURGE_ENTRY_BYTES);
+const SEED_SQLITE_RUN =
+  "INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect, created_at, closed_at) VALUES (?, ?, ?, 1, 0, 1, ?, ?, ?, ?)";
+const SEED_SQLITE_ENTRIES =
+  "WITH RECURSIVE seqs (seq) AS (SELECT 0 UNION ALL SELECT seq + 1 FROM seqs WHERE seq + 1 < ?1) INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry) SELECT r.tenant, r.run_id, s.seq, ?2 FROM hawser_agents_runs r CROSS JOIN seqs s";
+const SEED_PG_RUNS = `
+INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect, created_at, closed_at)
+SELECT $1, seeded.run_id, $2::bigint, 1, 0, true, seeded.parent_run_id, seeded.parent_effect, stamped.closed_at, stamped.closed_at
+FROM unnest($3::text[], $4::text[], $5::bigint[]) AS seeded (run_id, parent_run_id, parent_effect),
+     (SELECT timestamptz 'epoch' + $6::bigint * interval '1 millisecond' AS closed_at) AS stamped`;
+const SEED_PG_ENTRIES = `
+INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
+SELECT r.tenant, r.run_id, s.seq, $2
+FROM hawser_agents_runs r CROSS JOIN generate_series(0, $1::integer - 1) AS s (seq)`;
 
 export type AppendSample = {
   readonly runId: string;
@@ -2124,6 +2157,114 @@ async function measureStreamsBesideChildren(bench: Bench): Promise<Metrics> {
   );
 }
 
+type SeededRun = {
+  readonly runId: string;
+  readonly parentRunId: string | null;
+  readonly parentEffect: number | null;
+};
+
+function purgeTreeRoot(tree: number): string {
+  return `tree-${String(tree).padStart(PURGE_TREE_ID_DIGITS, "0")}`;
+}
+
+function purgeTreeRuns(tree: number): SeededRun[] {
+  const root = purgeTreeRoot(tree);
+  return [
+    { runId: root, parentRunId: null, parentEffect: null },
+    ...Array.from({ length: PURGE_TREE_CHILDREN }, (_, child) => ({
+      runId: `${root}-child-${child}`,
+      parentRunId: root,
+      parentEffect: child,
+    })),
+  ];
+}
+
+function seedSqlitePurgeTrees(path: string, runs: readonly SeededRun[], closedAtMs: number): void {
+  const database = new DatabaseSync(path);
+  try {
+    database.exec("BEGIN");
+    const insertRun = database.prepare(SEED_SQLITE_RUN);
+    for (const { runId, parentRunId, parentEffect } of runs) {
+      insertRun.run(DEFAULT_TENANT, runId, PURGE_RUN_ENTRIES, parentRunId, parentEffect, closedAtMs, closedAtMs);
+    }
+    database.prepare(SEED_SQLITE_ENTRIES).run(PURGE_RUN_ENTRIES, PURGE_ENTRY);
+    database.exec("COMMIT");
+    database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    database.close();
+  }
+}
+
+async function seedPostgresPurgeTrees(pool: pg.Pool, runs: readonly SeededRun[], closedAtMs: number): Promise<void> {
+  await pool.query(SEED_PG_RUNS, [
+    DEFAULT_TENANT,
+    PURGE_RUN_ENTRIES,
+    runs.map(({ runId }) => runId),
+    runs.map(({ parentRunId }) => parentRunId),
+    runs.map(({ parentEffect }) => parentEffect),
+    closedAtMs,
+  ]);
+  await pool.query(SEED_PG_ENTRIES, [PURGE_RUN_ENTRIES, PURGE_ENTRY]);
+}
+
+async function timedMs<T>(work: () => Promise<T>): Promise<readonly [T, number]> {
+  const beganNs = process.hrtime.bigint();
+  const result = await work();
+  return [result, Number(process.hrtime.bigint() - beganNs) / NS_PER_MS];
+}
+
+async function purgeBatchMs(store: RunCatalog, closedBeforeMs: number): Promise<number> {
+  const [batch, elapsedMs] = await timedMs(() =>
+    store.purgeClosed(DEFAULT_TENANT, closedBeforeMs, undefined, DEFAULT_PURGE_BATCH),
+  );
+  if (batch.deleted !== DEFAULT_PURGE_BATCH) {
+    throw new Error(`purge batch deleted ${batch.deleted} trees, not ${DEFAULT_PURGE_BATCH}`);
+  }
+  return elapsedMs;
+}
+
+async function treeDeleteMs(store: RunCatalog, rootRunId: string): Promise<number> {
+  const [found, elapsedMs] = await timedMs(() => store.deleteTree(DEFAULT_TENANT, rootRunId));
+  if (!found) {
+    throw new Error(`tree ${rootRunId} was not in the store`);
+  }
+  return elapsedMs;
+}
+
+async function sqliteEraseMs(
+  bench: Bench,
+  runs: readonly SeededRun[],
+  closedAtMs: number,
+): Promise<readonly [number, number]> {
+  const path = join(bench.scratch, "purge.sqlite3");
+  const store = new SqliteStore(path);
+  try {
+    await store.createSchema();
+    seedSqlitePurgeTrees(path, runs, closedAtMs);
+    noteLoadavg(bench, "sqlite_purge");
+    const batchMs = await purgeBatchMs(store, closedAtMs + 1);
+    return [batchMs, await treeDeleteMs(store, purgeTreeRoot(PURGE_TREES - 1))];
+  } finally {
+    await store.close();
+  }
+}
+
+async function measurePurge(bench: Bench): Promise<Metrics> {
+  const runs = Array.from({ length: PURGE_TREES }, (_, tree) => purgeTreeRuns(tree)).flat();
+  const closedAtMs = Date.now();
+  const [sqliteBatchMs, sqliteDeleteMs] = await sqliteEraseMs(bench, runs, closedAtMs);
+  const pgBatchMs = await withPostgresStore(bench, async (store, pool) => {
+    await seedPostgresPurgeTrees(pool, runs, closedAtMs);
+    noteLoadavg(bench, "pg_purge");
+    return purgeBatchMs(store, closedAtMs + 1);
+  });
+  return {
+    sqlite_purge_batch_ms: sqliteBatchMs,
+    sqlite_tree_delete_ms: sqliteDeleteMs,
+    pg_purge_batch_ms: pgBatchMs,
+  };
+}
+
 type MeasureOne = (bench: Bench) => Promise<Metrics>;
 
 const MEASURED_BY: ReadonlyArray<readonly [readonly Measurement[], MeasureOne]> = [
@@ -2142,6 +2283,7 @@ const MEASURED_BY: ReadonlyArray<readonly [readonly Measurement[], MeasureOne]> 
   [["journal_growth"], measureJournalGrowth],
   [["tree_resume"], measureTreeResume],
   [["workflow_scheduling"], measureWorkflowScheduling],
+  [["purge"], measurePurge],
 ];
 
 async function measure(bench: Bench, selected: ReadonlySet<Measurement>): Promise<Metrics> {

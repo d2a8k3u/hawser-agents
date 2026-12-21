@@ -119,13 +119,15 @@ A custom adapter implements `MemoryPort`:
 
 ## Erase a user's memory
 
-Erasing what an agent remembered about a user takes three steps, in this order:
+Erasing what an agent remembered about a user, and the runs that wrote it, takes four steps, in this order:
 
-1. Collect the runs. `tree_run_ids(root_run_id, tenant=tenant)` (`treeRunIds`) returns the root run id and the ids of every run below it: child agents, handoff targets and workflow steps, in the order they started. An unknown run id, or one of another tenant, raises `RunNotFound`.
-2. Delete the facts those runs wrote, once for each memory and namespace the tree used.
-3. Delete the run rows of those ids from your store yourself.
+1. Stop the process that works on the run tree, then close the root run with `close_run`. On a finished run it changes nothing.
+2. Collect the runs. `tree_run_ids(root_run_id, tenant=tenant)` (`treeRunIds`) returns the root run id and the ids of every run below it: child agents, handoff targets and workflow steps, the root first and then in the order they were created. An unknown run id, or one of another tenant, raises `RunNotFound`.
+3. Delete the facts those runs wrote, once for each memory and namespace the tree used.
+4. Delete the run tree from your store with `delete_tree(root_run_id, tenant=tenant)` (`deleteTree`).
 
 ```python
+await agent.close_run(root_run_id, tenant="acme", actor="ops-7")
 run_ids = await agent.tree_run_ids(root_run_id, tenant="acme")
 for start in range(0, len(run_ids), 1000):
     await memory.delete(
@@ -133,6 +135,7 @@ for start in range(0, len(run_ids), 1000):
         namespace="user-4711",
         run_ids=run_ids[start : start + 1000],
     )
+await agent.delete_tree(root_run_id, tenant="acme")
 ```
 
 ```ts
@@ -146,14 +149,18 @@ export async function eraseUserMemory(
   scope: { tenant: string; namespace: string },
   rootRunId: string,
 ): Promise<readonly string[]> {
+  await agent.closeRun(rootRunId, { tenant: scope.tenant, actor: "ops-7" });
   const runIds = await agent.treeRunIds(rootRunId, { tenant: scope.tenant });
   for (let start = 0; start < runIds.length; start += DELETE_CHUNK) {
     await memory.delete({ ...scope, runIds: runIds.slice(start, start + DELETE_CHUNK) });
   }
+  await agent.deleteTree(rootRunId, { tenant: scope.tenant });
   return runIds;
 }
 ```
 
-The order matters: `tree_run_ids` reads the journals, so removing a run row first hides the runs below it. The steps can be repeated as long as the root run row exists.
+The order matters: once the run tree is deleted, `tree_run_ids` raises `RunNotFound` and the run ids are gone, so delete the facts first. The steps can be repeated until `tree_run_ids` raises `RunNotFound`, which means the tree is gone.
 
-The SDK cannot remove run rows and cannot list a user's runs. Keep the root run id of every run per user, and run these steps for each. Facts your code wrote with `write` belong to no run; delete them by the ids `write` returned. The SDK deletes nothing on its own: there is no retention period.
+If `delete_tree` raises `RunNotDeletable` with `reason` `open_run`, a run in the tree is still open. Call `close_run` with its `run_id` (`runId`) and start again from step 2.
+
+Keep the root run id of every run per user and run these steps for each; `list_runs` does not tell which user a run belongs to (see [List, delete and purge runs](stores.md#list-delete-and-purge-runs)). Facts your code wrote with `write` belong to no run; delete them by the ids `write` returned. The SDK deletes nothing on its own: there is no retention period, and `purge_runs` removes old run trees only when you call it. It does not delete facts.

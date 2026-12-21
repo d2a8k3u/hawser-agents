@@ -28,6 +28,8 @@ EXIT_DONE = 0
 EXIT_FAILED = 1
 EXIT_DRIVER_MISSING = 2
 POOL_SIZE = 1
+LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+LOCK_HELD_ADVICE = ": another session holds a lock: stop the app, then rerun migrate"
 ENVIRONMENT_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 STORE_FAILURES: tuple[type[Exception], ...] = (
     HawserAgentsError,
@@ -105,7 +107,8 @@ def failure_line(error: Exception) -> str:
     sqlstate = _sqlstate(error)
     code = f" (SQLSTATE {sqlstate})" if sqlstate is not None else ""
     own_message = f": {error}" if isinstance(error, HawserAgentsError) else ""
-    return f"failed: {type(error).__name__}{code}{own_message}"
+    advice = LOCK_HELD_ADVICE if sqlstate == LOCK_NOT_AVAILABLE_SQLSTATE else ""
+    return f"failed: {type(error).__name__}{code}{own_message}{advice}"
 
 
 async def _migrate_sqlite(path: str, dry_run: bool) -> SchemaReports:

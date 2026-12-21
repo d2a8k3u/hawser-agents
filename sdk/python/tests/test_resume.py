@@ -281,6 +281,29 @@ def test_unknown_run_and_not_pending_approval(run_id: str, executions: Path) -> 
         asyncio.run(scenario(fake.url))
 
 
+def test_resume_of_a_finished_run_calls_no_model_and_writes_nothing(
+    run_id: str,
+) -> None:
+    store = InMemoryStore()
+
+    async def scenario(provider_url: str) -> tuple[RunResult, RunResult, Journal]:
+        agent = build_agent(store, provider_url, ())
+        completed = await agent.run(USER_INPUT, run_id=run_id)
+        finished = await stored(store, run_id)
+        resumed = await agent.resume(run_id)
+        assert await stored(store, run_id) == finished
+        return completed, resumed, finished
+
+    with FakeProvider([openai_text("Done.")]) as fake:
+        completed, resumed, finished = asyncio.run(scenario(fake.url))
+        requests = len(fake.requests)
+
+    assert completed.status == "completed"
+    assert finished.closed
+    assert resumed == completed
+    assert requests == 1
+
+
 def test_resume_after_exhausted_restarts_chain_head(run_id: str) -> None:
     store = InMemoryStore()
     server_error = Reply(SERVER_ERROR_STATUS)

@@ -5,9 +5,9 @@ import sqlite3
 import subprocess
 import sys
 import uuid
-from contextlib import AbstractAsyncContextManager, closing
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import asyncpg
 import pytest
@@ -27,12 +27,17 @@ from store_harness import (
     UNWRITTEN_SCHEMA_VERSION,
     DurableBackend,
     OpenStores,
+    RecordingPool,
     StoreOperation,
+    assert_recent,
+    host_now_ms,
     in_fresh_postgres_schema,
     open_journal,
     open_postgres_pool,
     open_sqlite_stores,
     query_sqlite,
+    stored_ms,
+    trace_sqlite_statements,
 )
 from tracing_harness import instant
 
@@ -45,7 +50,14 @@ from hawser_agents.errors import (
     StoreUnavailable,
 )
 from hawser_agents.run.store_calls import StoreCalls
-from hawser_agents.stores import Journal, Parent, PostgresStore, SQLiteStore
+from hawser_agents.stores import (
+    InMemoryStore,
+    Journal,
+    Parent,
+    PostgresStore,
+    SQLiteStore,
+    Store,
+)
 from hawser_agents.stores import postgres as postgres_store
 from hawser_agents.stores import sqlite as sqlite_store
 from hawser_agents.stores.contract import DEFAULT_TENANT, EMPTY_STORE_VERSION
@@ -94,36 +106,140 @@ SET_PARENT_EFFECT_ONLY = (
 SET_SQLITE_PARENT_EFFECT_ONLY = (
     "UPDATE hawser_agents_runs SET parent_effect = 1 WHERE run_id = '{run_id}'"
 )
+SELECT_SQLITE_RUN_TIMES = (
+    "SELECT closed, created_at, closed_at FROM hawser_agents_runs "
+    "WHERE tenant = ? AND run_id = ?"
+)
+SELECT_POSTGRES_RUN_TIMES = (
+    "SELECT closed, created_at, closed_at FROM hawser_agents_runs "
+    "WHERE tenant = $1 AND run_id = $2"
+)
+TIMESTAMPTZ = "timestamp with time zone"
+V2_RUNS_SCHEMA = {
+    "sqlite": [
+        [
+            ("tenant", "TEXT", 1, None, 1),
+            ("run_id", "TEXT", 1, None, 2),
+            ("next_seq", "INTEGER", 1, None, 0),
+            ("epoch", "INTEGER", 1, None, 0),
+            ("journal_version", "INTEGER", 1, None, 0),
+            ("closed", "INTEGER", 1, "0", 0),
+            ("parent_run_id", "TEXT", 0, None, 0),
+            ("parent_effect", "INTEGER", 0, None, 0),
+            ("created_at", "INTEGER", 1, "0", 0),
+            ("closed_at", "INTEGER", 0, None, 0),
+        ],
+        [
+            (
+                "hawser_agents_runs_children",
+                (
+                    "CREATE INDEX hawser_agents_runs_children ON hawser_agents_runs "
+                    "(tenant, parent_run_id) WHERE parent_run_id IS NOT NULL"
+                ),
+            ),
+            (
+                "hawser_agents_runs_closed_roots",
+                (
+                    "CREATE INDEX hawser_agents_runs_closed_roots ON hawser_agents_runs "
+                    "(tenant, closed_at, run_id) "
+                    "WHERE parent_run_id IS NULL AND closed_at IS NOT NULL"
+                ),
+            ),
+            (
+                "hawser_agents_runs_open",
+                (
+                    "CREATE INDEX hawser_agents_runs_open ON hawser_agents_runs "
+                    "(tenant, run_id) WHERE closed = 0"
+                ),
+            ),
+            (
+                "hawser_agents_runs_roots",
+                (
+                    "CREATE INDEX hawser_agents_runs_roots ON hawser_agents_runs "
+                    "(tenant, run_id) WHERE parent_run_id IS NULL"
+                ),
+            ),
+        ],
+    ],
+    "postgres": [
+        [
+            ("tenant", "text", "NO", None),
+            ("run_id", "text", "NO", None),
+            ("next_seq", "bigint", "NO", None),
+            ("epoch", "bigint", "NO", None),
+            ("journal_version", "smallint", "NO", None),
+            ("closed", "boolean", "NO", "false"),
+            ("parent_run_id", "text", "YES", None),
+            ("parent_effect", "bigint", "YES", None),
+            ("created_at", TIMESTAMPTZ, "NO", None),
+            ("closed_at", TIMESTAMPTZ, "YES", None),
+        ],
+        [
+            (
+                "hawser_agents_runs_children",
+                (
+                    "CREATE INDEX hawser_agents_runs_children ON hawser_agents_runs "
+                    "USING btree (tenant, parent_run_id) "
+                    "WHERE (parent_run_id IS NOT NULL)"
+                ),
+            ),
+            (
+                "hawser_agents_runs_closed_roots",
+                (
+                    "CREATE INDEX hawser_agents_runs_closed_roots ON hawser_agents_runs "
+                    "USING btree (tenant, closed_at, run_id) "
+                    "WHERE ((parent_run_id IS NULL) AND (closed_at IS NOT NULL))"
+                ),
+            ),
+            (
+                "hawser_agents_runs_open",
+                (
+                    "CREATE INDEX hawser_agents_runs_open ON hawser_agents_runs "
+                    "USING btree (tenant, run_id) WHERE (NOT closed)"
+                ),
+            ),
+            (
+                "hawser_agents_runs_pkey",
+                (
+                    "CREATE UNIQUE INDEX hawser_agents_runs_pkey ON hawser_agents_runs "
+                    "USING btree (tenant, run_id)"
+                ),
+            ),
+            (
+                "hawser_agents_runs_roots",
+                (
+                    "CREATE INDEX hawser_agents_runs_roots ON hawser_agents_runs "
+                    "USING btree (tenant, run_id) WHERE (parent_run_id IS NULL)"
+                ),
+            ),
+        ],
+        [
+            (
+                "hawser_agents_runs_closed_at",
+                "CHECK ((closed = (closed_at IS NOT NULL)))",
+            ),
+            (
+                "hawser_agents_runs_parent",
+                "CHECK (((parent_run_id IS NULL) = (parent_effect IS NULL)))",
+            ),
+        ],
+    ],
+}
 IGNORE_CHECK_CONSTRAINTS = "PRAGMA ignore_check_constraints = ON"
 PARENT_CONSTRAINT_FAILED = "CHECK constraint failed: hawser_agents_runs_parent"
+
+
+@dataclass(frozen=True)
+class RunTimes:
+    closed: bool
+    created_at_ms: int | None
+    closed_at_ms: int | None
 
 
 def write_sqlite_unchecked(path: Path, sql: str) -> None:
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute(IGNORE_CHECK_CONSTRAINTS)
         connection.execute(sql)
-
-
-class RecordingPool:
-    def __init__(self, pool: asyncpg.Pool) -> None:
-        self._pool = pool
-        self.calls: list[str] = []
-
-    def acquire(self) -> AbstractAsyncContextManager[postgres_store.Connection]:
-        self.calls.append("acquire")
-        return self._pool.acquire()
-
-    async def execute(self, query: str, *args: Any) -> str:
-        self.calls.append(query)
-        return await self._pool.execute(query, *args)
-
-    async def fetchrow(self, query: str, *args: Any) -> Any:
-        self.calls.append(query)
-        return await self._pool.fetchrow(query, *args)
-
-    async def fetchval(self, query: str, *args: Any) -> Any:
-        self.calls.append(query)
-        return await self._pool.fetchval(query, *args)
 
 
 def test_create_load_round_trip_exact_bytes(
@@ -171,6 +287,76 @@ def test_journal_version_closed_and_parent_round_trip(
                 closed=True,
                 parent=CHILD_OF_EFFECT_7,
             )
+
+    asyncio.run(scenario())
+
+
+async def stored_run_times(store: Store, run_id: str) -> RunTimes:
+    if isinstance(store, InMemoryStore):
+        run = store._runs[DEFAULT_TENANT][run_id]
+        closed, created_at, closed_at = run.closed, run.created_at_ms, run.closed_at_ms
+    elif isinstance(store, SQLiteStore):
+        with closing(sqlite3.connect(store._path)) as connection:
+            closed, created_at, closed_at = connection.execute(
+                SELECT_SQLITE_RUN_TIMES, (DEFAULT_TENANT, run_id)
+            ).fetchone()
+    else:
+        assert isinstance(store, PostgresStore)
+        closed, created_at, closed_at = await store._pool.fetchrow(
+            SELECT_POSTGRES_RUN_TIMES, DEFAULT_TENANT, run_id
+        )
+    times = RunTimes(bool(closed), stored_ms(created_at), stored_ms(closed_at))
+    assert times.closed == (times.closed_at_ms is not None), times
+    return times
+
+
+def test_writes_stamp_times_and_closed_matches_closed_at(
+    open_stores: OpenStores, run_id: str
+) -> None:
+    closing_run_id = f"{run_id}-closing"
+
+    async def scenario() -> None:
+        async with open_stores() as (store, _):
+            since_ms = host_now_ms()
+            await store.create(
+                DEFAULT_TENANT,
+                run_id,
+                ENTRIES,
+                JOURNAL_VERSION,
+                closes=False,
+                parent=None,
+            )
+            opened = await stored_run_times(store, run_id)
+            assert (opened.closed, opened.closed_at_ms) == (False, None)
+            assert_recent(opened.created_at_ms, since_ms)
+
+            await store.create(
+                DEFAULT_TENANT,
+                closing_run_id,
+                ENTRIES,
+                JOURNAL_VERSION,
+                closes=True,
+                parent=None,
+            )
+            created_closed = await stored_run_times(store, closing_run_id)
+            assert created_closed.closed
+            assert created_closed.closed_at_ms == created_closed.created_at_ms
+            assert_recent(created_closed.created_at_ms, since_ms)
+
+            await store.append(
+                DEFAULT_TENANT, run_id, 1, 3, (NEXT_ENTRY,), closes=False
+            )
+            assert await stored_run_times(store, run_id) == opened
+            await store.claim(DEFAULT_TENANT, run_id, 1, 4)
+            assert await stored_run_times(store, run_id) == opened
+
+            await store.append(DEFAULT_TENANT, run_id, 2, 4, (NEXT_ENTRY,), closes=True)
+            closed = await stored_run_times(store, run_id)
+            assert (closed.closed, closed.created_at_ms) == (True, opened.created_at_ms)
+            assert_recent(closed.closed_at_ms, since_ms)
+            assert opened.created_at_ms is not None
+            assert closed.closed_at_ms is not None
+            assert closed.closed_at_ms >= opened.created_at_ms
 
     asyncio.run(scenario())
 
@@ -521,6 +707,15 @@ def test_create_schema_idempotent(durable: DurableBackend, run_id: str) -> None:
     asyncio.run(scenario())
 
 
+def test_fresh_store_has_v2_columns_indexes_and_check(durable: DurableBackend) -> None:
+    async def scenario() -> None:
+        async with open_schema_store(durable.location) as store:
+            await store.create_schema()
+        assert await durable.runs_schema() == V2_RUNS_SCHEMA[durable.location.kind]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "operation", STORE_OPERATIONS.values(), ids=STORE_OPERATIONS.keys()
 )
@@ -652,15 +847,7 @@ def entry_of_utf8_bytes(size_bytes: int) -> str:
 def count_append_commits(
     sqlite_path: Path, monkeypatch: pytest.MonkeyPatch, appended: list[str]
 ) -> int:
-    statements: list[str] = []
-    connect_durable = sqlite_store.connect_durable
-
-    def traced_connect(path: str) -> sqlite3.Connection:
-        connection = connect_durable(path)
-        connection.set_trace_callback(statements.append)
-        return connection
-
-    monkeypatch.setattr(sqlite_store, "connect_durable", traced_connect)
+    statements = trace_sqlite_statements(monkeypatch)
     run_ids = [uuid.uuid4().hex for _ in appended]
 
     async def scenario() -> int:

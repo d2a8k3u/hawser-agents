@@ -452,8 +452,10 @@ test("treeRunIds", async (t) => {
 
   const ids = await root.treeRunIds(ROOT);
 
-  assert.deepEqual(ids, [ROOT, childId, targetId, grandId, targetChildId]);
-  assert.equal(loads.count, ids.length);
+  assert.equal(ids[0], ROOT);
+  assert.deepEqual(new Set(ids), new Set([ROOT, childId, targetId, grandId, targetChildId]));
+  assert.equal(ids.length, new Set(ids).size);
+  assert.equal(loads.count, 0);
   await assert.rejects(root.treeRunIds(ROOT, { tenant: "b" }), RunNotFound);
 });
 

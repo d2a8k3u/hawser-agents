@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import json
+import os
 import select
 import subprocess
 import sys
@@ -117,6 +118,7 @@ def spawned_children(script: Path) -> Iterator[Callable[[JsonCommand], Child]]:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
         )
         spawned.append(child)
         return child

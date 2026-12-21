@@ -3,7 +3,7 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { StoreSchemaNewer, StoreSchemaOutdated, StoreUnavailable } from "../errors.ts";
+import { RunNotDeletable, StoreSchemaNewer, StoreSchemaOutdated, StoreUnavailable } from "../errors.ts";
 import { storeUnavailable, type RunOperation } from "./failures.ts";
 import type { MigrateOptions, MigrationReport } from "./schema-version.ts";
 import {
@@ -23,6 +23,11 @@ import {
   validTenantRunCap,
   type Journal,
   type Parent,
+  type PurgeBatch,
+  type PurgeCursor,
+  type RunCatalog,
+  type RunQuery,
+  type RunSummary,
   type Store,
   type StoreOptions,
 } from "./store.ts";
@@ -34,7 +39,7 @@ const MAX_ENTRY_BYTES_PER_COMMIT = 1024 * 1024;
 
 type Context =
   | { readonly operation: RunOperation; readonly runId: string }
-  | { readonly operation: "createSchema" | "migrate" | "close" };
+  | { readonly operation: "listRuns" | "purgeClosed" | "createSchema" | "migrate" | "close" };
 
 type PendingReply = {
   readonly resolve: (reply: Reply) => void;
@@ -79,6 +84,8 @@ function errorFrom(failure: Failure, context: Context): Error {
       return unavailable(context, failure.error);
     case "domain":
       return new DOMAIN_ERRORS[failure.errorClass](failure.message);
+    case "notDeletable":
+      return new RunNotDeletable(failure.runId, failure.reason);
     case "schemaNewer":
       return new StoreSchemaNewer(failure.found, failure.expected);
     case "schemaOutdated":
@@ -92,7 +99,7 @@ function unexpectedReply(reply: Reply): Error {
   return new Error(`the SQLite worker answered with ${reply.kind}, which its request does not allow`);
 }
 
-export class SqliteStore implements Store {
+export class SqliteStore implements Store, RunCatalog {
   readonly #settings: WorkerSettings;
   readonly #pendingReplies = new Map<number, PendingReply>();
   readonly #pendingAppends: PendingAppend[] = [];
@@ -185,6 +192,50 @@ export class SqliteStore implements Store {
       });
       this.#committer ??= this.#commitPendingAppends();
     });
+  }
+
+  async listRuns(tenant: string, query: RunQuery): Promise<readonly RunSummary[]> {
+    this.#requireOpen();
+    const reply = await this.#request({ op: "listRuns", tenant, query }, { operation: "listRuns" });
+    if (reply.kind !== "listed") {
+      throw unexpectedReply(reply);
+    }
+    return reply.runs;
+  }
+
+  async runTree(tenant: string, runId: string): Promise<readonly string[] | undefined> {
+    this.#requireOpen();
+    const reply = await this.#request({ op: "runTree", tenant, runId }, { operation: "runTree", runId });
+    if (reply.kind !== "tree") {
+      throw unexpectedReply(reply);
+    }
+    return reply.runIds;
+  }
+
+  async deleteTree(tenant: string, runId: string): Promise<boolean> {
+    this.#requireOpen();
+    const reply = await this.#request({ op: "deleteTree", tenant, runId }, { operation: "deleteTree", runId });
+    if (reply.kind !== "deleted") {
+      throw unexpectedReply(reply);
+    }
+    return reply.found;
+  }
+
+  async purgeClosed(
+    tenant: string,
+    closedBeforeMs: number,
+    after: PurgeCursor | undefined,
+    limit: number,
+  ): Promise<PurgeBatch> {
+    this.#requireOpen();
+    const reply = await this.#request(
+      { op: "purgeClosed", tenant, closedBeforeMs, after, limit },
+      { operation: "purgeClosed" },
+    );
+    if (reply.kind !== "purged") {
+      throw unexpectedReply(reply);
+    }
+    return reply.batch;
   }
 
   async createSchema(): Promise<void> {

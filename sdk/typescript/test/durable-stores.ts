@@ -21,13 +21,19 @@ export type StoreUnderTest = {
   storedTexts(): Promise<string[]>;
 };
 
-export function sqliteStore(t: TestContext): StoreUnderTest {
+export type SqliteStoreUnderTest = StoreUnderTest & {
+  readonly store: SqliteStore;
+  readonly file: string;
+};
+
+export function sqliteStore(t: TestContext): SqliteStoreUnderTest {
   const directory = temporaryDirectory(t);
   const file = join(directory, JOURNAL_FILE);
   const store = new SqliteStore(file);
   return {
     kind: "sqlite",
     store,
+    file,
     rows: async () => {
       const inspector = openJournalDatabase(file);
       try {
