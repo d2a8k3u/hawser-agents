@@ -9,26 +9,37 @@ from pathlib import Path
 
 import store_fixtures as v1
 from crash_child import StoreLocation, open_schema_store
-from fake_provider import FakeProvider, ReplyScript
+from fake_provider import FakeProvider, RecordedRequest, Reply, ReplyScript
 
-from hawser_agents import Agent, RunResult, RunSummary
+from hawser_agents import Agent, ProviderConfig, Providers, RunResult, RunSummary, tool
 from hawser_agents.stores import Store
 
 COMPLETED = "completed"
+COMPLETED_TREE_OUTPUT = "The child says it is 18 celsius in Oslo."
+DRIFT_TENANT = "acme"
+DRIFT_AGENT = "assistant"
+DRIFT_MODEL = "claude-haiku-4-5"
+DRIFT_INSTRUCTIONS = "Answer briefly."
+DRIFT_API_KEY = "sk-test-upgrade-check-drift"
+DRIFT_TEXT_REPLY_FILE = "anthropic-text.json"
+FINISHED_DRIFT_RUN = "trim"
+FINISHED_DRIFT_OUTPUT = "Done."
+OPEN_DRIFT_RUN = "approval"
+OPEN_DRIFT_CALL = "call_add"
+DRIFT_JOURNAL_VERSION = 1
 
 
 @dataclass(frozen=True)
 class FixtureRun:
-    tenant: str
     run_id: str
     status: str
     journal_version: int
+    output: str | None
     child_statuses: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Approval:
-    tenant: str
     run_id: str
     call_id: str
     child_statuses: tuple[str, ...]
@@ -36,6 +47,7 @@ class Approval:
 
 @dataclass(frozen=True)
 class Fixture:
+    tenant: str
     agent: Callable[[Store, str], Agent]
     replies: ReplyScript
     runs: tuple[FixtureRun, ...]
@@ -45,32 +57,80 @@ class Fixture:
 
 def stored_tree_fixture(migration_times: bool) -> Fixture:
     return Fixture(
+        v1.TENANT,
         v1.fixture_tree,
         v1.APPROVAL_TASK,
         (
             FixtureRun(
-                v1.TENANT,
                 v1.COMPLETED_TREE,
                 v1.COMPLETED,
                 v1.TREE_JOURNAL_VERSION,
+                COMPLETED_TREE_OUTPUT,
                 (v1.COMPLETED,),
             ),
             FixtureRun(
-                v1.TENANT,
                 v1.SUSPENDED_TREE,
                 v1.SUSPENDED,
                 v1.TREE_JOURNAL_VERSION,
+                None,
                 (v1.SUSPENDED,),
             ),
         ),
-        Approval(v1.TENANT, v1.SUSPENDED_TREE, v1.APPROVAL_CALL, (v1.COMPLETED,)),
+        Approval(v1.SUSPENDED_TREE, v1.APPROVAL_CALL, (v1.COMPLETED,)),
         migration_times,
+    )
+
+
+@tool
+async def echo(text: str) -> str:
+    return text
+
+
+@tool(requires_approval=True)
+async def add(a: int, b: int) -> int:
+    return a + b
+
+
+def drift_agent(store: Store, provider_url: str) -> Agent:
+    return Agent(
+        DRIFT_AGENT,
+        DRIFT_MODEL,
+        DRIFT_INSTRUCTIONS,
+        (echo, add),
+        store=store,
+        providers=Providers(
+            anthropic=ProviderConfig(base_url=provider_url, api_key=DRIFT_API_KEY)
+        ),
+    )
+
+
+def drift_text_reply(request: RecordedRequest) -> Reply:
+    return Reply(body_file=DRIFT_TEXT_REPLY_FILE)
+
+
+def drift_fixture() -> Fixture:
+    return Fixture(
+        DRIFT_TENANT,
+        drift_agent,
+        drift_text_reply,
+        (
+            FixtureRun(
+                FINISHED_DRIFT_RUN,
+                COMPLETED,
+                DRIFT_JOURNAL_VERSION,
+                FINISHED_DRIFT_OUTPUT,
+            ),
+            FixtureRun(OPEN_DRIFT_RUN, v1.SUSPENDED, DRIFT_JOURNAL_VERSION, None),
+        ),
+        Approval(OPEN_DRIFT_RUN, OPEN_DRIFT_CALL, ()),
+        migration_times=False,
     )
 
 
 FIXTURES: Mapping[str, Fixture] = {
     "v1": stored_tree_fixture(migration_times=True),
     "v2": stored_tree_fixture(migration_times=False),
+    "drift": drift_fixture(),
 }
 
 
@@ -87,21 +147,31 @@ async def check_fixture_runs(store: Store, name: str) -> None:
     with FakeProvider((), reply_to=fixture.replies) as fake:
         agent = fixture.agent(store, fake.url)
         for run in fixture.runs:
-            result = await agent.get(run.run_id, tenant=run.tenant)
-            found = (result.status, result.journal_version, child_statuses(result))
-            expected = (run.status, run.journal_version, run.child_statuses)
+            result = await agent.get(run.run_id, tenant=fixture.tenant)
+            found = (
+                result.status,
+                result.journal_version,
+                result.output,
+                child_statuses(result),
+            )
+            expected = (
+                run.status,
+                run.journal_version,
+                run.output,
+                run.child_statuses,
+            )
             if found != expected:
                 raise FixtureMismatch(
-                    f"{name} run {run.run_id!r}: (status, journal_version, children)"
-                    f" is {found}, expected {expected}"
+                    f"{name} run {run.run_id!r}: (status, journal_version, output,"
+                    f" children) is {found}, expected {expected}"
                 )
         await check_run_list(agent, name, fixture)
         if fixture.approval is not None:
-            await check_approval_resumes(agent, name, fixture.approval)
+            await check_approval_resumes(agent, name, fixture.tenant, fixture.approval)
 
 
 async def check_run_list(agent: Agent, name: str, fixture: Fixture) -> None:
-    page = await agent.list_runs(tenant=v1.TENANT, root_only=True)
+    page = await agent.list_runs(tenant=fixture.tenant, root_only=True)
     expected_ids = {run.run_id for run in fixture.runs}
     found_ids = {summary.run_id for summary in page.runs}
     if found_ids != expected_ids or len(page.runs) != len(expected_ids):
@@ -143,10 +213,10 @@ def check_migration_times(name: str, summaries: Mapping[str, RunSummary]) -> Non
         )
 
 
-async def check_approval_resumes(agent: Agent, name: str, approval: Approval) -> None:
-    resumed = await agent.approve(
-        approval.run_id, approval.call_id, tenant=approval.tenant
-    )
+async def check_approval_resumes(
+    agent: Agent, name: str, tenant: str, approval: Approval
+) -> None:
+    resumed = await agent.approve(approval.run_id, approval.call_id, tenant=tenant)
     found = (resumed.status, child_statuses(resumed))
     expected = (COMPLETED, approval.child_statuses)
     if found != expected:

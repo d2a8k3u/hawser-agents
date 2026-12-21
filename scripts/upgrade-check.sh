@@ -2,8 +2,9 @@
 set -euo pipefail
 
 readonly ALL_STEPS="rust py ts sqlite pg"
-readonly STORE_FIXTURES="v1 v2"
+readonly STORE_FIXTURES="v1 v2 drift"
 readonly MIGRATORS="py ts"
+readonly TS_CHECKED_FIXTURES="drift"
 readonly MIGRATED_DSN_ENV="HAWSER_AGENTS_UPGRADE_CHECK_DSN"
 readonly CALL_TIMEOUT_S=60
 readonly SUITE_TIMEOUT_S=600
@@ -61,7 +62,8 @@ readonly upgrade_databases_created="$scratch/upgrade-databases.created"
 step_rust() {
     cd "$repo_root"
     timeout "$SUITE_TIMEOUT_S" cargo test --locked -p hawser-agents-host-rust \
-        --test golden_lock --test replay_prefix --test conformance
+        --test golden_lock --test replay_prefix --test conformance \
+        --test replay_drift --test replay_adopt
 }
 
 build_python_sdk() {
@@ -105,24 +107,41 @@ migrate_store() {
     esac
 }
 
+checkers_of() {
+    case " $TS_CHECKED_FIXTURES " in
+        *" $1 "*) printf 'py ts' ;;
+        *) printf 'py' ;;
+    esac
+}
+
 check_fixture_runs() {
-    local fixture="$1"
-    shift
-    PYTHONPATH="$python_sdk/tests" timeout "$CALL_TIMEOUT_S" \
-        uv run --locked --directory "$python_sdk" \
-        python "$repo_root/scripts/upgrade_check_stores.py" "$fixture" "$@"
+    local checker="$1" fixture="$2"
+    shift 2
+    case "$checker" in
+        py)
+            PYTHONPATH="$python_sdk:$python_sdk/tests" timeout "$CALL_TIMEOUT_S" \
+                uv run --locked --directory "$python_sdk" \
+                python "$repo_root/scripts/upgrade_check_stores.py" "$fixture" "$@"
+            ;;
+        ts)
+            timeout "$CALL_TIMEOUT_S" \
+                node "$typescript_sdk/test/upgrade-check-stores.ts" "$fixture" "$@"
+            ;;
+    esac
 }
 
 step_sqlite() {
     build_python_sdk
     build_typescript_sdk
-    local fixture migrator copy
+    local fixture migrator checker copy
     for fixture in $STORE_FIXTURES; do
         for migrator in $MIGRATORS; do
-            copy="$scratch/$fixture-$migrator.db"
-            cp "$repo_root/conformance/stores/$fixture/sqlite.db" "$copy"
-            migrate_store "$migrator" --sqlite "$copy"
-            check_fixture_runs "$fixture" --sqlite "$copy"
+            for checker in $(checkers_of "$fixture"); do
+                copy="$scratch/$fixture-$migrator-$checker.db"
+                cp "$repo_root/conformance/stores/$fixture/sqlite.db" "$copy"
+                migrate_store "$migrator" --sqlite "$copy"
+                check_fixture_runs "$checker" "$fixture" --sqlite "$copy"
+            done
             printf '%s sqlite fixture migrated by %s: ok\n' "$fixture" "$migrator"
         done
     done
@@ -134,14 +153,17 @@ on_server() {
 }
 
 upgrade_database() {
-    printf 'hawser_agents_upgrade_check_%s_%s_%s' "$1" "$2" "$$"
+    printf 'hawser_agents_upgrade_check_%s_%s_%s_%s' "$1" "$2" "$3" "$$"
 }
 
 drop_upgrade_databases() {
-    local fixture migrator failed=0
+    local fixture migrator checker failed=0
     for fixture in $STORE_FIXTURES; do
         for migrator in $MIGRATORS; do
-            on_server drop "$(upgrade_database "$fixture" "$migrator")" || failed=1
+            for checker in $(checkers_of "$fixture"); do
+                on_server drop "$(upgrade_database "$fixture" "$migrator" "$checker")" ||
+                    failed=1
+            done
         done
     done
     return "$failed"
@@ -161,15 +183,18 @@ step_pg() {
     build_python_sdk
     build_typescript_sdk
     touch "$upgrade_databases_created"
-    local fixture migrator database
+    local fixture migrator checker database
     for fixture in $STORE_FIXTURES; do
         for migrator in $MIGRATORS; do
-            database="$(upgrade_database "$fixture" "$migrator")"
-            on_server create "$database" --load "$repo_root/conformance/stores/$fixture/postgres.sql"
-            export "$MIGRATED_DSN_ENV=${server_dsn%/*}/$database"
-            migrate_store "$migrator" --postgres-env "$MIGRATED_DSN_ENV"
-            check_fixture_runs "$fixture" --postgres-env "$MIGRATED_DSN_ENV"
-            on_server drop "$database"
+            for checker in $(checkers_of "$fixture"); do
+                database="$(upgrade_database "$fixture" "$migrator" "$checker")"
+                on_server create "$database" \
+                    --load "$repo_root/conformance/stores/$fixture/postgres.sql"
+                export "$MIGRATED_DSN_ENV=${server_dsn%/*}/$database"
+                migrate_store "$migrator" --postgres-env "$MIGRATED_DSN_ENV"
+                check_fixture_runs "$checker" "$fixture" --postgres-env "$MIGRATED_DSN_ENV"
+                on_server drop "$database"
+            done
             printf '%s postgres fixture migrated by %s: ok\n' "$fixture" "$migrator"
         done
     done
