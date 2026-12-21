@@ -28,7 +28,7 @@ Every error derives from `HawserAgentsError`. Python raises them; TypeScript rej
 | `MemoryDimensionMismatch` | A vector does not have the size of its namespace; `namespace`, `found` and `expected` say which. | Embed with the model the namespace was created with. Nothing was written. |
 | `MemoryUnavailable` | The embedder or the memory adapter failed, or the call took longer than the memory's timeout. In a run, the model gets the error `memory_unavailable` instead. | Check the embedder and the database. |
 | `MemoryIdExists` | A `MemoryPort` refuses a model's write because the id belongs to another run or to your code. The model gets the error `memory_id_exists`. | A custom adapter raises it for such a write. Nothing to do in your code. |
-| `JournalError` | The journal is invalid or replay disagrees with it, for example after an SDK upgrade. | Do not retry. Keep the journal for diagnosis. |
+| `JournalError` | The journal is invalid or replay disagrees with it: the inputs or the journal entries changed, a release changed permission verdicts, tool or hand-off limits, child admission or workflow logic, a recorded decision is outside the limits the run started with, or the journal comes from a newer release. | Do not retry. Keep the journal for diagnosis. See [Upgrade the SDK](stores.md#upgrade-the-sdk). |
 | `JournalIncompatible` | `resume`, `approve`, `deny` or `close_run` on an unfinished run with journal version 0, which no store of this release writes. A `JournalError`. | Start a new run. `get` still reads the old one. |
 | `CoreDefect` | The native core panicked or returned data the SDK cannot read. | Report a bug. The run stays in the store. |
 

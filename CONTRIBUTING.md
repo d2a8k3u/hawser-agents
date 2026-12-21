@@ -71,7 +71,7 @@ scripts/package-check.sh
 scripts/upgrade-check.sh --pg-dsn-env HAWSER_AGENTS_PG_DSN
 ```
 
-`package-check.sh` builds the wheel and the npm packages, installs them in a scratch directory and runs the quickstart examples against a fake provider. `upgrade-check.sh` runs the conformance tests of all three hosts, and migrates the store fixtures in `conformance/stores` with both SDKs and reads their runs back. The Rust host resumes every golden journal from each of its prefixes and checks the goldens against `conformance/golden-lock.txt`; the SDKs run every scenario against its goldens and resume the governance and composition goldens.
+`package-check.sh` builds the wheel and the npm packages, installs them in a scratch directory and runs the quickstart examples against a fake provider. `upgrade-check.sh` runs the conformance tests of all three hosts, and migrates the store fixtures in `conformance/stores` with both SDKs and reads their runs back. The Rust host resumes every golden journal from each of its prefixes and checks the goldens against `conformance/golden-lock.txt`; the SDKs run every scenario against its goldens and resume the governance, composition and drift goldens.
 
 ## Keep the SDKs in step
 
@@ -81,7 +81,7 @@ The docs in `docs/` cover both SDKs. The doc tests compile every Python block, t
 
 ## Add a conformance scenario
 
-A scenario is one JSON file in `conformance/<suite>/scenarios/`, where the suite is `core`, `providers`, `governance` or `composition`; start from a scenario of the same suite. A recorded provider reply that it names in `body_file` goes in `conformance/providers/provider/`, and an agent file in `conformance/<suite>/agents/`. The Rust host and both SDKs find the scenario there and run it. Then write its golden journals:
+A scenario is one JSON file in `conformance/<suite>/scenarios/`, where the suite is `core`, `providers`, `governance`, `composition` or `drift`; start from a scenario of the same suite. A recorded provider reply that it names in `body_file` goes in `conformance/providers/provider/`, and an agent file in `conformance/<suite>/agents/`. The Rust host and both SDKs find the scenario there and run it. Then write its golden journals:
 
 ```
 cargo run -p hawser-agents-host-rust --bin bless
@@ -90,6 +90,8 @@ cargo run -p hawser-agents-host-rust --bin bless
 `bless` drives every scenario, checks its `expect` block, writes the golden journals and adds a line for each new golden to `conformance/golden-lock.txt`. It also rewrites the bench fixtures in `conformance/bench`. Commit the scenario with its fixtures, goldens and lock lines.
 
 A golden that is in the lock never changes. Replay compares a resumed run with its journal byte for byte, so a changed golden means that unfinished runs of earlier releases stop resuming. `bless` refuses such a change and writes nothing. When the change is intended, delete the golden's line from `golden-lock.txt`, run `bless` again, and start the changelog entry with the step that keeps users' runs working.
+
+A drift scenario checks that a run recorded by an earlier release still resumes. It adds `recorded_runtime` to the scenario: the runtime settings (such as retry backoff and the context window) that produced the early journal entries, while `start.agent.runtime` is what the golden pins in `run_started`. `bless` runs the scenario with `recorded_runtime` and splices the pinned `run_started` into the golden. The SDKs and the Rust host only resume a drift golden from every prefix and never drive it fresh. `conformance/drift/tamper.json` lists journal edits that resume must reject, each with the error kind and sequence number it must report.
 
 ## Live checks
 
@@ -129,6 +131,6 @@ The Python and npm packages share one version.
    ```
 
    `scripts/check_versions.py` fails while any manifest differs.
-2. Add the version, its date and its user-visible changes to `CHANGELOG.md`, and say whether unfinished runs of the previous version resume on it. They do not when the release changes what replay compares, such as retry, fallback, trimming or request encoding (see [Upgrade the SDK](docs/stores.md#upgrade-the-sdk)); then say so first, with the step that keeps users' runs working.
+2. Add the version, its date and its user-visible changes to `CHANGELOG.md`, and say whether unfinished runs of the previous version resume on it. They do not when the release changes what replay still compares: permission verdicts, tool or hand-off limits, child admission, workflow logic, or the shape, order or encoding of journal entries (see [Upgrade the SDK](docs/stores.md#upgrade-the-sdk)); then say so first, with the step that keeps users' runs working.
 3. Commit, push to `main` and wait for CI to pass.
 4. Push a tag `v<version>`. The Release workflow runs CI again, builds the wheels, the sdist and the npm binaries, and publishes them to PyPI and npm through trusted publishing, with provenance.

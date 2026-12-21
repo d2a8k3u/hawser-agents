@@ -87,7 +87,17 @@ After a crash, call `resume(run_id)` on an `Agent` that has the same tools and t
 
 ### Upgrade the SDK
 
-Replay compares every decision with the journal byte for byte. A release that changes retry, fallback, trimming or request encoding makes in-flight runs fail to resume with `JournalError`, so let in-flight runs finish before you upgrade. A run's journal is never rewritten. A release that raises the store schema version needs `hawser-agents-migrate` run first: see [Migrate the store schema](#migrate-the-store-schema).
+Unfinished runs of an earlier release resume on a newer one. Replay still compares every entry with the journal byte for byte, but for model calls the journal decides: a retry, its delay, a fallback to the next model, a history trim, a budget stop and a context-too-large stop that the journal records are repeated as recorded, within the retry policy, model chain and budgets the run started with (they are stored in the journal). Decisions the journal does not hold yet, because the run was interrupted before them, are made by the release that resumes it.
+
+These still stop a resume with `JournalError`:
+
+- Changed inputs, or journal entries with a different shape, order or encoding.
+- A release that changes permission verdicts, tool or hand-off limits, how child runs are admitted, or the logic of a `Workflow`.
+- A journal entry with a value outside what the run started with, such as a retry past `max_retries`, a delay above the retry `cap_ms` or a model that is not in the chain.
+- A journal with a newer journal version than the release knows, and a journal that a newer release wrote, read by an older release.
+- An unfinished run with journal version 0, which raises `JournalIncompatible`.
+
+Resume does not check that a journal was not edited: whoever can write to the store can change what a run decides within those limits, as they can already change the permissions and budgets it started with. A run's journal is never rewritten. A release that raises the store schema version needs `hawser-agents-migrate` run first: see [Migrate the store schema](#migrate-the-store-schema).
 
 ## Abandoned runs
 

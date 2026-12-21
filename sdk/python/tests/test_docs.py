@@ -26,7 +26,7 @@ EXTERNAL_LINK = re.compile(r"^(https?:|mailto:|#)")
 EXAMPLE_MAX_LINES = 20
 STALE_CLAIMS = re.compile(
     r"no multi-agent|single agent only|version 1 stores are current"
-    r"|There is no cancel method|not published to a registry"
+    r"|There is no cancel method|not published to a registry|let in-flight runs finish"
 )
 QUESTION = "Who wrote the first program?"
 FACT = "Ada Lovelace, in 1843."
