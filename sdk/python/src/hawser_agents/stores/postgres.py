@@ -59,7 +59,7 @@ CLOSED_MATCHES_CLOSED_AT = "closed = (closed_at IS NOT NULL)"
 OPEN_RUN = "NOT closed"
 CLOSED_RUN = "closed"
 CREATE_RUNS_INDEXES = ";\n".join(create_runs_indexes(open_run=OPEN_RUN))
-CLOSURE = run_closure(tenant_param="$1")
+CLOSURE = run_closure(tenant_param="$1", join_child_rows=f"JOIN {RUNS_TABLE} c")
 
 
 def at_ms(param: str) -> str:

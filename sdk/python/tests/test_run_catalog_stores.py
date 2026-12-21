@@ -166,6 +166,13 @@ BOUNDED_SQLITE_SCANS = frozenset(
         "SCAN eligible",
     }
 )
+RUN_INDEXES_WITHOUT_ROWS = ("hawser_agents_runs_children", "hawser_agents_runs_open")
+FORGET_INDEX_STATISTICS = "DELETE FROM sqlite_stat1 WHERE idx = ?"
+RECORD_INDEX_WITHOUT_ROWS = (
+    "INSERT INTO sqlite_stat1 (tbl, idx, stat) "
+    "VALUES ('hawser_agents_runs', ?, '0 0 0')"
+)
+LOAD_STATISTICS = "ANALYZE sqlite_master"
 
 
 def page_query(
@@ -824,6 +831,14 @@ def assert_sqlite_plans_scan_no_table(
         assert not any("AUTOMATIC" in step for step in plan), (statement, plan)
 
 
+def record_run_indexes_without_rows(connection: sqlite3.Connection) -> None:
+    with connection:
+        for index in RUN_INDEXES_WITHOUT_ROWS:
+            connection.execute(FORGET_INDEX_STATISTICS, (index,))
+            connection.execute(RECORD_INDEX_WITHOUT_ROWS, (index,))
+    connection.execute(LOAD_STATISTICS)
+
+
 def test_sqlite_tree_statements_read_rows_by_key_under_table_statistics(
     sqlite_path: Path,
 ) -> None:
@@ -849,6 +864,8 @@ def test_sqlite_tree_statements_read_rows_by_key_under_table_statistics(
     asyncio.run(scenario())
     with closing(sqlite3.connect(sqlite_path)) as connection:
         connection.execute("ANALYZE")
+        assert_sqlite_plans_scan_no_table(connection, statements)
+        record_run_indexes_without_rows(connection)
         assert_sqlite_plans_scan_no_table(connection, statements)
         with connection:
             connection.executemany(SEED_CLOSED_RUN, SEEDED_RUNS)

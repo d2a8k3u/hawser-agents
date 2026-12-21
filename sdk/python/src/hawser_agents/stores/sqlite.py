@@ -13,6 +13,7 @@ from typing import TypeVar
 
 from hawser_agents.errors import RunConflict, RunNotDeletable
 from hawser_agents.stores.contract import (
+    CHILD_RUNS_INDEX,
     INITIAL_EPOCH,
     OPEN_RUNS_INDEX,
     PARENT_CONSTRAINT,
@@ -79,7 +80,12 @@ CLOSED_AT_COLUMN = "closed_at INTEGER NULL"
 OPEN_RUN = "closed = 0"
 CLOSED_RUN = "closed = 1"
 CREATE_RUNS_INDEXES = create_runs_indexes(open_run=OPEN_RUN)
-CLOSURE = run_closure(tenant_param="?1")
+RUNS_KEY_INDEX = f"sqlite_autoindex_{RUNS_TABLE}_1"
+RUNS_BY_KEY = f"{RUNS_TABLE} INDEXED BY {RUNS_KEY_INDEX}"
+CLOSURE = run_closure(
+    tenant_param="?1",
+    join_child_rows=f"CROSS JOIN {RUNS_TABLE} c INDEXED BY {CHILD_RUNS_INDEX}",
+)
 
 
 def list_runs_statement(state: RunState, filters: str) -> str:
@@ -99,7 +105,7 @@ LIST_RUNS = {
 TREE_OF_RUN = f"WITH RECURSIVE start_runs (run_id) AS (SELECT ?2), {CLOSURE}"
 TREE_MEMBER_ROWS = f"""
 run_tree t
-CROSS JOIN {RUNS_TABLE} r
+CROSS JOIN {RUNS_TABLE} r INDEXED BY {RUNS_KEY_INDEX}
 WHERE r.tenant = t.tenant AND r.run_id = t.run_id
 """
 SELECT_RUN_TREE = f"""
@@ -123,7 +129,6 @@ ORDER BY r.created_at, r.run_id LIMIT 1
 ENTRIES_BY_KEY = (
     "hawser_agents_entries INDEXED BY sqlite_autoindex_hawser_agents_entries_1"
 )
-RUNS_BY_KEY = f"{RUNS_TABLE} INDEXED BY sqlite_autoindex_{RUNS_TABLE}_1"
 DELETE_TREE_ENTRIES = f"""
 {TREE_OF_RUN}
 DELETE FROM {ENTRIES_BY_KEY}

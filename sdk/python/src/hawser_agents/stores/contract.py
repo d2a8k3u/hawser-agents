@@ -33,6 +33,7 @@ UPGRADE_SCHEMA_STEPS = (
 )
 RUNS_TABLE = "hawser_agents_runs"
 OPEN_RUNS_INDEX = f"{RUNS_TABLE}_open"
+CHILD_RUNS_INDEX = f"{RUNS_TABLE}_children"
 CLOSED_ROOTS_INDEX = f"{RUNS_TABLE}_closed_roots"
 ROOT_RUN = "parent_run_id IS NULL"
 CHILD_RUN = "parent_run_id IS NOT NULL"
@@ -56,7 +57,7 @@ def create_runs_indexes(open_run: str) -> tuple[str, ...]:
             f"WHERE {open_run}"
         ),
         (
-            f"CREATE INDEX {RUNS_TABLE}_children ON {RUNS_TABLE} (tenant, parent_run_id) "
+            f"CREATE INDEX {CHILD_RUNS_INDEX} ON {RUNS_TABLE} (tenant, parent_run_id) "
             f"WHERE {CHILD_RUN}"
         ),
         (
@@ -84,14 +85,14 @@ def run_list_filters(open_run: str, closed_run: str) -> dict[RunShape, str]:
     }
 
 
-def run_closure(tenant_param: str) -> str:
+def run_closure(tenant_param: str, join_child_rows: str) -> str:
     return f"""
     run_tree (tenant, root_run_id, run_id) AS (
         SELECT tenant, run_id, run_id FROM {RUNS_TABLE}
         WHERE tenant = {tenant_param} AND run_id IN (SELECT run_id FROM start_runs)
         UNION
         SELECT c.tenant, t.root_run_id, c.run_id FROM run_tree t
-        JOIN {RUNS_TABLE} c ON c.tenant = t.tenant AND c.parent_run_id = t.run_id
+        {join_child_rows} ON c.tenant = t.tenant AND c.parent_run_id = t.run_id
             AND c.{CHILD_RUN}
     )"""
 
