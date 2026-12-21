@@ -6,12 +6,14 @@ import pytest
 
 from conformance.driver import (
     COMPOSITION_SCENARIO_NAMES,
+    DRIFT_DIR,
     DRIFT_SCENARIO_NAMES,
     GOVERNANCE_SCENARIO_NAMES,
     PROVIDER_SCENARIO_NAMES,
     SCENARIO_NAMES,
     Drive,
     Scenario,
+    ShapeError,
     ToolCall,
     composition_goldens,
     drift_golden_path,
@@ -108,6 +110,31 @@ def test_drift_replay_every_prefix(name: str) -> None:
         assert drive.reason() == scenario.expect.reason, at
         if prefix_len == len(golden):
             assert drive.journal == golden, at
+
+
+RETRY_DRIFT_SCENARIO = json.loads(
+    (DRIFT_DIR / "scenarios" / "retry.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    ("root", "problem"),
+    [
+        (
+            {k: v for k, v in RETRY_DRIFT_SCENARIO.items() if k != "recorded_runtime"},
+            r"retry\.recorded_runtime is required",
+        ),
+        (
+            {**RETRY_DRIFT_SCENARIO, "recorded_runtime": []},
+            r"retry\.recorded_runtime must be an object",
+        ),
+    ],
+)
+def test_drift_scenario_refuses_a_missing_or_malformed_recorded_runtime(
+    root: dict[str, object], problem: str
+) -> None:
+    with pytest.raises(ShapeError, match=problem):
+        Scenario.parse_drift("retry", json.dumps(root))
 
 
 @pytest.mark.parametrize("name", COMPOSITION_SCENARIO_NAMES)

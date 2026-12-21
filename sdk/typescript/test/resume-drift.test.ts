@@ -274,7 +274,7 @@ for (const [index, row] of TAMPER_ROWS.entries()) {
   test(`drift tamper row ${index} leaves the store unchanged`, async () => {
     const at = `row ${index} ${row.golden}`;
     const run = driftRun(name);
-    const { store, stored } = await storeHolding(run, tampered(run.golden, row), true);
+    const { store, stored } = await storeHolding(run, tampered(run.golden, row), false);
     const [kind, seq] = row.error;
 
     await assert.rejects(driftAgent(store).resume(run.runId, { tenant: run.tenant }), (error: unknown) => {
