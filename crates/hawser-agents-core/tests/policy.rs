@@ -370,3 +370,36 @@ fn trim_too_large_when_fixed_alone_exceeds() {
         Trim::TooLarge
     );
 }
+
+const UNKNOWN_WIRE_NAME: &str = "nope";
+
+#[test]
+fn wire_names_round_trip() {
+    let reasons = [
+        Reason::ModelsExhausted,
+        Reason::ProviderRejected,
+        Reason::ProviderResponseInvalid,
+        Reason::Refused,
+    ];
+    let stop_reasons = [
+        StopReason::BudgetSteps,
+        StopReason::BudgetModelCalls,
+        StopReason::BudgetTokens,
+        StopReason::BudgetToolCalls,
+        StopReason::ContextTooLarge,
+        StopReason::OutputTruncated,
+        StopReason::Closed,
+        StopReason::RedactionFailed,
+        StopReason::HandoffLimit,
+        StopReason::StepFailed,
+    ];
+
+    for reason in reasons {
+        assert_eq!(Reason::from_wire_name(reason.wire_name()), Some(reason));
+    }
+    for reason in stop_reasons {
+        assert_eq!(StopReason::from_wire_name(reason.wire_name()), Some(reason));
+    }
+    assert_eq!(Reason::from_wire_name(UNKNOWN_WIRE_NAME), None);
+    assert_eq!(StopReason::from_wire_name(UNKNOWN_WIRE_NAME), None);
+}

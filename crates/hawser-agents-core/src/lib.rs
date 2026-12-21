@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod adopt;
 pub mod agent_file;
 pub mod canonical;
 mod closing;
@@ -22,6 +23,7 @@ pub mod workflow;
 pub mod yaml;
 
 use canonical::Canonical;
+use journal::Decisions;
 use protocol::{Call, CoreError, Input};
 use run::State;
 use step::Step;
@@ -62,7 +64,7 @@ fn handle(state: &mut State, input: &[u8]) -> Result<String, CoreError> {
     let announces_providers = matches!(input, Input::Start(_) | Input::Resume(_));
     let input = redact::live(state, input)?;
     let accepted = run::validate(state, input)?;
-    let step = run::apply(state, accepted);
+    let step = run::apply(state, accepted, Decisions::NONE);
     Ok(ok_doc(state, &step, announces_providers))
 }
 

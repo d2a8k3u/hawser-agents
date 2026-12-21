@@ -95,6 +95,26 @@ where
     driver.finish(output)
 }
 
+pub(crate) fn drive_drift<F>(scenario: &Scenario, tool: F) -> Result<Drive, DriveError>
+where
+    F: Fn(&ToolCall<'_>) -> ToolOutcome + Sync,
+{
+    let runtime = scenario
+        .recorded_runtime
+        .as_ref()
+        .ok_or_else(|| DriveError::Scenario("recorded_runtime is required".to_owned()))?;
+    let mut recorded = scenario.clone();
+    recorded.start["agent"]["runtime"] = runtime.clone();
+    let mut drive = drive(&recorded, &tool)?;
+    let mut pinned = Driver::new(scenario, &tool);
+    pinned.submit(&with_session(&start_input(scenario)?, scenario))?;
+    match (drive.journal.first_mut(), pinned.journal.into_iter().next()) {
+        (Some(recorded_start), Some(pinned_start)) => *recorded_start = pinned_start,
+        _ => return Err(DriveError::Output("start wrote no run_started".to_owned())),
+    }
+    Ok(drive)
+}
+
 fn start_input(scenario: &Scenario) -> Result<Value, DriveError> {
     let mut start = scenario.start.clone();
     if let Some(file) = &scenario.agent_file {
@@ -285,8 +305,10 @@ where
 
     fn resume(&mut self) -> Result<Output, DriveError> {
         let mut input = json!({"type": "resume", "journal": self.journal});
-        if self.scenario.suite == Suite::Governance {
-            input["v"] = json!(JOURNAL_VERSION_1);
+        match self.scenario.suite {
+            Suite::Governance => input["v"] = json!(JOURNAL_VERSION_1),
+            Suite::Drift => input["v"] = self.scenario.start["v"].clone(),
+            Suite::Core | Suite::Providers | Suite::Composition => {}
         }
         self.submit(&with_session(&input, self.scenario))
     }

@@ -157,6 +157,25 @@ impl History {
         dropped
     }
 
+    pub fn recorded_trim(
+        &self,
+        dropped: u64,
+        from_seq: Option<u64>,
+        to_seq: Option<u64>,
+    ) -> Option<usize> {
+        if dropped == 0 {
+            return (from_seq.is_none() && to_seq.is_none()).then_some(0);
+        }
+        let mut later_starts = self.group_starts();
+        let first = later_starts.next()?;
+        let end = first.checked_add(usize::try_from(dropped).ok()?)?;
+        let groups = later_starts.position(|start| start == end)? + 1;
+        let oldest = self.messages.get(first..end)?;
+        let spans_recorded_seqs = oldest.first().map(Message::seq) == from_seq
+            && oldest.last().map(Message::seq) == to_seq;
+        spans_recorded_seqs.then_some(groups)
+    }
+
     fn drop_oldest_groups(&mut self, groups: usize) -> Dropped {
         let starts: Vec<usize> = self.group_starts().collect();
         let first = starts[0];

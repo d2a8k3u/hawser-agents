@@ -1,0 +1,59 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "approval",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "claude-haiku-4-5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        },
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          },
+          "requires_approval": true
+        }
+      ],
+      "runtime": {
+        "models": {"claude-haiku-4-5": {"context_window": 1000000, "max_output_tokens": 1}},
+        "trim_margin_pct": 0
+      }
+    },
+    "input": "Echo both report sections, then add 2 and 3."
+  },
+  "recorded_runtime": {
+    "models": {"claude-haiku-4-5": {"context_window": 430, "max_output_tokens": 1}},
+    "trim_margin_pct": 0
+  },
+  "model": [
+    {"content": [{"type": "opaque", "provider": "anthropic", "value": {"type": "thinking", "thinking": "Echo the first section now.", "signature": "sig-first"}}, {"type": "tool_call", "id": "echo_first", "name": "echo", "arguments": {"text": "First section. Revenue grew in every region this quarter, led by strong subscription renewals in the north and a recovering retail channel in the south. Costs stayed flat because the new warehouse contract offset higher freight prices, and the team closed the quarter with a small operating surplus."}}]},
+    {"content": [{"type": "opaque", "provider": "anthropic", "value": {"type": "thinking", "thinking": "The first section came back unchanged, so the echo tool works as described. The second section is the remaining part of the report. It covers hiring, the product roadmap, customer support and the board request about cloud spending. I will pass it to the echo tool exactly as written, without shortening or rephrasing any sentence, and then add the two numbers.", "signature": "sig-second"}}, {"type": "tool_call", "id": "echo_second", "name": "echo", "arguments": {"text": "Second section. Hiring slowed to replace departures only, while the product roadmap moved the reporting dashboard ahead of the mobile release. Customer support response times improved after the queue changes, and the board asked for a fuller forecast of next year's cloud spending before the budget review."}}]},
+    {"content": [{"type": "tool_call", "id": "call_add", "name": "add", "arguments": {"a": 2, "b": 3}}]},
+    {"content": [{"type": "text", "text": "Both sections echoed. The sum is 5."}]}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "approvals": {
+    "call_add": {"approved": true, "actor": "ops-12"}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Both sections echoed. The sum is 5.",
+    "tool_invocations": {"echo_first": 1, "echo_second": 1, "call_add": 1}
+  }
+}

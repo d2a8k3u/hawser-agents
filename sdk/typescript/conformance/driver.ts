@@ -34,6 +34,10 @@ const RUN_GOLDEN_SUFFIX = ".jsonl";
 
 export const COMPOSITION_SCENARIO_NAMES = scenarioNames(COMPOSITION_DIR);
 
+const DRIFT_DIR = new URL("drift/", CONFORMANCE_DIR);
+
+export const DRIFT_SCENARIO_NAMES = scenarioNames(DRIFT_DIR);
+
 export function scenarioNames(suiteDir: URL): string[] {
   const scenariosDir = new URL("scenarios/", suiteDir);
   const names = readdirSync(scenariosDir)
@@ -59,6 +63,7 @@ const U32_MAX = 2 ** 32 - 1;
 const SCENARIO_FIELDS = new Set(["approvals", "crash_after_tool", "expect", "model", "result_order", "start"]);
 const PROVIDER_SCENARIO_FIELDS = new Set([...SCENARIO_FIELDS, "now_ms", "random"]);
 const GOVERNANCE_SCENARIO_FIELDS = new Set([...PROVIDER_SCENARIO_FIELDS, "agent_file", "close", "session", "tool_outputs"]);
+const DRIFT_SCENARIO_FIELDS = new Set([...GOVERNANCE_SCENARIO_FIELDS, "recorded_runtime"]);
 const COMPOSITION_SCENARIO_FIELDS = new Set([...GOVERNANCE_SCENARIO_FIELDS, "agents_model", "crash_after_entries", "memory"]);
 const MEMORY_FIELDS = new Set(["hits"]);
 const MEMORY_HIT_FIELDS = new Set(["id", "metadata", "score", "text"]);
@@ -244,6 +249,17 @@ export function parseProvidersScenario(name: string, text: string): Scenario {
 export function parseGovernanceScenario(name: string, text: string): Scenario {
   const root = parseObject(text, name);
   onlyFields(root, GOVERNANCE_SCENARIO_FIELDS, name);
+  return governedScenario(name, root);
+}
+
+export function parseDriftScenario(name: string, text: string): Scenario {
+  const root = parseObject(text, name);
+  onlyFields(root, DRIFT_SCENARIO_FIELDS, name);
+  asObject(required(root, "recorded_runtime", name), `${name}.recorded_runtime`);
+  return governedScenario(name, root);
+}
+
+function governedScenario(name: string, root: JsonObject): Scenario {
   journalVersion(root, JOURNAL_VERSION_1, name);
   return scenarioFromRoot(
     name,
@@ -252,6 +268,10 @@ export function parseGovernanceScenario(name: string, text: string): Scenario {
     asStatusExpectation(required(root, "expect", name), `${name}.expect`),
     GOVERNANCE_SHAPE,
   );
+}
+
+export function loadDriftScenario(name: string): Scenario {
+  return parseDriftScenario(name, readFileSync(new URL(`scenarios/${name}.json`, DRIFT_DIR), "utf8"));
 }
 
 export function loadCompositionScenario(name: string): Scenario {
@@ -409,6 +429,10 @@ export function providersGoldenPath(name: string): URL {
 
 export function governanceGoldenPath(name: string): URL {
   return new URL(`golden/${name}.jsonl`, GOVERNANCE_DIR);
+}
+
+export function driftGoldenPath(name: string): URL {
+  return new URL(`golden/${name}.jsonl`, DRIFT_DIR);
 }
 
 export function compositionGoldenDir(name: string): URL {

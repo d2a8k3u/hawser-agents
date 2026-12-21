@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 
 import {
   COMPOSITION_SCENARIO_NAMES,
+  CONFORMANCE_DIR,
+  DRIFT_SCENARIO_NAMES,
   GOVERNANCE_SCENARIO_NAMES,
   PROVIDER_SCENARIO_NAMES,
   Run,
@@ -18,15 +20,18 @@ import {
   driveScenario,
   driveTree,
   driveTreeFrom,
+  driftGoldenPath,
   endReason,
   fixtureTool,
   goldenPath,
   governanceGoldenPath,
   journalText,
   loadCompositionScenario,
+  loadDriftScenario,
   loadGovernanceScenario,
   loadProvidersScenario,
   loadScenario,
+  parseDriftScenario,
   parseObject,
   parseOutput,
   providersGoldenPath,
@@ -116,6 +121,41 @@ for (const name of GOVERNANCE_SCENARIO_NAMES) {
     }
   });
 }
+
+for (const name of DRIFT_SCENARIO_NAMES) {
+  test(`drift scenario ${name} replays every prefix`, async () => {
+    const scenario = loadDriftScenario(name);
+    const golden = goldenLines(driftGoldenPath(name));
+
+    for (let prefixLength = 1; prefixLength <= golden.length; prefixLength += 1) {
+      const at = `drift/${name}[:${prefixLength}]`;
+
+      const drive = await driveResumed(scenario, golden.slice(0, prefixLength));
+
+      assert.deepEqual(drive.journal.slice(0, prefixLength), golden.slice(0, prefixLength), at);
+      assert.equal(drive.status, scenario.expect.status, `${at} status`);
+      assert.equal(completedOutput(drive), scenario.expect.output, `${at} output`);
+      assert.equal(endReason(drive), scenario.expect.reason, `${at} reason`);
+      if (prefixLength === golden.length) {
+        assert.deepEqual(drive.journal, golden, at);
+      }
+    }
+  });
+}
+
+test("drift scenario refuses a missing or malformed recorded runtime", () => {
+  const scenario = parseObject(readFileSync(new URL("drift/scenarios/retry.json", CONFORMANCE_DIR), "utf8"), "retry");
+  const withoutRecordedRuntime = { ...scenario };
+  delete withoutRecordedRuntime.recorded_runtime;
+  const rows = [
+    [withoutRecordedRuntime, /retry\.recorded_runtime is required/],
+    [{ ...scenario, recorded_runtime: [] }, /retry\.recorded_runtime must be an object/],
+  ] as const;
+
+  for (const [root, problem] of rows) {
+    assert.throws(() => parseDriftScenario("retry", JSON.stringify(root)), problem);
+  }
+});
 
 for (const name of COMPOSITION_SCENARIO_NAMES) {
   test(`composition scenario ${name} matches goldens`, async () => {

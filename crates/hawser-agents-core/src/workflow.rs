@@ -7,7 +7,7 @@ use crate::canonical::{self, Canonical};
 use crate::closing::{
     ALREADY_CLOSING, ALREADY_FINISHED, Closing, ClosingEffect, Stopping, Terminal,
 };
-use crate::journal::{Caller, Entry};
+use crate::journal::{Caller, Decisions, Entry};
 use crate::permissions::{Permissions, Target, check_deny_rules, parse_permissions};
 use crate::policy::{self, StopReason, Used};
 use crate::protocol::{
@@ -549,10 +549,10 @@ struct Delivery<'f> {
     result: Result<Landed, String>,
 }
 
-struct Scheduler<'r> {
+struct Scheduler<'r, 'j> {
     plan: &'r Plan,
     live: &'r mut Live,
-    step: &'r mut StepBuilder,
+    step: &'r mut StepBuilder<'j>,
     free: usize,
     fans: Vec<usize>,
     items: Vec<usize>,
@@ -565,7 +565,12 @@ impl WorkflowRun {
         start: WorkflowStart,
         secrets: Secrets,
     ) -> (WorkflowRun, Step) {
-        let mut step = StepBuilder::new(0, origin.version, origin.session.capture_content);
+        let mut step = StepBuilder::new(
+            0,
+            origin.version,
+            origin.session.capture_content,
+            Decisions::NONE,
+        );
         step.entry(Entry::WorkflowStarted {
             workflow: &start.definition_json,
             agents: origin.agents_json.as_ref(),
@@ -818,7 +823,12 @@ impl WorkflowRun {
     }
 
     pub(crate) fn apply(&mut self, input: WorkflowInput) -> Step {
-        let mut step = StepBuilder::new(self.next_seq, self.version, self.capture_content);
+        let mut step = StepBuilder::new(
+            self.next_seq,
+            self.version,
+            self.capture_content,
+            Decisions::NONE,
+        );
         match input {
             WorkflowInput::ToolResult(result) => {
                 step.entry(Entry::ToolReturned {
@@ -1262,7 +1272,7 @@ fn merged(innermost_first: &[&Value]) -> Value {
     Value::Object(members.collect())
 }
 
-impl Scheduler<'_> {
+impl Scheduler<'_, '_> {
     fn sequence(
         &mut self,
         steps: &[StepDef],

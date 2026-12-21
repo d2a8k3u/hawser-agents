@@ -903,6 +903,7 @@ fn resume_scenario(turns: usize) -> Scenario {
         agents_model: BTreeMap::new(),
         memory_hits: BTreeMap::new(),
         crash_after_entries: BTreeMap::new(),
+        recorded_runtime: None,
         expect: Expectation {
             status: COMPLETED.to_owned(),
             reason: None,

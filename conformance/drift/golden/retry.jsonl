@@ -1,0 +1,6 @@
+{"agent":{"instructions":"Answer briefly.","model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai"},{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-6-luna","provider":"openai"}],"retry":{"base_ms":100,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[]},"input":"Say hello.","run_id":"retry","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":1}
+{"class":"overloaded","effect":1,"random":2147483648,"seq":2,"status":503,"type":"model_failed","v":1}
+{"attempt":1,"delay_ms":500,"model":"gpt-5.5","seq":3,"type":"model_called","v":1}
+{"effect":3,"response":{"content":[{"text":"Hello! How can I help you today?","type":"text"}],"stop":"end","usage":{"input_tokens":19,"output_tokens":10}},"seq":4,"type":"model_responded","v":1}
+{"output":"Hello! How can I help you today?","seq":5,"type":"run_completed","v":1}

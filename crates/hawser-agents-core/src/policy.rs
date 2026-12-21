@@ -31,6 +31,13 @@ pub enum Reason {
 }
 
 impl Reason {
+    const ALL: [Reason; 4] = [
+        Reason::ModelsExhausted,
+        Reason::ProviderRejected,
+        Reason::ProviderResponseInvalid,
+        Reason::Refused,
+    ];
+
     pub fn wire_name(self) -> &'static str {
         match self {
             Reason::ModelsExhausted => "models_exhausted",
@@ -38,6 +45,12 @@ impl Reason {
             Reason::ProviderResponseInvalid => "provider_response_invalid",
             Reason::Refused => "refused",
         }
+    }
+
+    pub fn from_wire_name(name: &str) -> Option<Reason> {
+        Reason::ALL
+            .into_iter()
+            .find(|reason| reason.wire_name() == name)
     }
 }
 
@@ -56,6 +69,19 @@ pub enum StopReason {
 }
 
 impl StopReason {
+    const ALL: [StopReason; 10] = [
+        StopReason::BudgetSteps,
+        StopReason::BudgetModelCalls,
+        StopReason::BudgetTokens,
+        StopReason::BudgetToolCalls,
+        StopReason::ContextTooLarge,
+        StopReason::OutputTruncated,
+        StopReason::Closed,
+        StopReason::RedactionFailed,
+        StopReason::HandoffLimit,
+        StopReason::StepFailed,
+    ];
+
     pub fn wire_name(self) -> &'static str {
         match self {
             StopReason::BudgetSteps => "budget_steps",
@@ -69,6 +95,12 @@ impl StopReason {
             StopReason::HandoffLimit => "handoff_limit",
             StopReason::StepFailed => "step_failed",
         }
+    }
+
+    pub fn from_wire_name(name: &str) -> Option<StopReason> {
+        StopReason::ALL
+            .into_iter()
+            .find(|reason| reason.wire_name() == name)
     }
 }
 

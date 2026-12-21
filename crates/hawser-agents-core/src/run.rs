@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::json;
 
+use crate::adopt::{self, Gate};
 use crate::canonical::{self, Canonical};
 use crate::closing::{
     ALREADY_CLOSING, ALREADY_FINISHED, Closing, ClosingEffect, Stopping, Terminal,
@@ -9,7 +10,7 @@ use crate::closing::{
 use crate::codec::stream::StreamDecoder;
 use crate::codec::{Class, Decoded, Failure, Provider, RequestView, Stop, Usage, neutral};
 use crate::history::{self, Dropped, History, Message, Piece};
-use crate::journal::{self, Caller, Entry, ModelCall, Recorded};
+use crate::journal::{self, Caller, Decision, Decisions, Entry, ModelCall, Recorded};
 use crate::memory;
 use crate::permissions;
 use crate::policy::{self, Footprint, Next, Position, Ratio, Reason, StopReason, Trim, Used};
@@ -368,10 +369,10 @@ pub fn validate(state: &State, input: Input) -> Result<Accepted, CoreError> {
     }
 }
 
-pub fn apply(state: &mut State, accepted: Accepted) -> Step {
+pub fn apply(state: &mut State, accepted: Accepted, recorded: Decisions<'_>) -> Step {
     match accepted {
         Accepted::Start { start, secrets } => {
-            let (kind, step) = begin(*start, secrets);
+            let (kind, step) = begin(*start, secrets, recorded);
             state.run = Some(kind);
             step
         }
@@ -383,30 +384,32 @@ pub fn apply(state: &mut State, accepted: Accepted) -> Step {
             *state = *resumed;
             step
         }
-        Accepted::Responded(reply) => state.started_mut().respond(reply),
-        Accepted::Failed(failed) => state.started_mut().fail(failed),
+        Accepted::Responded(reply) => state.started_mut().respond(reply, recorded),
+        Accepted::Failed(failed) => state.started_mut().fail(failed, recorded),
         Accepted::Streamed(stream) => state.started_mut().stream(&stream),
         Accepted::StreamEnded(accepted) => {
             let tail = state.started_mut().take_stream_tail();
-            let mut step = apply(state, *accepted);
+            let mut step = apply(state, *accepted, recorded);
             step.delta = Some(tail);
             step
         }
-        Accepted::Continue => state.started_mut().continue_from_chain_head(),
-        Accepted::Close(close) => state.started_mut().close(close),
-        Accepted::ToolResult { slot, result } => {
-            state.started_mut().record_tool_result(slot, result)
+        Accepted::Continue => state.started_mut().continue_from_chain_head(recorded),
+        Accepted::Close(close) => state.started_mut().close(close, recorded),
+        Accepted::ToolResult { slot, result } => state
+            .started_mut()
+            .record_tool_result(slot, result, recorded),
+        Accepted::RedactionFailed { slot, failed } => state
+            .started_mut()
+            .stop_on_failed_redaction(slot, &failed, recorded),
+        Accepted::Approval { slot, approval } => state
+            .started_mut()
+            .record_approval(slot, approval, recorded),
+        Accepted::ChildResult { child, result } => state
+            .started_mut()
+            .record_child_result(child, result, recorded),
+        Accepted::ChildCreated { slot, effect } => {
+            state.started_mut().hand_off(slot, effect, recorded)
         }
-        Accepted::RedactionFailed { slot, failed } => {
-            state.started_mut().stop_on_failed_redaction(slot, &failed)
-        }
-        Accepted::Approval { slot, approval } => {
-            state.started_mut().record_approval(slot, approval)
-        }
-        Accepted::ChildResult { child, result } => {
-            state.started_mut().record_child_result(child, result)
-        }
-        Accepted::ChildCreated { slot, effect } => state.started_mut().hand_off(slot, effect),
     }
 }
 
@@ -567,8 +570,12 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
     let mut state = State::default();
     let mut produced = VecDeque::new();
     let mut journal_version = None;
-    for (seq, text) in (0..).zip(journal) {
-        let journal::Versioned { version, recorded } = journal::parse_entry(text, seq)?;
+    let mut entries = (0..)
+        .zip(journal)
+        .map(|(seq, text)| (seq, text.as_str(), journal::parse_entry(text, seq)))
+        .peekable();
+    while let Some((seq, text, parsed)) = entries.next() {
+        let journal::Versioned { version, recorded } = parsed?;
         if seq == 0 && !recorded.is_run_started() {
             return Err(journal::invalid_journal(
                 0,
@@ -578,6 +585,7 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
         if *journal_version.get_or_insert(version) != version {
             return Err(journal::invalid_journal(seq, VERSION_CHANGES));
         }
+        let mut decided = Vec::new();
         if produced.is_empty() {
             let Recorded::Input(input) = recorded else {
                 return Err(journal::non_determinism(seq, REPLAY_PRODUCES_NO_ENTRY));
@@ -588,17 +596,26 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
                     &format!("{REPLAY_PRODUCES_NO_ENTRY}: {}", rejected.message),
                 )
             })?;
-            let step = apply(&mut state, accepted);
+            let mut decisions = Vec::new();
+            while let Some((seq, text, decision)) =
+                entries.next_if_map(|entry| decision_in_version(entry, version))
+            {
+                decisions.push(decision);
+                decided.push((seq, text));
+            }
+            let recorded = Decisions::starting_at(seq + 1, &decisions);
+            let step = apply(&mut state, accepted, recorded);
             produced.extend(step.entries.into_iter().zip(step.events));
         }
         let (replayed, _) = produced
             .pop_front()
             .expect("an applied input produces its own entry first");
-        if replayed.as_str() != text {
-            return Err(journal::non_determinism(
-                seq,
-                REPLAY_PRODUCES_A_DIFFERENT_ENTRY,
-            ));
+        same_entry(&replayed, text, seq)?;
+        for (seq, text) in decided {
+            let Some((replayed, _)) = produced.pop_front() else {
+                return Err(journal::non_determinism(seq, REPLAY_PRODUCES_NO_ENTRY));
+            };
+            same_entry(&replayed, text, seq)?;
         }
     }
     let effects = match state.kind() {
@@ -615,6 +632,36 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
     Ok((state, step))
 }
 
+type Parsed<'j> = (u64, &'j str, Result<journal::Versioned, CoreError>);
+
+fn decision_in_version(
+    entry: Parsed<'_>,
+    journal_version: u64,
+) -> Result<(u64, &str, Decision), Parsed<'_>> {
+    match entry {
+        (
+            seq,
+            text,
+            Ok(journal::Versioned {
+                version,
+                recorded: Recorded::Decision(decision),
+            }),
+        ) if version == journal_version => Ok((seq, text, decision)),
+        other => Err(other),
+    }
+}
+
+fn same_entry(replayed: &Canonical, text: &str, seq: u64) -> Result<(), CoreError> {
+    if replayed.as_str() == text {
+        Ok(())
+    } else {
+        Err(journal::non_determinism(
+            seq,
+            REPLAY_PRODUCES_A_DIFFERENT_ENTRY,
+        ))
+    }
+}
+
 fn continues_as(replayed: &State, resume_version: u64) -> bool {
     let finished = matches!(status(replayed), Status::Completed | Status::Stopped);
     let journal_version = match replayed.kind() {
@@ -624,7 +671,7 @@ fn continues_as(replayed: &State, resume_version: u64) -> bool {
     resume_version < JOURNAL_V1 || journal_version >= JOURNAL_V1 || finished
 }
 
-fn begin(start: Start, secrets: Secrets) -> (RunKind, Step) {
+fn begin(start: Start, secrets: Secrets, recorded: Decisions<'_>) -> (RunKind, Step) {
     let members = start
         .agents_json
         .as_ref()
@@ -640,7 +687,7 @@ fn begin(start: Start, secrets: Secrets) -> (RunKind, Step) {
     };
     match start.body {
         StartBody::Agent(body) => {
-            let (started, step) = Started::begin(origin, *body, secrets);
+            let (started, step) = Started::begin(origin, *body, secrets, recorded);
             (RunKind::Agent(Box::new(started)), step)
         }
         StartBody::Workflow(body) => {
@@ -716,8 +763,14 @@ impl From<ModelResult> for Responded {
 }
 
 impl Started {
-    fn begin(origin: Origin, start: AgentStart, secrets: Secrets) -> (Started, Step) {
-        let mut step = StepBuilder::new(0, origin.version, origin.session.capture_content);
+    fn begin(
+        origin: Origin,
+        start: AgentStart,
+        secrets: Secrets,
+        recorded: Decisions<'_>,
+    ) -> (Started, Step) {
+        let mut step =
+            StepBuilder::new(0, origin.version, origin.session.capture_content, recorded);
         let run_started = step.entry(Entry::RunStarted {
             agent: &start.agent_json,
             agents: origin.agents_json.as_ref(),
@@ -777,8 +830,8 @@ impl Started {
         self.stream = session.stream;
     }
 
-    fn step(&self) -> StepBuilder {
-        StepBuilder::new(self.next_seq, self.version, self.capture_content)
+    fn step<'r>(&self, recorded: Decisions<'r>) -> StepBuilder<'r> {
+        StepBuilder::new(self.next_seq, self.version, self.capture_content, recorded)
     }
 
     fn managed(&self, field: &'static str) -> Result<&Managed, CoreError> {
@@ -983,8 +1036,8 @@ impl Started {
         };
     }
 
-    fn respond(&mut self, reply: Responded) -> Step {
-        let mut step = self.step();
+    fn respond(&mut self, reply: Responded, recorded: Decisions<'_>) -> Step {
+        let mut step = self.step(recorded);
         let message = Message::assistant(reply.parts, step.next_seq());
         let usage = self
             .managed
@@ -1310,8 +1363,8 @@ impl Started {
             && self.tree.child(effect).mode == Mode::Handoff
     }
 
-    fn hand_off(&mut self, slot: usize, effect: u64) -> Step {
-        let mut step = self.step();
+    fn hand_off(&mut self, slot: usize, effect: u64, recorded: Decisions<'_>) -> Step {
+        let mut step = self.step(recorded);
         step.entry(Entry::ChildCreated { effect });
         let to = self.tree.child(effect).run_id.clone();
         step.entry(Entry::HandedOff {
@@ -1322,8 +1375,8 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn fail(&mut self, failed: ModelFailure) -> Step {
-        let mut step = self.step();
+    fn fail(&mut self, failed: ModelFailure, recorded: Decisions<'_>) -> Step {
+        let mut step = self.step(recorded);
         step.entry(Entry::ModelFailed {
             effect: failed.effect,
             failure: &failed.failure,
@@ -1340,13 +1393,16 @@ impl Started {
             managed.overflows += 1;
         }
         let at = managed.position;
-        let next = policy::after_failure(
-            &managed.runtime.retry,
-            managed.runtime.chain.len(),
-            at,
-            &failed.failure,
-            failed.random,
-        );
+        let next = adopt::after_failure(step.recorded_ahead(), at, &managed.runtime)
+            .unwrap_or_else(|| {
+                policy::after_failure(
+                    &managed.runtime.retry,
+                    managed.runtime.chain.len(),
+                    at,
+                    &failed.failure,
+                    failed.random,
+                )
+            });
         self.phase = match next {
             Next::Retry { delay_ms } => {
                 let retry = Position {
@@ -1373,8 +1429,8 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn continue_from_chain_head(&mut self) -> Step {
-        let mut step = self.step();
+    fn continue_from_chain_head(&mut self, recorded: Decisions<'_>) -> Step {
+        let mut step = self.step(recorded);
         step.entry(Entry::RunContinued);
         self.phase = next_model_call(
             self.managed.as_deref_mut(),
@@ -1386,8 +1442,8 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn close(&mut self, close: Close) -> Step {
-        let mut step = self.step();
+    fn close(&mut self, close: Close, recorded: Decisions<'_>) -> Step {
+        let mut step = self.step(recorded);
         step.entry(Entry::CloseRequested {
             actor: close.actor.as_deref(),
         });
@@ -1395,8 +1451,13 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn record_tool_result(&mut self, slot: usize, result: ToolResult) -> Step {
-        let mut step = self.step();
+    fn record_tool_result(
+        &mut self,
+        slot: usize,
+        result: ToolResult,
+        recorded: Decisions<'_>,
+    ) -> Step {
+        let mut step = self.step(recorded);
         let returned = step.entry(Entry::ToolReturned {
             effect: result.effect,
             outcome: &result.outcome,
@@ -1409,8 +1470,13 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn stop_on_failed_redaction(&mut self, slot: usize, failed: &RedactionFailed) -> Step {
-        let mut step = self.step();
+    fn stop_on_failed_redaction(
+        &mut self,
+        slot: usize,
+        failed: &RedactionFailed,
+        recorded: Decisions<'_>,
+    ) -> Step {
+        let mut step = self.step(recorded);
         let slot = &self.slots_mut()[slot];
         step.entry(Entry::RedactionFailed {
             effect: failed.effect,
@@ -1422,8 +1488,13 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn record_approval(&mut self, slot: usize, approval: Approval) -> Step {
-        let mut step = self.step();
+    fn record_approval(
+        &mut self,
+        slot: usize,
+        approval: Approval,
+        recorded: Decisions<'_>,
+    ) -> Step {
+        let mut step = self.step(recorded);
         let decided = step.entry(Entry::ApprovalDecided {
             effect: approval.effect,
             approved: approval.approved,
@@ -1454,8 +1525,13 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn record_child_result(&mut self, child: usize, result: ChildResult) -> Step {
-        let mut step = self.step();
+    fn record_child_result(
+        &mut self,
+        child: usize,
+        result: ChildResult,
+        recorded: Decisions<'_>,
+    ) -> Step {
+        let mut step = self.step(recorded);
         let effect = result.effect;
         let status = result.outcome.status();
         let outcome = match result.outcome {
@@ -1556,7 +1632,13 @@ fn next_model_call(
     if let Some(reason) = policy::budget_stop(&managed.runtime.budgets, &managed.used()) {
         return stopped(step, reason, None);
     }
-    match managed.fit(history, at.model) {
+    let fit = match adopt::gate(step.recorded(), history) {
+        Some(Gate::TooLarge) => Fit::TooLarge,
+        Some(Gate::Trim(groups)) => Fit::Trimmed(history.trim_oldest_groups(groups)),
+        Some(Gate::Fits) => Fit::Fits,
+        None => managed.fit(history, at.model),
+    };
+    match fit {
         Fit::Fits => {}
         Fit::Trimmed(dropped) => {
             step.entry(Entry::HistoryTrimmed(dropped));

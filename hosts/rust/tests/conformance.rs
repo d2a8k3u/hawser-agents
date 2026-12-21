@@ -8,10 +8,10 @@ use hawser_agents_core::Run;
 use hawser_agents_host_rust::{
     Close, DriveError, GOVERNED_MODEL_RESULT_FIXTURE, GOVERNED_START_FIXTURE,
     GOVERNED_TOOL_RESULT_FIXTURE, HistorySetup, ModelEntry, NextInput, ProviderCodec, Reason,
-    Scenario, Suite, ToolCall, TreeDrive, bench_fixture, bless, check, child_start,
-    composition_goldens, conformance_dir, drive, drive_tree, fixture_tool, golden_path,
-    governance_golden_path, governed_step_model_result, is_golden, providers_golden_path, records,
-    tree_step, tree_tool_result, workflow_step,
+    Scenario, ScenarioError, Suite, ToolCall, TreeDrive, bench_fixture, bless, check, child_start,
+    composition_goldens, conformance_dir, drift_golden_path, drive, drive_tree, fixture_tool,
+    golden_path, governance_golden_path, governed_step_model_result, is_golden,
+    providers_golden_path, records, tree_step, tree_tool_result, workflow_step,
 };
 use serde_json::{Value, json};
 
@@ -844,6 +844,44 @@ fn bless_writes_core_providers_and_governance_goldens_idempotent() {
 }
 
 #[test]
+fn bless_writes_drift_goldens_idempotent() {
+    let scenarios = suite_scenarios(Suite::Drift);
+
+    let blessed = bless(&scenarios).unwrap_or_else(|refusals| panic!("{refusals:?}"));
+
+    let drift_goldens: Vec<_> = blessed
+        .iter()
+        .filter(|file| file.path.starts_with(Suite::Drift.golden_relative_dir()))
+        .collect();
+    assert_eq!(drift_goldens.len(), scenarios.len());
+    for file in drift_goldens {
+        let path = conformance_dir().join(&file.path);
+        let committed =
+            fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(file.contents, committed, "{}", file.path.display());
+    }
+}
+
+#[test]
+fn drift_goldens_start_with_the_pinned_run_started() {
+    for scenario in suite_scenarios(Suite::Drift) {
+        let name = &scenario.name;
+        let golden = fs::read_to_string(drift_golden_path(name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let golden: Vec<&str> = golden.lines().collect();
+        let start = serde_json::to_vec(&scenario.start).unwrap();
+        let pinned = ok_doc(&mut Run::new(), &start);
+        let mut recorded = scenario.clone();
+        recorded.start["agent"]["runtime"] = scenario.recorded_runtime.clone().unwrap();
+        let recorded =
+            drive(&recorded, fixture_tool).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        assert_eq!(json!(golden[0]), pinned["entries"][0], "{name}");
+        assert_eq!(golden[1..], recorded.journal[1..], "{name}");
+    }
+}
+
+#[test]
 fn records_reach_min_bytes_minimally() {
     let records = records(16_384);
     let record_bytes: Vec<usize> = records
@@ -888,13 +926,18 @@ fn every_scenario_has_goldens_and_every_golden_a_scenario() {
 
 #[test]
 fn goldens_are_one_entry_per_line_with_trailing_newline() {
-    let paths = [Suite::Core, Suite::Providers, Suite::Governance]
-        .into_iter()
-        .flat_map(|suite| {
-            names(suite)
-                .into_iter()
-                .map(move |name| conformance_dir().join(suite.golden_relative_path(&name)))
-        });
+    let paths = [
+        Suite::Core,
+        Suite::Providers,
+        Suite::Governance,
+        Suite::Drift,
+    ]
+    .into_iter()
+    .flat_map(|suite| {
+        names(suite)
+            .into_iter()
+            .map(move |name| conformance_dir().join(suite.golden_relative_path(&name)))
+    });
     for path in paths {
         let name = path.display();
         let golden = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -1288,6 +1331,58 @@ fn providers_scenario_parse_rejects_unknown_and_both_bodies() {
         };
 
         assert!(error.to_string().contains(problem), "{case}: {error}");
+    }
+}
+
+fn drift_scenario_text(edit: impl FnOnce(&mut Value)) -> String {
+    let mut scenario = json!({
+        "start": {"type": "start", "v": 1, "run_id": "r", "tenant": "acme", "agent": {"name": "a", "model": "gpt-5.5", "instructions": "", "tools": [], "runtime": {"retry": {"base_ms": 100}}}, "input": "hi"},
+        "recorded_runtime": {"retry": {"base_ms": 1000}},
+        "model": [{"content": [{"type": "text", "text": "hi"}]}],
+        "random": 7,
+        "now_ms": 9,
+        "expect": {"status": "completed", "output": "hi", "tool_invocations": {}},
+    });
+    edit(&mut scenario);
+    scenario.to_string()
+}
+
+#[test]
+fn drift_scenario_requires_recorded_runtime_and_other_suites_refuse_it() {
+    type Parse = fn(&str, &str) -> Result<Scenario, ScenarioError>;
+    let parsed = Scenario::parse_drift("valid", &drift_scenario_text(|_| {}))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    assert_eq!(
+        parsed.recorded_runtime,
+        Some(json!({"retry": {"base_ms": 1000}}))
+    );
+
+    let cases: [(Parse, String, &str); 3] = [
+        (
+            Scenario::parse_drift,
+            drift_scenario_text(|scenario| {
+                scenario.as_object_mut().unwrap().remove("recorded_runtime");
+            }),
+            "scenario.recorded_runtime is required",
+        ),
+        (
+            Scenario::parse_drift,
+            drift_scenario_text(|scenario| scenario["recorded_runtime"] = json!([])),
+            "recorded_runtime must be an object",
+        ),
+        (
+            Scenario::parse_providers,
+            providers_scenario_text(|scenario| scenario["recorded_runtime"] = json!({})),
+            "scenario.recorded_runtime is not a known field",
+        ),
+    ];
+    for (parse, text, problem) in cases {
+        let Err(error) = parse("invalid", &text) else {
+            panic!("{problem}: accepted");
+        };
+
+        assert!(error.to_string().contains(problem), "{problem}: {error}");
     }
 }
 
