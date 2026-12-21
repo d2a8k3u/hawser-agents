@@ -1629,16 +1629,14 @@ fn next_model_call(
             stream: None,
         };
     };
-    let fit = match adopt::gate(step.recorded(), history, &managed.runtime.budgets) {
-        Some(Gate::Stop(reason)) => return stopped(step, reason, None),
+    if let Some(reason) = policy::budget_stop(&managed.runtime.budgets, &managed.used()) {
+        return stopped(step, reason, None);
+    }
+    let fit = match adopt::gate(step.recorded(), history) {
+        Some(Gate::TooLarge) => Fit::TooLarge,
         Some(Gate::Trim(groups)) => Fit::Trimmed(history.trim_oldest_groups(groups)),
         Some(Gate::Fits) => Fit::Fits,
-        None => {
-            if let Some(reason) = policy::budget_stop(&managed.runtime.budgets, &managed.used()) {
-                return stopped(step, reason, None);
-            }
-            managed.fit(history, at.model)
-        }
+        None => managed.fit(history, at.model),
     };
     match fit {
         Fit::Fits => {}

@@ -143,6 +143,31 @@
     "error": ["non_determinism", 4]
   },
   {
+    "golden": "providers/budget_steps",
+    "replace": {"5": "{\"attempt\":0,\"model\":\"gpt-5.5\",\"seq\":5,\"type\":\"model_called\",\"v\":0}"},
+    "error": ["non_determinism", 5]
+  },
+  {
+    "golden": "providers/budget_steps",
+    "replace": {"5": "{\"reason\":\"context_too_large\",\"seq\":5,\"type\":\"run_stopped\",\"v\":0}"},
+    "error": ["non_determinism", 5]
+  },
+  {
+    "golden": "providers/context_too_large",
+    "replace": {"1": "{\"reason\":\"budget_steps\",\"seq\":1,\"type\":\"run_stopped\",\"v\":0}"},
+    "error": ["non_determinism", 1]
+  },
+  {
+    "golden": "providers/context_too_large",
+    "replace": {"1": "{\"reason\":\"budget_model_calls\",\"seq\":1,\"type\":\"run_stopped\",\"v\":0}"},
+    "error": ["non_determinism", 1]
+  },
+  {
+    "golden": "drift/trim",
+    "replace": {"9": "{\"attempt\":0,\"model\":\"claude-haiku-4-5\",\"seq\":9,\"type\":\"model_called\",\"v\":1}", "10": "{\"dropped\":2,\"from_seq\":2,\"seq\":10,\"to_seq\":4,\"type\":\"history_trimmed\",\"v\":1}"},
+    "error": ["non_determinism", 10]
+  },
+  {
     "golden": "drift/retry",
     "replace": {"3": "{\"attempt\":1,\"delay_ms\":500,\"model\":\"gpt-5.5\",\"seq\":3,\"type\":\"model_called\",\"v\":99}"},
     "error": ["invalid_journal", 3]

@@ -13,6 +13,8 @@ const TAMPER_TABLE: &str = "drift/tamper.json";
 const SWAP_SEQS: usize = 2;
 const BUDGET_SCENARIO_PREFIX: &str = "budget_";
 const INVALID_JOURNAL: &str = "invalid_journal";
+const BUDGET_STOP_REASONS: [&str; 3] = ["budget_steps", "budget_model_calls", "budget_tokens"];
+const CONTEXT_STOP_REASON: &str = "context_too_large";
 
 const DECISION_TYPES: [&str; 13] = [
     "model_called",
@@ -323,6 +325,13 @@ fn unknown_reason(mutation: &Mutation, entry_type: &str, known: &BTreeSet<String
             .is_some_and(|reason| !known.contains(reason))
 }
 
+fn is_budget_stop(entry: &Value) -> bool {
+    entry["type"] == "run_stopped"
+        && entry["reason"]
+            .as_str()
+            .is_some_and(|reason| BUDGET_STOP_REASONS.contains(&reason))
+}
+
 fn exceeds(value: Option<u64>, limit: Option<u64>) -> bool {
     matches!((value, limit), (Some(value), Some(limit)) if value > limit)
 }
@@ -347,7 +356,21 @@ fn tamper_table_covers_every_decision_type_and_mutation_kind() {
         .into_iter()
         .filter(|kind| !covered_kinds.contains(kind))
         .collect();
-    let bounds: [Bound<'_>; 16] = [
+    let bounds: [Bound<'_>; 20] = [
+        ("model_called after a budget is spent", &|m| {
+            is_budget_stop(&m.before) && m.after["type"] == "model_called"
+        }),
+        (
+            "run_stopped context_too_large after a budget is spent",
+            &|m| is_budget_stop(&m.before) && m.after["reason"] == CONTEXT_STOP_REASON,
+        ),
+        (
+            "run_stopped budget reason in place of context_too_large",
+            &|m| m.before["reason"] == CONTEXT_STOP_REASON && is_budget_stop(&m.after),
+        ),
+        ("history_trimmed and model_called swapped", &|m| {
+            m.swap && m.before["type"] == "history_trimmed" && m.after["type"] == "model_called"
+        }),
         ("history_trimmed dropped shrunk", &|m| {
             m.rewrites("history_trimmed")
                 && exceeds(m.before_number("dropped"), m.after_number("dropped"))

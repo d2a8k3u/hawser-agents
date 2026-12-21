@@ -1,24 +1,18 @@
 use crate::history::History;
 use crate::journal::Decision;
 use crate::policy::{Next, Position, StopReason};
-use crate::runtime::{Budgets, Runtime};
+use crate::runtime::Runtime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gate {
-    Stop(StopReason),
+    TooLarge,
     Trim(usize),
     Fits,
 }
 
-pub(crate) fn gate(
-    recorded: Option<&Decision>,
-    history: &History,
-    budgets: &Budgets,
-) -> Option<Gate> {
+pub(crate) fn gate(recorded: Option<&Decision>, history: &History) -> Option<Gate> {
     match recorded? {
-        Decision::Stopped(reason) => {
-            gate_can_stop_for(*reason, budgets).then_some(Gate::Stop(*reason))
-        }
+        Decision::Stopped(StopReason::ContextTooLarge) => Some(Gate::TooLarge),
         Decision::HistoryTrimmed {
             dropped,
             from_seq,
@@ -27,22 +21,7 @@ pub(crate) fn gate(
             .recorded_trim(*dropped, *from_seq, *to_seq)
             .map(Gate::Trim),
         Decision::ModelCalled { .. } => Some(Gate::Fits),
-        Decision::Suspended(_) | Decision::Other => None,
-    }
-}
-
-fn gate_can_stop_for(reason: StopReason, budgets: &Budgets) -> bool {
-    match reason {
-        StopReason::BudgetSteps | StopReason::BudgetModelCalls | StopReason::ContextTooLarge => {
-            true
-        }
-        StopReason::BudgetTokens => budgets.tokens.is_some(),
-        StopReason::BudgetToolCalls
-        | StopReason::OutputTruncated
-        | StopReason::Closed
-        | StopReason::RedactionFailed
-        | StopReason::HandoffLimit
-        | StopReason::StepFailed => false,
+        Decision::Stopped(_) | Decision::Suspended(_) | Decision::Other => None,
     }
 }
 
@@ -114,15 +93,11 @@ mod tests {
     const SECOND_MODEL: &str = "m1";
     const CAP_MS: u64 = 30_000;
     const MAX_RETRIES: u64 = 3;
-    const BUDGETS_WITHOUT_TOKENS: Budgets = Budgets {
+    const BUDGETS: Budgets = Budgets {
         model_calls: 50,
         steps: 25,
         tool_calls_per_tool: 10,
         tokens: None,
-    };
-    const BUDGETS_WITH_TOKENS: Budgets = Budgets {
-        tokens: Some(1_000),
-        ..BUDGETS_WITHOUT_TOKENS
     };
 
     fn chain_entry(model: &str) -> ChainEntry {
@@ -137,7 +112,7 @@ mod tests {
 
     fn runtime() -> Runtime {
         Runtime {
-            budgets: BUDGETS_WITHOUT_TOKENS,
+            budgets: BUDGETS,
             chain: vec![chain_entry(FIRST_MODEL), chain_entry(SECOND_MODEL)],
             retry: Retry {
                 base_ms: 500,
@@ -292,49 +267,18 @@ mod tests {
     }
 
     #[test]
-    fn gate_adopts_budget_and_context_stops_the_pinned_runtime_can_reach() {
+    fn gate_adopts_context_decisions_and_leaves_budget_stops_to_the_live_counters() {
         let stopped = |reason| Some(Decision::Stopped(reason));
         let cases = [
             (
-                "steps",
-                stopped(StopReason::BudgetSteps),
-                BUDGETS_WITHOUT_TOKENS,
-                Some(Gate::Stop(StopReason::BudgetSteps)),
-            ),
-            (
-                "model calls",
-                stopped(StopReason::BudgetModelCalls),
-                BUDGETS_WITHOUT_TOKENS,
-                Some(Gate::Stop(StopReason::BudgetModelCalls)),
-            ),
-            (
                 "context too large",
                 stopped(StopReason::ContextTooLarge),
-                BUDGETS_WITHOUT_TOKENS,
-                Some(Gate::Stop(StopReason::ContextTooLarge)),
+                Some(Gate::TooLarge),
             ),
-            (
-                "tokens without a token budget",
-                stopped(StopReason::BudgetTokens),
-                BUDGETS_WITHOUT_TOKENS,
-                None,
-            ),
-            (
-                "tokens with a token budget",
-                stopped(StopReason::BudgetTokens),
-                BUDGETS_WITH_TOKENS,
-                Some(Gate::Stop(StopReason::BudgetTokens)),
-            ),
-            (
-                "a stop the gate never makes",
-                stopped(StopReason::Closed),
-                BUDGETS_WITH_TOKENS,
-                None,
-            ),
+            ("budget stop", stopped(StopReason::BudgetSteps), None),
             (
                 "model called",
                 Some(called(0, None, FIRST_MODEL)),
-                BUDGETS_WITHOUT_TOKENS,
                 Some(Gate::Fits),
             ),
             (
@@ -344,7 +288,6 @@ mod tests {
                     from_seq: Some(2),
                     to_seq: Some(2),
                 }),
-                BUDGETS_WITHOUT_TOKENS,
                 Some(Gate::Trim(1)),
             ),
             (
@@ -354,15 +297,14 @@ mod tests {
                     from_seq: Some(3),
                     to_seq: Some(3),
                 }),
-                BUDGETS_WITHOUT_TOKENS,
                 None,
             ),
-            ("nothing recorded", None, BUDGETS_WITHOUT_TOKENS, None),
+            ("nothing recorded", None, None),
         ];
 
-        for (case, recorded, budgets, adopted) in cases {
+        for (case, recorded, adopted) in cases {
             assert_eq!(
-                gate(recorded.as_ref(), &one_droppable_group(), &budgets),
+                gate(recorded.as_ref(), &one_droppable_group()),
                 adopted,
                 "{case}"
             );

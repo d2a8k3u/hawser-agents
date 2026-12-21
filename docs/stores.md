@@ -87,13 +87,13 @@ After a crash, call `resume(run_id)` on an `Agent` that has the same tools and t
 
 ### Upgrade the SDK
 
-Unfinished runs of an earlier release resume on a newer one. Replay still compares every entry with the journal byte for byte, but for model calls the journal decides: a retry, its delay, a fallback to the next model, a history trim, a budget stop and a context-too-large stop that the journal records are repeated as recorded, within the retry policy, model chain and budgets the run started with (they are stored in the journal). Decisions the journal does not hold yet, because the run was interrupted before them, are made by the release that resumes it.
+Unfinished runs of an earlier release resume on a newer one. Replay still compares every entry with the journal byte for byte, but for model calls the journal decides: a retry, its delay, a fallback to the next model, a history trim and a context-too-large stop that the journal records are repeated as recorded, within the retry policy and model chain the run started with (they are stored in the journal). A release that encodes requests differently, and so measures their size differently, still resumes the run, because the trims and context stops come from the journal. Budget stops are worked out again from the budgets the run started with and the usage the journal records. Decisions the journal does not hold yet, because the run was interrupted before them, are made by the release that resumes it.
 
 These still stop a resume with `JournalError`:
 
 - Changed inputs, or journal entries with a different shape, order or encoding.
 - A release that changes permission verdicts, tool or hand-off limits, how child runs are admitted, or the logic of a `Workflow`.
-- A journal entry with a value outside what the run started with, such as a retry past `max_retries`, a delay above the retry `cap_ms` or a model that is not in the chain.
+- A journal entry with a value outside what the run started with, such as a retry past `max_retries`, a delay above the retry `cap_ms`, a model that is not in the chain, a model call after a budget is spent or a budget stop before it is.
 - A journal with a newer journal version than the release knows, and a journal that a newer release wrote, read by an older release.
 - An unfinished run with journal version 0, which raises `JournalIncompatible`.
 
