@@ -512,6 +512,28 @@ fn resume_adopts_the_gate_decision_the_journal_recorded() {
     assert_eq!(parsed(&trimmed)["ok"]["effects"][0]["seq"], 2, "{trimmed}");
 }
 
+const RETRY_MODEL_CALL: usize = 3;
+
+#[test]
+fn resume_adopts_the_retry_delay_the_journal_recorded() {
+    let timed_out = json!({"type": "model_result", "effect": 1, "failure": "timeout", "random": 0});
+    let mut journal = record(&[managed_start(), timed_out]).journal;
+    let mut retry = parsed(&journal[RETRY_MODEL_CALL]);
+    let delay_ms = retry["delay_ms"].as_u64().unwrap();
+    retry["delay_ms"] = json!(delay_ms + 1);
+    journal[RETRY_MODEL_CALL] = retry.to_string();
+
+    let resumed = resume(&mut Run::new(), &journal);
+
+    assert_eq!(entries(&resumed), Vec::<String>::new(), "{resumed}");
+    assert_eq!(status(&resumed), "running");
+    assert_eq!(
+        parsed(&resumed)["ok"]["effects"][0]["seq"],
+        json!(RETRY_MODEL_CALL),
+        "{resumed}"
+    );
+}
+
 #[test]
 fn failed_resume_leaves_run_fresh() {
     let valid = record(&three_tool_calls()).journal;
