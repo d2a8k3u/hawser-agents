@@ -493,7 +493,7 @@ fn resume_adopts_the_gate_decision_the_journal_recorded() {
             model_called,
             1,
             "run_stopped",
-            json!({"reason": "budget_steps"}),
+            json!({"reason": "context_too_large"}),
         ),
     ];
     let trimmed_at_the_gate = vec![
