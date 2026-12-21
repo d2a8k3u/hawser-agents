@@ -95,17 +95,17 @@ In TypeScript, each options object has an exported type, such as `AgentOptions`,
 
 ### Many runs in one Python process
 
-With about 1000 concurrent runs in one process, CPython's full garbage collections paused the event loop for 67 to 75 ms, 6 to 8 times in about 15 seconds (SDK benchmark, CPython 3.11). Every run waits out each pause. Once your process has started, freeze the objects it holds and raise the collection thresholds:
+With about 1000 concurrent runs in one process and a young-generation threshold of 50,000, CPython's young-generation collections paused the event loop for 21 to 50 ms, 8 times in about 14 seconds (SDK benchmark, CPython 3.11). Every run waits out each pause. If your process handles bursts of many concurrent runs, freeze the objects it holds once it has started and set these thresholds:
 
 ```python
 import gc
 
 gc.collect()
 gc.freeze()
-gc.set_threshold(50_000, 20, 100)
+gc.set_threshold(5000, 1000, 1000)
 ```
 
-Higher thresholds let more garbage build up between collections, so check the process's memory after you raise them.
+In the same benchmark the pauses then stayed at about 6 ms at most. Keep the default thresholds for other workloads. With these thresholds the older generations are collected rarely, so cyclic garbage stays in memory longer: check the process's memory after you set them.
 
 ## Run results
 

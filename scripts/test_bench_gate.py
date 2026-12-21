@@ -15,6 +15,12 @@ UNCAUGHT_EXCEPTION = 1
 GATE_PASSED = 0
 GATE_OVER_BUDGET = 1
 GATE_BENCH_ERROR = 4
+GATE_INVALID_CONFIGURATION = 2
+GATE_NOT_IDLE = 3
+LOADAVG_VAR = "FAKE_LOADAVG"
+CPUS_VAR = "FAKE_CPUS"
+QUIET_MACOS_LOADAVG = "{ 0.50 0.50 0.50 }"
+DEFAULT_CPUS = "14"
 SUCCEEDING_COMMANDS = ("cargo", "npm")
 PG_DSN_VAR = "HAWSER_AGENTS_PG_DSN"
 UNREACHABLE_DSN = "postgresql://postgres@127.0.0.1:1/postgres"
@@ -59,6 +65,14 @@ def fake_bin(tmp_path: Path) -> Path:
     record_dsn = record_dsn_body(tmp_path / DSN_LOG)
     fake_command(tmp_path, "uv", f'[ "$1" != run ] || {record_dsn}')
     fake_command(tmp_path, "node", f'{record_dsn}\nexit "$FAKE_NODE_EXIT"')
+    fake_command(
+        tmp_path,
+        "sysctl",
+        f"quiet='{QUIET_MACOS_LOADAVG}'\nprintf '%s\\n' \"${{{LOADAVG_VAR}:-$quiet}}\"",
+    )
+    fake_command(
+        tmp_path, "getconf", f"printf '%s\\n' \"${{{CPUS_VAR}:-{DEFAULT_CPUS}}}\""
+    )
     return tmp_path
 
 
@@ -171,3 +185,38 @@ def test_gate_fails_as_a_bench_error_when_its_postgres_does_not_start(
     assert gate.returncode == GATE_BENCH_ERROR, gate.stderr
     assert "bench-gate: bench postgres did not start" in gate.stderr
     assert not (fake_bin / DSN_LOG).exists()
+
+
+def test_busy_host_voids_the_round_instead_of_failing_it(fake_bin: Path) -> None:
+    gate = run_gate(
+        fake_bin, BENCH_OVER_BUDGET, {LOADAVG_VAR: "2.81 2.81 2.81 3/512 4242"}
+    )
+
+    assert gate.returncode == GATE_NOT_IDLE, gate.stderr
+    assert "host load above 0.2 per cpu" in gate.stdout
+    assert "no idle attempt" in gate.stderr
+    assert "over budget" not in gate.stderr
+
+
+def test_host_load_at_the_limit_is_idle(fake_bin: Path) -> None:
+    gate = run_gate(
+        fake_bin, BENCH_PASSED, {LOADAVG_VAR: "{ 2.00 9.00 9.00 }", CPUS_VAR: "10"}
+    )
+
+    assert gate.returncode == GATE_PASSED, gate.stderr
+    assert "host load before python load: 2.00 (max 2 for 10 cpus)" in gate.stdout
+
+
+@pytest.mark.parametrize(
+    "unreadable_probe",
+    [{LOADAVG_VAR: "unknown"}, {CPUS_VAR: "0"}],
+    ids=["load", "cpus"],
+)
+def test_unreadable_host_load_is_an_invalid_configuration(
+    fake_bin: Path, unreadable_probe: dict[str, str]
+) -> None:
+    gate = run_gate(fake_bin, BENCH_PASSED, unreadable_probe)
+
+    assert gate.returncode == GATE_INVALID_CONFIGURATION, gate.stderr
+    assert "bench-gate: cannot read the host load per cpu" in gate.stderr
+    assert "== round 1 pass" not in gate.stdout

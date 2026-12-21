@@ -14,12 +14,13 @@ readonly BENCH_TIMEOUT_S=600
 readonly DOCKER_TIMEOUT_S=60
 readonly PG_START_TIMEOUT_S=180
 readonly IDLE_FOREIGN_CPU_PCT_MAX=50
+readonly IDLE_LOAD_PER_CPU_MAX=0.2
 readonly ATTEMPTS_PER_ROUND=3
 readonly OWN_CONTAINER_PREFIX="hawser-agents"
 readonly LOAD_MEASUREMENTS="append_latency,append_throughput"
 
 readonly BENCH_OVER_BUDGET=3
-readonly REQUIRED_COMMANDS=(timeout docker cargo uv npm node awk)
+readonly REQUIRED_COMMANDS=(timeout docker cargo uv npm node awk getconf)
 
 readonly EXIT_OVER_BUDGET=1
 readonly EXIT_INVALID_CONFIGURATION=2
@@ -51,6 +52,29 @@ check_idle() {
     cpu_pct="$(foreign_container_cpu_pct)"
     printf 'foreign container cpu %s: %s%%\n' "$label" "$cpu_pct"
     if ! awk -v pct="$cpu_pct" -v max="$IDLE_FOREIGN_CPU_PCT_MAX" 'BEGIN { exit !(pct <= max) }'; then
+        round_idle=0
+    fi
+}
+
+one_minute_load_average() {
+    load_average | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+)?$/) { print $i; exit } }'
+}
+
+host_load_unreadable() {
+    printf 'bench-gate: cannot read the host load per cpu\n' >&2
+    exit "$EXIT_INVALID_CONFIGURATION"
+}
+
+check_host_load() {
+    local load cpus
+    load="$(one_minute_load_average)" || load=""
+    cpus="$(getconf _NPROCESSORS_ONLN)" || cpus=""
+    [[ -n "$load" && "$cpus" =~ ^[1-9][0-9]*$ ]] || host_load_unreadable
+    if ! awk -v load="$load" -v cpus="$cpus" -v per_cpu_max="$IDLE_LOAD_PER_CPU_MAX" 'BEGIN {
+        limit = per_cpu_max * cpus
+        print "host load before python load: " load " (max " limit " for " cpus " cpus)"
+        exit !(load <= limit)
+    }'; then
         round_idle=0
     fi
 }
@@ -106,6 +130,7 @@ run_round() {
     run_bench python "$PY_SDK" uv run --no-sync python bench.py
     run_bench typescript "$TS_SDK" node bench.ts
     check_idle "before python load"
+    check_host_load
     run_bench python-load "$PY_SDK" uv run --no-sync python bench_sdk.py --only "$LOAD_MEASUREMENTS"
     check_idle "between loads"
     run_bench typescript-load "$TS_SDK" node --expose-gc bench-sdk.ts --only "$LOAD_MEASUREMENTS"
@@ -134,8 +159,8 @@ main() {
             if ((round_idle)); then
                 break
             fi
-            printf 'round %s attempt %s void: foreign containers above %s%% cpu\n' \
-                "$round" "$attempt" "$IDLE_FOREIGN_CPU_PCT_MAX"
+            printf 'round %s attempt %s void: foreign containers above %s%% cpu or host load above %s per cpu\n' \
+                "$round" "$attempt" "$IDLE_FOREIGN_CPU_PCT_MAX" "$IDLE_LOAD_PER_CPU_MAX"
         done
         verdict="$(round_verdict)"
         printf '== round %s %s\n' "$round" "$verdict"
