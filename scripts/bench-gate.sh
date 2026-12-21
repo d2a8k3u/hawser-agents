@@ -15,6 +15,7 @@ readonly DOCKER_TIMEOUT_S=60
 readonly PG_START_TIMEOUT_S=180
 readonly IDLE_FOREIGN_CPU_PCT_MAX=50
 readonly IDLE_LOAD_PER_CPU_MAX=0.2
+readonly HOST_LOAD_ABOVE_LIMIT=1
 readonly ATTEMPTS_PER_ROUND=3
 readonly OWN_CONTAINER_PREFIX="hawser-agents"
 readonly LOAD_MEASUREMENTS="append_latency,append_throughput"
@@ -66,17 +67,20 @@ host_load_unreadable() {
 }
 
 check_host_load() {
-    local load cpus
+    local load cpus verdict=0
     load="$(one_minute_load_average)" || load=""
     cpus="$(getconf _NPROCESSORS_ONLN)" || cpus=""
     [[ -n "$load" && "$cpus" =~ ^[1-9][0-9]*$ ]] || host_load_unreadable
-    if ! awk -v load="$load" -v cpus="$cpus" -v per_cpu_max="$IDLE_LOAD_PER_CPU_MAX" 'BEGIN {
+    awk -v host_load="$load" -v cpus="$cpus" -v per_cpu_max="$IDLE_LOAD_PER_CPU_MAX" 'BEGIN {
         limit = per_cpu_max * cpus
-        print "host load before python load: " load " (max " limit " for " cpus " cpus)"
-        exit !(load <= limit)
-    }'; then
-        round_idle=0
-    fi
+        print "host load before python load: " host_load " (max " limit " for " cpus " cpus)"
+        exit !(host_load <= limit)
+    }' || verdict=$?
+    case "$verdict" in
+        0) ;;
+        "$HOST_LOAD_ABOVE_LIMIT") round_idle=0 ;;
+        *) host_load_unreadable ;;
+    esac
 }
 
 run_bench() {

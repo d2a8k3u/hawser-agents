@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import subprocess
 from collections.abc import Mapping
@@ -31,6 +32,9 @@ DOCKER_LOG = "docker.log"
 DSN_LOG = "dsn.log"
 REMOVE_FAILS_AFTER_RUN_VAR = "FAKE_DOCKER_RM_FAILS_AFTER_RUN"
 RUN_EXIT_VAR = "FAKE_DOCKER_RUN_EXIT"
+AWK_FAILS_ON_VAR = "FAKE_AWK_FAILS_ON"
+HOST_LOAD_CHECK_PROGRAM = "host load before python load"
+AWK_FATAL_EXIT = 2
 
 
 def fake_command(directory: Path, name: str, body: str) -> None:
@@ -50,6 +54,19 @@ case "$1" in
         fi
         ;;
 esac"""
+
+
+def failing_awk_body(real_awk: str) -> str:
+    return f"""if [ -n "${{{AWK_FAILS_ON_VAR}:-}}" ]; then
+    case "$*" in
+        *"${{{AWK_FAILS_ON_VAR}}}"*)
+            echo "awk: fatal: simulated failure" >&2
+            exit {AWK_FATAL_EXIT}
+            ;;
+    esac
+fi
+exec "{real_awk}" "$@"
+"""
 
 
 def record_dsn_body(dsn_log: Path) -> str:
@@ -73,6 +90,9 @@ def fake_bin(tmp_path: Path) -> Path:
     fake_command(
         tmp_path, "getconf", f"printf '%s\\n' \"${{{CPUS_VAR}:-{DEFAULT_CPUS}}}\""
     )
+    real_awk = shutil.which("awk")
+    assert real_awk is not None
+    fake_command(tmp_path, "awk", failing_awk_body(real_awk))
     return tmp_path
 
 
@@ -209,8 +229,12 @@ def test_host_load_at_the_limit_is_idle(fake_bin: Path) -> None:
 
 @pytest.mark.parametrize(
     "unreadable_probe",
-    [{LOADAVG_VAR: "unknown"}, {CPUS_VAR: "0"}],
-    ids=["load", "cpus"],
+    [
+        {LOADAVG_VAR: "unknown"},
+        {CPUS_VAR: "0"},
+        {AWK_FAILS_ON_VAR: HOST_LOAD_CHECK_PROGRAM},
+    ],
+    ids=["load", "cpus", "failing-awk"],
 )
 def test_unreadable_host_load_is_an_invalid_configuration(
     fake_bin: Path, unreadable_probe: dict[str, str]
