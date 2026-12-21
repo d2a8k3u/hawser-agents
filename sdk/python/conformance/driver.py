@@ -32,6 +32,8 @@ GOVERNANCE_DIR = CONFORMANCE_DIR / "governance"
 GOVERNANCE_SCENARIO_NAMES = scenario_names(GOVERNANCE_DIR)
 COMPOSITION_DIR = CONFORMANCE_DIR / "composition"
 COMPOSITION_SCENARIO_NAMES = scenario_names(COMPOSITION_DIR)
+DRIFT_DIR = CONFORMANCE_DIR / "drift"
+DRIFT_SCENARIO_NAMES = scenario_names(DRIFT_DIR)
 RUN_GOLDEN_SUFFIX = ".jsonl"
 
 COMPLETED = "completed"
@@ -60,6 +62,7 @@ COMPOSITION_SCENARIO_FIELDS = GOVERNANCE_SCENARIO_FIELDS | {
     "crash_after_entries",
     "memory",
 }
+DRIFT_SCENARIO_FIELDS = GOVERNANCE_SCENARIO_FIELDS | {"recorded_runtime"}
 MEMORY_FIELDS = frozenset({"hits"})
 MEMORY_HIT_FIELDS = frozenset({"id", "metadata", "score", "text"})
 APPROVAL_FIELDS = frozenset({"approved", "reason"})
@@ -218,6 +221,11 @@ class Scenario:
         return cls.parse_composition(name, path.read_text(encoding="utf-8"))
 
     @classmethod
+    def load_drift(cls, name: str) -> "Scenario":
+        path = DRIFT_DIR / "scenarios" / f"{name}.json"
+        return cls.parse_drift(name, path.read_text(encoding="utf-8"))
+
+    @classmethod
     def parse(cls, name: str, text: str) -> "Scenario":
         root = _object(json.loads(text), name)
         _only_fields(root, SCENARIO_FIELDS, name)
@@ -250,6 +258,17 @@ class Scenario:
     def parse_governance(cls, name: str, text: str) -> "Scenario":
         root = _object(json.loads(text), name)
         _only_fields(root, GOVERNANCE_SCENARIO_FIELDS, name)
+        return cls._journal_version_1(name, root)
+
+    @classmethod
+    def parse_drift(cls, name: str, text: str) -> "Scenario":
+        root = _object(json.loads(text), name)
+        _only_fields(root, DRIFT_SCENARIO_FIELDS, name)
+        _object(_required(root, "recorded_runtime", name), f"{name}.recorded_runtime")
+        return cls._journal_version_1(name, root)
+
+    @classmethod
+    def _journal_version_1(cls, name: str, root: dict[str, object]) -> "Scenario":
         _journal_version(root, JOURNAL_VERSION_1, name)
         return cls._from_root(
             name,
@@ -349,6 +368,10 @@ def providers_golden_path(name: str) -> Path:
 
 def governance_golden_path(name: str) -> Path:
     return GOVERNANCE_DIR / "golden" / f"{name}.jsonl"
+
+
+def drift_golden_path(name: str) -> Path:
+    return DRIFT_DIR / "golden" / f"{name}.jsonl"
 
 
 def composition_golden_dir(name: str) -> Path:

@@ -6,6 +6,7 @@ import pytest
 
 from conformance.driver import (
     COMPOSITION_SCENARIO_NAMES,
+    DRIFT_SCENARIO_NAMES,
     GOVERNANCE_SCENARIO_NAMES,
     PROVIDER_SCENARIO_NAMES,
     SCENARIO_NAMES,
@@ -13,6 +14,7 @@ from conformance.driver import (
     Scenario,
     ToolCall,
     composition_goldens,
+    drift_golden_path,
     drive_resumed,
     drive_scenario,
     drive_tree,
@@ -89,6 +91,23 @@ def test_governance_replay_every_prefix(name: str) -> None:
         drive = asyncio.run(drive_resumed(scenario, golden[:prefix_len]))
 
         assert drive.journal == golden, f"{name}[:{prefix_len}]"
+
+
+@pytest.mark.parametrize("name", DRIFT_SCENARIO_NAMES)
+def test_drift_replay_every_prefix(name: str) -> None:
+    scenario = Scenario.load_drift(name)
+    golden = drift_golden_path(name).read_text(encoding="utf-8").splitlines()
+
+    for prefix_len in range(1, len(golden) + 1):
+        at = f"drift/{name}[:{prefix_len}]"
+        drive = asyncio.run(drive_resumed(scenario, golden[:prefix_len]))
+
+        assert drive.journal[:prefix_len] == golden[:prefix_len], at
+        assert drive.status == scenario.expect.status, at
+        assert drive.output() == scenario.expect.output, at
+        assert drive.reason() == scenario.expect.reason, at
+        if prefix_len == len(golden):
+            assert drive.journal == golden, at
 
 
 @pytest.mark.parametrize("name", COMPOSITION_SCENARIO_NAMES)
