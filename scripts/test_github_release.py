@@ -85,3 +85,13 @@ def test_missing_notes_makes_no_gh_call(
     assert exit_code == 1
     assert "CHANGELOG.md has no notes for 9.9.9" in capsys.readouterr().err
     assert gh_calls(fake_bin) == []
+
+
+def test_tag_without_v_makes_no_gh_call(
+    fake_bin: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = main(["--tag", "0.1.2"])
+
+    assert exit_code == 1
+    assert "'0.1.2'" in capsys.readouterr().err
+    assert gh_calls(fake_bin) == []
