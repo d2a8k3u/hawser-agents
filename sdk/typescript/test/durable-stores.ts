@@ -7,7 +7,7 @@ import pg from "pg";
 import { PostgresStore } from "../src/stores/postgres.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
 import { openJournalDatabase } from "../src/stores/sqlite-journal.ts";
-import type { Store } from "../src/stores/store.ts";
+import type { Store, StoreOptions } from "../src/stores/store.ts";
 import { createTestDatabase } from "./pg.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
 
@@ -26,10 +26,15 @@ export type SqliteStoreUnderTest = StoreUnderTest & {
   readonly file: string;
 };
 
-export function sqliteStore(t: TestContext): SqliteStoreUnderTest {
+export type PostgresStoreUnderTest = StoreUnderTest & {
+  readonly store: PostgresStore;
+  readonly pool: pg.Pool;
+};
+
+export function sqliteStore(t: TestContext, options: StoreOptions = {}): SqliteStoreUnderTest {
   const directory = temporaryDirectory(t);
   const file = join(directory, JOURNAL_FILE);
-  const store = new SqliteStore(file);
+  const store = new SqliteStore(file, options);
   return {
     kind: "sqlite",
     store,
@@ -49,20 +54,21 @@ export function sqliteStore(t: TestContext): SqliteStoreUnderTest {
   };
 }
 
-export async function postgresStore(t: TestContext): Promise<StoreUnderTest> {
+export async function postgresStore(t: TestContext, options: StoreOptions = {}): Promise<PostgresStoreUnderTest> {
   const database = await createTestDatabase();
   const pool = new pg.Pool({ connectionString: database.connectionString });
   t.after(async () => {
     await pool.end();
     await database.drop();
   });
-  const store = new PostgresStore(pool);
+  const store = new PostgresStore(pool, options);
   await store.createSchema();
   const rows = async (): Promise<unknown[]> =>
     (await Promise.all(ROW_QUERIES.map((query) => pool.query(query)))).flatMap((result) => result.rows);
   return {
     kind: "postgres",
     store,
+    pool,
     rows,
     storedTexts: async () => (await rows()).map((row) => JSON.stringify(row)),
   };
