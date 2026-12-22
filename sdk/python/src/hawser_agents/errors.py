@@ -154,5 +154,13 @@ class JournalIncompatible(JournalError):
     pass
 
 
+class JournalKeyMissing(JournalError):
+    pass
+
+
+class JournalTampered(JournalError):
+    pass
+
+
 class CoreDefect(HawserAgentsError):
     pass

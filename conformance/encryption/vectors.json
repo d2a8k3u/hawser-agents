@@ -1,0 +1,450 @@
+{
+  "keys": {
+    "k1": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "k2": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+  },
+  "seal_cases": [
+    {
+      "name": "one byte entry at seq 0",
+      "key": "k1",
+      "tenant": "tenant-a",
+      "run_id": "r",
+      "seq": 0,
+      "nonce": "505152535455565758595a5b",
+      "entry": "{",
+      "kid": "c22ea268a832af46",
+      "run_key": "59a4c79ce42a9ec1cad5a301db22f59aa9815e78a14416fc7cd0c4af0bd8c32e",
+      "text": "hae1:c22ea268a832af46:UFFSU1RVVldYWVpb17wUYe+VuE/w4jay4Re6JKA="
+    },
+    {
+      "name": "unicode tenant and entry",
+      "key": "k1",
+      "tenant": "tenant-\u00fc-\u6771\u4eac",
+      "run_id": "run-1",
+      "seq": 7,
+      "nonce": "606162636465666768696a6b",
+      "entry": "{\"kind\":\"note\",\"text\":\"caf\u00e9 \u6771\u4eac \ud83d\ude80\"}",
+      "kid": "c22ea268a832af46",
+      "run_key": "dfb084306cbd4d5d4f3bca837e4e8236bf349e9d66eed775a9afc03ec8e70101",
+      "text": "hae1:c22ea268a832af46:YGFiY2RlZmdoaWprIBNZjXxpZN012KFYyOJp3vkW4dIf7mXIJk2zJxIe9YZsoFjFY1PKwI01DbjxjxlrBRsXOVfFqeE7MA=="
+    },
+    {
+      "name": "largest seq",
+      "key": "k1",
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "seq": 9007199254740991,
+      "nonce": "707172737475767778797a7b",
+      "entry": "{\"kind\":\"note\",\"text\":\"caf\u00e9\"}",
+      "kid": "c22ea268a832af46",
+      "run_key": "385070aa9a84153c3d768d2725c9a902a88437c3f8fca0cf25b062110fd793c3",
+      "text": "hae1:c22ea268a832af46:cHFyc3R1dnd4eXp7tOYuL7CvaZAVh5WLVFXd+VbCqqMwArkg+IniinDio39+yWRL/68Q5d6uHfdMtQ=="
+    },
+    {
+      "name": "4 KiB entry under the second key",
+      "key": "k2",
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "seq": 3,
+      "nonce": "808182838485868788898a8b",
+      "entry": "{\"kind\":\"note\",\"text\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456\"}",
+      "kid": "2470b194a73df62e",
+      "run_key": "dd881d34467fcb2e8cde70f790221c3eda83d429cea6898f8f340841f0753b36",
+      "text": "hae1:2470b194a73df62e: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"
+    }
+  ],
+  "open_cases": [
+    {
+      "name": "entry sealed for another seq",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPIBrkUCPdJfDkdGTqSqrbZUE="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "entry sealed for another run",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobKQ8PIFuao2a9/NGmE2ZcScbRfGROgS6oAYf9lj6EQ5s="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "entry sealed for another tenant",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobiEMT/dEhe6J/252WMpkrWdiDBR4qiA/jNOcvT18NIaU="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "key id swapped to another ring key",
+      "ring": [
+        "k1",
+        "k2"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:2470b194a73df62e:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "payload bit flipped",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY=",
+        "hae1:c22ea268a832af46:ICEiIyQlJicoKSorxreKKmaZly+zRNd8WfTGh9x/xuNIyxdWHKsE0HGMeuIeIOEFS9m2MG0bjqqFFQ=="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 1
+      }
+    },
+    {
+      "name": "tag cut by one byte",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPA=="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "non-canonical base64 padding bits",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEZ="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "junk after base64 padding",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY=!!"
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "non-ascii character in payload",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQV\u00e9hcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "non-ascii digit in key id",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:\u066322ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "uppercase key id",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:C22EA268A832AF46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "payload shorter than nonce and tag",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfP"
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "sealed bytes are not utf-8",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:QEFCQ0RFRkdISUpLT6ZNLzPzPo+BfLpcZWofP0WAaA=="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "newer envelope version",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae2:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalIncompatible",
+        "seq": 0
+      }
+    },
+    {
+      "name": "version tag longer than nine digits",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1234567890:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "entry is neither json nor an envelope",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "xyz"
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "key id not in ring",
+      "ring": [
+        "k2"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalKeyMissing",
+        "seq": 0
+      }
+    },
+    {
+      "name": "store without key meets a sealed entry",
+      "ring": [],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "{\"kind\":\"start\"}",
+        "hae1:c22ea268a832af46:ICEiIyQlJicoKSorx7eKKmaZly+zRNd8WfTGh9x/xuNIyxdWHKsE0HGMeuIeIOEFS9m2MG0bjqqFFQ=="
+      ],
+      "expect": {
+        "error": "JournalKeyMissing",
+        "seq": 1
+      }
+    },
+    {
+      "name": "store without key meets a newer envelope version",
+      "ring": [],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae2:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY="
+      ],
+      "expect": {
+        "error": "JournalKeyMissing",
+        "seq": 0
+      }
+    },
+    {
+      "name": "store without key keeps plaintext entries",
+      "ring": [],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "{\"kind\":\"start\"}",
+        "{\"kind\":\"note\",\"text\":\"caf\u00e9\"}"
+      ],
+      "expect": {
+        "entries": [
+          "{\"kind\":\"start\"}",
+          "{\"kind\":\"note\",\"text\":\"caf\u00e9\"}"
+        ]
+      }
+    },
+    {
+      "name": "plaintext entry where encryption is required",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "{\"kind\":\"start\"}"
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
+      "name": "plaintext entries before sealed entries are allowed",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": true,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "{\"kind\":\"start\"}",
+        "hae1:c22ea268a832af46:ICEiIyQlJicoKSorx7eKKmaZly+zRNd8WfTGh9x/xuNIyxdWHKsE0HGMeuIeIOEFS9m2MG0bjqqFFQ=="
+      ],
+      "expect": {
+        "entries": [
+          "{\"kind\":\"start\"}",
+          "{\"kind\":\"note\",\"text\":\"caf\u00e9\"}"
+        ]
+      }
+    },
+    {
+      "name": "plaintext entry after a sealed entry",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": true,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY=",
+        "{\"kind\":\"note\",\"text\":\"caf\u00e9\"}"
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 1
+      }
+    },
+    {
+      "name": "entries of an earlier key open after rotation",
+      "ring": [
+        "k2",
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:EBESExQVFhcYGRobrnLoU0BAXziEUzK03SfPICDeinzPfpZmgqCBXyOuPEY=",
+        "hae1:2470b194a73df62e:MDEyMzQ1Njc4OTo77mtpINkxvLhIFhqd5Q5DbJ6F32AO/0NpwIXlhIGTsESaEwCvsT0XiSbVJw3P7w=="
+      ],
+      "expect": {
+        "entries": [
+          "{\"kind\":\"start\"}",
+          "{\"kind\":\"note\",\"text\":\"caf\u00e9\"}"
+        ]
+      }
+    }
+  ]
+}
