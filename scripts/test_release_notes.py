@@ -1,0 +1,61 @@
+from pathlib import Path
+
+import pytest
+from release_notes import main, section
+
+CHANGELOG = """# Changelog
+
+## Unreleased
+
+## 0.1.2 (2026-12-20)
+
+Fixes the retry budget.
+
+- Keeps the journal intact.
+
+## 0.1.1 (2026-12-19)
+
+First fix.
+"""
+
+
+def test_section_is_exact_text_of_its_version() -> None:
+    assert (
+        section(CHANGELOG, "0.1.2")
+        == "Fixes the retry budget.\n\n- Keeps the journal intact."
+    )
+
+
+def test_section_missing_is_none() -> None:
+    assert section(CHANGELOG, "9.9.9") is None
+
+
+def test_section_blank_is_none() -> None:
+    assert (
+        section("## 0.1.3 (2026-12-21)\n\n  \n\n## 0.1.2\n\nNotes.\n", "0.1.3") is None
+    )
+
+
+def test_section_does_not_match_a_longer_version() -> None:
+    assert section("## 0.1.20 (2026-12-21)\n\nLater notes.\n", "0.1.2") is None
+
+
+def test_notes_main_names_the_version_without_notes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(CHANGELOG, encoding="utf-8")
+
+    exit_code = main(["--tag", "v9.9.9", "--changelog", str(changelog)])
+
+    output = capsys.readouterr()
+    assert exit_code == 1
+    assert "CHANGELOG.md has no notes for 9.9.9" in output.err
+    assert output.out == ""
+
+
+def test_notes_main_rejects_tag_without_v(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = main(["--tag", "0.1.2"])
+
+    assert exit_code == 1
+    assert "'0.1.2'" in capsys.readouterr().err
