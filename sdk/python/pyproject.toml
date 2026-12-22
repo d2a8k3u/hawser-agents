@@ -30,6 +30,7 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.32,<1"]
+encryption = ["cryptography>=44"]
 
 [project.urls]
 Homepage = "https://github.com/d2a8k3u/hawser-agents"
@@ -47,6 +48,7 @@ dev = [
     "mypy==2.4.1",
     "opentelemetry-sdk==1.46.1",
     "asyncpg==0.32.0",
+    "cryptography==51.0.1",
 ]
 
 [tool.maturin]

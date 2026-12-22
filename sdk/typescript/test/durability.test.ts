@@ -14,8 +14,9 @@ import { StoreCalls } from "../src/store-calls.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
 import { PostgresStore } from "../src/stores/postgres.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
-import { DEFAULT_TENANT, type Journal, type Store } from "../src/stores/store.ts";
+import { DEFAULT_TENANT, type Store } from "../src/stores/store.ts";
 import { tool } from "../src/tool.ts";
+import { FirstAppendAckDroppedStore } from "./ack-dropped-store.ts";
 import { entryTypes, fake, journal, openaiAt, openaiToolContents } from "./agent-helpers.ts";
 import { Child, executions } from "./child-process.ts";
 import {
@@ -105,42 +106,6 @@ async function recordingAgent(t: TestContext, store: Store): Promise<Recording> 
   });
   const agent = new Agent({ name: "assistant", model: "gpt-5.5", tools: [record], store, providers: openaiAt(server.url) });
   return { agent, executions, requests: () => server.requests.length };
-}
-
-type AfterDroppedAck = (runId: string, epoch: number, length: number) => Promise<void>;
-
-class FirstAppendAckDroppedStore implements Store {
-  readonly #inner: Store;
-  readonly #afterDroppedAck: AfterDroppedAck;
-  #dropped = false;
-
-  constructor(inner: Store, afterDroppedAck: AfterDroppedAck) {
-    this.#inner = inner;
-    this.#afterDroppedAck = afterDroppedAck;
-  }
-
-  create(...args: Parameters<Store["create"]>): Promise<number> {
-    return this.#inner.create(...args);
-  }
-
-  load(...args: Parameters<Store["load"]>): Promise<Journal | undefined> {
-    return this.#inner.load(...args);
-  }
-
-  claim(...args: Parameters<Store["claim"]>): Promise<number> {
-    return this.#inner.claim(...args);
-  }
-
-  async append(...args: Parameters<Store["append"]>): Promise<void> {
-    const [, runId, epoch, seq, entries] = args;
-    await this.#inner.append(...args);
-    if (this.#dropped) {
-      return;
-    }
-    this.#dropped = true;
-    await this.#afterDroppedAck(runId, epoch, seq + entries.length);
-    throw new StoreUnavailable("acknowledgement lost after commit");
-  }
 }
 
 for (const fixture of STORES) {

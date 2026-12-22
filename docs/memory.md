@@ -71,7 +71,7 @@ const result = await agent.run("I prefer metric units.", { tenant: "acme", memor
 
 `namespace` defaults to the memory's own. These calls belong to no run, so no session secrets apply: what you write is stored as you give it, and hits are returned unmasked. They enforce the same size limits as the tools, and raise `ValueError` in Python and `RangeError` in TypeScript outside them.
 
-The journal keeps its own plaintext copy of everything the model wrote and every search result it received (see [Journal](journal.md)). Deleting a fact does not remove that copy; see [Erase a user's memory](#erase-a-users-memory).
+The journal keeps its own copy of everything the model wrote and every search result it received (see [Journal](journal.md)). Deleting a fact does not remove that copy; see [Erase a user's memory](#erase-a-users-memory).
 
 ## Set up PostgresMemory
 

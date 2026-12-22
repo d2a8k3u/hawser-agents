@@ -91,6 +91,8 @@ cargo run -p hawser-agents-host-rust --bin bless
 
 A golden that is in the lock never changes. Replay compares a resumed run with its journal byte for byte, so a changed golden means that unfinished runs of earlier releases stop resuming. `bless` refuses such a change and writes nothing. When the change is intended, delete the golden's line from `golden-lock.txt`, run `bless` again, and start the changelog entry with the step that keeps users' runs working.
 
+`conformance/encryption/vectors.json` never changes either: rows that earlier releases sealed must keep opening. A change to the sealed format is a new envelope version that the SDKs read next to the old one.
+
 A drift scenario checks that a run recorded by an earlier release still resumes. It adds `recorded_runtime` to the scenario: the runtime settings (such as retry backoff and the context window) that produced the early journal entries, while `start.agent.runtime` is what the golden pins in `run_started`. `bless` runs the scenario with `recorded_runtime` and splices the pinned `run_started` into the golden. The SDKs and the Rust host only resume a drift golden from every prefix and never drive it fresh. `conformance/drift/tamper.json` lists journal edits that resume must reject, each with the error kind and sequence number it must report.
 
 ## Live checks

@@ -24,8 +24,14 @@ export type Journal = {
   readonly parent: Parent | undefined;
 };
 
+export type JournalEncryption = {
+  readonly keys: readonly Uint8Array[];
+  readonly allowPlaintextRows?: boolean;
+};
+
 export type StoreOptions = {
   readonly tenantRunCap?: number;
+  readonly encryption?: JournalEncryption;
 };
 
 export type RunState = "open" | "closed" | "all";

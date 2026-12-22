@@ -1,6 +1,6 @@
 # Journal contents and redaction
 
-The journal is the store. It holds your input, the instructions, every model reply, every tool call with its arguments and every tool result or error, in plaintext, in whatever database you configured. Anyone who can read the store can read all of it. Restrict access to it and encrypt it at rest; the SDK does not.
+The journal is the store. It holds your input, the instructions, every model reply, every tool call with its arguments and every tool result or error, in whatever database you configured. By default that is plaintext, and anyone who can read the store can read all of it. Restrict access to the store, and encrypt the journal with [journal encryption](#encryption-at-rest) if the database, its backups or its replicas are not as protected as the data in them.
 
 Spans and logs carry no prompts or tool data unless you turn on `capture_content` (see [Observability](observability.md)).
 
@@ -72,3 +72,47 @@ Each model reply is journaled once with its reasoning (thinking and encrypted re
 - Only the literal value is matched. Derived forms such as base64, URL encoding, a hash or a value split across fields are not detected.
 - Opaque model reasoning that contains a registered secret is redacted too, so the provider may reject the altered block. The run then suspends with `provider_rejected`.
 - Text streamed to you can be held back briefly while its end could still be the start of a registered secret.
+
+## Encryption at rest
+
+If you lose every key that sealed a row, you lose the runs in those rows. The SDK cannot recover them. Set up journal encryption on `SQLiteStore` or `PostgresStore` as described in [Encrypt the journal](stores.md#encrypt-the-journal), and keep the keys safe and backed up apart from the database.
+
+Entries written with a key are sealed before they reach the database. The database files, dumps, backups, replicas, the SQLite `-wal` file and the Postgres WAL hold only ciphertext of every entry: the input, the instructions, model replies with their reasoning, tool arguments and results, denial reasons and the output. While `allow_plaintext_rows` (`allowPlaintextRows`) is off, moving or editing a sealed entry raises `JournalTampered` when the run is read. While it is on, see [Existing plaintext rows](stores.md#existing-plaintext-rows).
+
+What it does not protect:
+
+- Ids, tenants, timestamps, the number of entries of a run and the size of each entry. These are stored in the clear.
+- Memory. `PostgresMemory` tables are not encrypted (see [Memory](memory.md)).
+- Spans with `capture_content` on, and your logs (see [Observability](observability.md)).
+- The memory of the process that runs the agent.
+- Rows written before you set a key. They stay plaintext until you purge those runs, also in older backups, in Postgres WAL archives and, until `VACUUM` removes them, in dead tuples.
+- Replay. Someone who can write to your database can put back sealed entries copied from a deleted run that you re-created with the same tenant and run id, or copied from another database that uses the same key, and they open as valid. They can also roll a whole run back to a backup, or drop its last entries together with the run's counter.
+- The run record. A sealed entry is bound to its tenant, run id and position, but the run's parent link, closed state and epoch are not authenticated. Someone who can write to your database can change them, for example re-parent a run so that the approval lookup treats it as a descendant of another run.
+
+### Rotate keys
+
+The first key of the list seals new entries and every key in it opens entries. Rotate in two deploys. First deploy `opens_new_key` (`opensNewKey`), the old key then the new one, to every instance, so that all of them can open what the new key will seal. When every instance runs it, deploy `seals_new_key` (`sealsNewKey`), which puts the new key first:
+
+```python
+import os
+
+from hawser_agents import JournalEncryption, SQLiteStore
+
+old_key = bytes.fromhex(os.environ["JOURNAL_KEY_OLD"])
+new_key = bytes.fromhex(os.environ["JOURNAL_KEY_NEW"])
+opens_new_key = JournalEncryption([old_key, new_key])
+seals_new_key = JournalEncryption([new_key, old_key])
+store = SQLiteStore("agent.db", encryption=seals_new_key)
+```
+
+```ts
+import { SqliteStore, type JournalEncryption } from "hawser-agents";
+
+const oldKey = Buffer.from(process.env.JOURNAL_KEY_OLD ?? "", "hex");
+const newKey = Buffer.from(process.env.JOURNAL_KEY_NEW ?? "", "hex");
+const opensNewKey: JournalEncryption = { keys: [oldKey, newKey] };
+const sealsNewKey: JournalEncryption = { keys: [newKey, oldKey] };
+const store = new SqliteStore("agent.db", { encryption: sealsNewKey });
+```
+
+Entries are never sealed again, so each stays under the key that wrote it. Drop the old key only after every run it sealed is purged with `purge_runs` (`purgeRuns`, see [List, delete and purge runs](stores.md#list-delete-and-purge-runs)). A run that continues after the rotation holds entries under both keys until then.

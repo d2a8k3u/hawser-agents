@@ -1,5 +1,6 @@
 import { RunNotDeletable, StoreMisconfigured, StoreUnavailable } from "../errors.ts";
 import { runConflict, storeUnavailable, tenantRunCapReached, type RunOperation } from "./failures.ts";
+import { entryCodec, type EntryCodec } from "./journal-cipher.ts";
 import {
   isStoredTrue,
   journalFromRows,
@@ -327,11 +328,13 @@ async function lockedSchemaVersion(client: Queryable): Promise<number> {
 
 export class PostgresStore implements Store, RunCatalog {
   readonly #pool: PostgresPool;
+  readonly #entries: EntryCodec;
   readonly #tenantRunCap: number | undefined;
   #sessionSettingsVerified = false;
   #currentSchemaVerified = false;
 
   constructor(pool: PostgresPool, options: StoreOptions = {}) {
+    this.#entries = entryCodec(options);
     this.#tenantRunCap = validTenantRunCap(options);
     this.#pool = pool;
   }
@@ -379,6 +382,7 @@ export class PostgresStore implements Store, RunCatalog {
     requireEntries("create", runId, entries);
     requireJournalVersion(runId, journalVersion);
     requireWholeParent(runId, parent);
+    const sealed = this.#entries.seal(tenant, runId, 0, entries);
     const created = await this.#onRun("create", runId, () =>
       this.#pool
         .query(CREATE_RUN, [
@@ -387,7 +391,7 @@ export class PostgresStore implements Store, RunCatalog {
           entries.length,
           INITIAL_EPOCH,
           seqsFrom(0, entries.length),
-          entries,
+          sealed,
           this.#tenantRunCap ?? null,
           journalVersion,
           closes,
@@ -420,7 +424,9 @@ export class PostgresStore implements Store, RunCatalog {
       ),
     );
     const run = snapshot.runs.at(0);
-    return run === undefined ? undefined : journalFromRows(runId, run, snapshot.entries);
+    return run === undefined
+      ? undefined
+      : this.#entries.open(tenant, runId, journalFromRows(runId, run, snapshot.entries));
   }
 
   async claim(tenant: string, runId: string, epoch: number, length: number): Promise<number> {
@@ -443,6 +449,7 @@ export class PostgresStore implements Store, RunCatalog {
     closes: boolean,
   ): Promise<void> {
     requireEntries("append", runId, entries);
+    const sealed = this.#entries.seal(tenant, runId, seq, entries);
     const inserted = await this.#onRun("append", runId, () =>
       this.#pool.query(APPEND_ENTRIES, [
         tenant,
@@ -451,7 +458,7 @@ export class PostgresStore implements Store, RunCatalog {
         seq + entries.length,
         epoch,
         seqsFrom(seq, entries.length),
-        entries,
+        sealed,
         closes,
       ]),
     );

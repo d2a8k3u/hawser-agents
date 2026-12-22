@@ -51,6 +51,7 @@ from hawser_agents.stores.contract import (
     run_summary,
     unavailable,
 )
+from hawser_agents.stores.encryption import JournalEncryption, entry_codec
 
 BUSY_TIMEOUT_MS = 5000
 CHECKPOINT_WAIT_MS = 1000
@@ -685,8 +686,13 @@ def _connect_only(connection: sqlite3.Connection) -> None:
 
 class SQLiteStore:
     def __init__(
-        self, path: str | os.PathLike[str], *, tenant_run_cap: int | None = None
+        self,
+        path: str | os.PathLike[str],
+        *,
+        tenant_run_cap: int | None = None,
+        encryption: JournalEncryption | None = None,
     ) -> None:
+        self._entries = entry_codec(encryption)
         self._tenant_run_cap = checked_tenant_run_cap(tenant_run_cap)
         self._path = os.fspath(path)
         self._executor = ThreadPoolExecutor(
@@ -721,11 +727,12 @@ class SQLiteStore:
     ) -> int:
         require_entries("create", run_id, entries)
         require_whole_parent(run_id, parent)
+        sealed = self._entries.seal(tenant, run_id, 0, entries)
         work = partial(
             _create,
             tenant=tenant,
             run_id=run_id,
-            entries=tuple(entries),
+            entries=sealed,
             journal_version=journal_version,
             closes=closes,
             parent=parent,
@@ -735,7 +742,10 @@ class SQLiteStore:
 
     async def load(self, tenant: str, run_id: str) -> Journal | None:
         work = partial(_load, tenant=tenant, run_id=run_id)
-        return await self._on_store_thread(run_action("load", run_id), work)
+        journal = await self._on_store_thread(run_action("load", run_id), work)
+        if journal is None:
+            return None
+        return self._entries.open(tenant, run_id, journal)
 
     async def claim(self, tenant: str, run_id: str, epoch: int, length: int) -> int:
         work = partial(_claim, tenant=tenant, run_id=run_id, epoch=epoch, length=length)
@@ -779,7 +789,8 @@ class SQLiteStore:
         closes: bool,
     ) -> None:
         require_entries(APPEND, run_id, entries)
-        request = AppendRequest(tenant, run_id, epoch, seq, tuple(entries), closes)
+        sealed = self._entries.seal(tenant, run_id, seq, entries)
+        request = AppendRequest(tenant, run_id, epoch, seq, sealed, closes)
         outcome = asyncio.get_running_loop().create_future()
         self._pending_appends.append(
             PendingAppend(request, utf8_size(request.entries), outcome)

@@ -37,6 +37,7 @@ TS_OPTION_SHAPES: Mapping[str, tuple[str, str]] = {
     "McpToolSettings": ("mcp.ts", "McpToolSettings"),
     "Permissions": ("agent.ts", "Permissions"),
     "Rule": ("agent.ts", "Rule"),
+    "JournalEncryption": ("stores/store.ts", "JournalEncryption"),
 }
 PY_DATACLASS_SHAPES: Mapping[str, type] = {
     "Budgets": hawser_agents.Budgets,
@@ -48,6 +49,7 @@ PY_DATACLASS_SHAPES: Mapping[str, type] = {
     "McpToolSettings": hawser_agents.McpToolSettings,
     "Permissions": hawser_agents.Permissions,
     "Rule": hawser_agents.Rule,
+    "JournalEncryption": hawser_agents.JournalEncryption,
 }
 
 TS_TYPE_EXPORT = re.compile(r"^export type \{([^}]*)\} from ", re.MULTILINE)

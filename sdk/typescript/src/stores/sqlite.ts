@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 
 import { RunNotDeletable, StoreSchemaNewer, StoreSchemaOutdated, StoreUnavailable } from "../errors.ts";
 import { storeUnavailable, type RunOperation } from "./failures.ts";
+import { entryCodec, type EntryCodec } from "./journal-cipher.ts";
 import type { MigrateOptions, MigrationReport } from "./schema-version.ts";
 import {
   DOMAIN_ERRORS,
@@ -100,6 +101,7 @@ function unexpectedReply(reply: Reply): Error {
 }
 
 export class SqliteStore implements Store, RunCatalog {
+  readonly #entries: EntryCodec;
   readonly #settings: WorkerSettings;
   readonly #pendingReplies = new Map<number, PendingReply>();
   readonly #pendingAppends: PendingAppend[] = [];
@@ -109,6 +111,7 @@ export class SqliteStore implements Store, RunCatalog {
   #closed = false;
 
   constructor(path: string, options: StoreOptions = {}) {
+    this.#entries = entryCodec(options);
     this.#settings = {
       path,
       tenantRunCap: validTenantRunCap(options),
@@ -145,8 +148,9 @@ export class SqliteStore implements Store, RunCatalog {
     requireJournalVersion(runId, journalVersion);
     requireWholeParent(runId, parent);
     this.#requireOpen();
+    const sealed = this.#entries.seal(tenant, runId, 0, entries);
     const reply = await this.#request(
-      { op: "create", tenant, runId, entries, journalVersion, closes, parent },
+      { op: "create", tenant, runId, entries: sealed, journalVersion, closes, parent },
       { operation: "create", runId },
     );
     if (reply.kind !== "created") {
@@ -161,7 +165,7 @@ export class SqliteStore implements Store, RunCatalog {
     if (reply.kind !== "loaded") {
       throw unexpectedReply(reply);
     }
-    return reply.journal;
+    return reply.journal === undefined ? undefined : this.#entries.open(tenant, runId, reply.journal);
   }
 
   async claim(tenant: string, runId: string, epoch: number, length: number): Promise<number> {
@@ -183,10 +187,11 @@ export class SqliteStore implements Store, RunCatalog {
   ): Promise<void> {
     requireEntries("append", runId, entries);
     this.#requireOpen();
+    const sealed = this.#entries.seal(tenant, runId, seq, entries);
     await new Promise<void>((resolve, reject) => {
       this.#pendingAppends.push({
-        request: { tenant, runId, epoch, seq, entries, closes },
-        entryBytes: utf8Size(entries),
+        request: { tenant, runId, epoch, seq, entries: sealed, closes },
+        entryBytes: utf8Size(sealed),
         resolve,
         reject,
       });

@@ -39,6 +39,7 @@ from hawser_agents.stores.contract import (
     run_summary,
     unavailable,
 )
+from hawser_agents.stores.encryption import JournalEncryption, entry_codec
 
 CONNECTION_EXCEPTION_SQLSTATE_CLASS = "08"
 SERVER_UNREACHABLE_SQLSTATES = frozenset({"57P01", "57P02", "57P03", "53300"})
@@ -362,7 +363,14 @@ async def _delete_closed_tree(connection: Connection, tenant: str, run_id: str) 
 
 
 class PostgresStore:
-    def __init__(self, pool: Pool, *, tenant_run_cap: int | None = None) -> None:
+    def __init__(
+        self,
+        pool: Pool,
+        *,
+        tenant_run_cap: int | None = None,
+        encryption: JournalEncryption | None = None,
+    ) -> None:
+        self._entries = entry_codec(encryption)
         self._tenant_run_cap = checked_tenant_run_cap(tenant_run_cap)
         self._pool = pool
         self._session_defaults_confirmed = False
@@ -411,15 +419,16 @@ class PostgresStore:
     ) -> int:
         require_entries("create", run_id, entries)
         require_whole_parent(run_id, parent)
+        sealed = self._entries.seal(tenant, run_id, 0, entries)
         action = run_action("create", run_id)
-        seqs = list(range(len(entries)))
+        seqs = list(range(len(sealed)))
         new_run = (
             tenant,
             run_id,
             len(seqs),
             INITIAL_EPOCH,
             seqs,
-            list(entries),
+            list(sealed),
             self._tenant_run_cap,
             journal_version,
             closes,
@@ -450,9 +459,10 @@ class PostgresStore:
         numbered_entries = ((row["seq"], row["entry"]) for row in rows)
         entries = entries_from_rows(run_id, run["next_seq"], numbered_entries)
         parent = parent_from_columns(run_id, run["parent_run_id"], run["parent_effect"])
-        return Journal(
+        journal = Journal(
             entries, run["epoch"], run["journal_version"], run["closed"], parent
         )
+        return self._entries.open(tenant, run_id, journal)
 
     async def claim(self, tenant: str, run_id: str, epoch: int, length: int) -> int:
         action = run_action("claim", run_id)
@@ -534,10 +544,11 @@ class PostgresStore:
         closes: bool,
     ) -> None:
         require_entries("append", run_id, entries)
+        sealed = self._entries.seal(tenant, run_id, seq, entries)
         action = run_action("append", run_id)
-        next_seq = seq + len(entries)
+        next_seq = seq + len(sealed)
         seqs = list(range(seq, next_seq))
-        batch = (tenant, run_id, seq, next_seq, epoch, seqs, list(entries), closes)
+        batch = (tenant, run_id, seq, next_seq, epoch, seqs, list(sealed), closes)
         with transient_failures_as_unavailable(action):
             await self._require_usable(action)
             status = await self._pool.execute(APPEND_ENTRIES, *batch)
