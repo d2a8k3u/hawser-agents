@@ -1,7 +1,10 @@
+import contextlib
 import os
 import shutil
+import signal
 import stat
 import subprocess
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -22,7 +25,7 @@ LOADAVG_VAR = "FAKE_LOADAVG"
 CPUS_VAR = "FAKE_CPUS"
 QUIET_MACOS_LOADAVG = "{ 0.50 0.50 0.50 }"
 DEFAULT_CPUS = "14"
-SUCCEEDING_COMMANDS = ("cargo", "npm")
+SUCCEEDING_COMMANDS = ("npm",)
 PG_DSN_VAR = "HAWSER_AGENTS_PG_DSN"
 UNREACHABLE_DSN = "postgresql://postgres@127.0.0.1:1/postgres"
 BENCH_POSTGRES = "hawser-agents-pg-bench"
@@ -35,6 +38,18 @@ RUN_EXIT_VAR = "FAKE_DOCKER_RUN_EXIT"
 AWK_FAILS_ON_VAR = "FAKE_AWK_FAILS_ON"
 HOST_LOAD_CHECK_PROGRAM = "host load before python load"
 AWK_FATAL_EXIT = 2
+STATS_EXIT_VAR = "FAKE_DOCKER_STATS_EXIT"
+DOCKER_STATS_FAILURE_EXIT = 1
+TIMEOUT_LOG = "timeout.log"
+BENCH_PID_FILE_VAR = "FAKE_BENCH_PID_FILE"
+BENCH_COMMANDS = ("cargo run", "uv run", "node")
+BENCHES_PER_ROUND = 5
+BENCH_TIMEOUT_WITH_GRACE = "-k 10 600 "
+BENCH_START_TIMEOUT_S = 10
+BENCH_START_POLL_S = 0.05
+SIGNAL_EXIT_TIMEOUT_S = 30
+GATE_TERMINATED = 143
+GATE_INTERRUPTED = 130
 
 
 def fake_command(directory: Path, name: str, body: str) -> None:
@@ -48,6 +63,7 @@ def fake_docker_body(docker_log: Path) -> str:
 case "$1" in
     inspect) echo true ;;
     run) exit "${{{RUN_EXIT_VAR}:-0}}" ;;
+    stats) exit "${{{STATS_EXIT_VAR}:-0}}" ;;
     rm)
         if [ -n "${{{REMOVE_FAILS_AFTER_RUN_VAR}:-}}" ] && grep -q '^run ' "{docker_log}"; then
             exit 1
@@ -73,11 +89,31 @@ def record_dsn_body(dsn_log: Path) -> str:
     return f'printf \'%s\\n\' "${PG_DSN_VAR}" >> "{dsn_log}"'
 
 
+def fake_timeout_body(timeout_log: Path) -> str:
+    return f"""printf '%s\\n' "$*" >> "{timeout_log}"
+if [ "$1" = -k ]; then
+    shift 2
+fi
+shift
+exec "$@"
+"""
+
+
+FAKE_CARGO_BODY = f"""if [ "$1" = run ] && [ -n "${{{BENCH_PID_FILE_VAR}:-}}" ]; then
+    printf '%s\\n' "$$" > "${{{BENCH_PID_FILE_VAR}}}.partial"
+    mv "${{{BENCH_PID_FILE_VAR}}}.partial" "${{{BENCH_PID_FILE_VAR}}}"
+    exec sleep 600
+fi
+exit 0
+"""
+
+
 @pytest.fixture
 def fake_bin(tmp_path: Path) -> Path:
     for name in SUCCEEDING_COMMANDS:
         fake_command(tmp_path, name, "exit 0")
-    fake_command(tmp_path, "timeout", 'shift\nexec "$@"')
+    fake_command(tmp_path, "cargo", FAKE_CARGO_BODY)
+    fake_command(tmp_path, "timeout", fake_timeout_body(tmp_path / TIMEOUT_LOG))
     fake_command(tmp_path, "docker", fake_docker_body(tmp_path / DOCKER_LOG))
     record_dsn = record_dsn_body(tmp_path / DSN_LOG)
     fake_command(tmp_path, "uv", f'[ "$1" != run ] || {record_dsn}')
@@ -96,23 +132,37 @@ def fake_bin(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def run_gate(
-    fake_bin: Path, node_exit: int, extra_environment: Mapping[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    environment = {
+def gate_environment(
+    fake_bin: Path, node_exit: int, extra_environment: Mapping[str, str] | None
+) -> dict[str, str]:
+    return {
         **{name: value for name, value in os.environ.items() if name != PG_DSN_VAR},
         "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
         "FAKE_NODE_EXIT": str(node_exit),
         **(extra_environment or {}),
     }
+
+
+def run_gate(
+    fake_bin: Path, node_exit: int, extra_environment: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(BENCH_GATE), ONE_ROUND],
-        env=environment,
+        env=gate_environment(fake_bin, node_exit, extra_environment),
         capture_output=True,
         text=True,
         timeout=GATE_TIMEOUT_S,
         check=False,
     )
+
+
+def wait_for_bench_pid(pid_file: Path) -> int:
+    deadline = time.monotonic() + BENCH_START_TIMEOUT_S
+    while not pid_file.exists():
+        if time.monotonic() > deadline:
+            pytest.fail(f"bench did not start within {BENCH_START_TIMEOUT_S} s")
+        time.sleep(BENCH_START_POLL_S)
+    return int(pid_file.read_text(encoding="utf-8"))
 
 
 def docker_calls(fake_bin: Path) -> list[str]:
@@ -121,6 +171,10 @@ def docker_calls(fake_bin: Path) -> list[str]:
 
 def bench_dsns(fake_bin: Path) -> list[str]:
     return (fake_bin / DSN_LOG).read_text(encoding="utf-8").splitlines()
+
+
+def is_bench(timeout_argv: str) -> bool:
+    return any(f" {command} " in f" {timeout_argv} " for command in BENCH_COMMANDS)
 
 
 def bench_postgres_run_index(calls: list[str]) -> int:
@@ -244,3 +298,60 @@ def test_unreadable_host_load_is_an_invalid_configuration(
     assert gate.returncode == GATE_INVALID_CONFIGURATION, gate.stderr
     assert "bench-gate: cannot read the host load per cpu" in gate.stderr
     assert "== round 1 pass" not in gate.stdout
+
+
+def test_failed_docker_stats_is_a_bench_error_naming_it(fake_bin: Path) -> None:
+    gate = run_gate(
+        fake_bin, BENCH_PASSED, {STATS_EXIT_VAR: str(DOCKER_STATS_FAILURE_EXIT)}
+    )
+
+    assert gate.returncode == GATE_BENCH_ERROR, gate.stderr
+    assert "bench-gate: docker stats failed (before benches)" in gate.stderr
+    calls = docker_calls(fake_bin)
+    assert REMOVE_BENCH_POSTGRES in calls[bench_postgres_run_index(calls) + 1 :]
+
+
+@pytest.mark.parametrize(
+    ("gate_signal", "gate_exit"),
+    [(signal.SIGTERM, GATE_TERMINATED), (signal.SIGINT, GATE_INTERRUPTED)],
+    ids=["TERM-143", "INT-130"],
+)
+def test_signal_mid_bench_stops_bench_and_postgres(
+    fake_bin: Path, gate_signal: signal.Signals, gate_exit: int
+) -> None:
+    pid_file = fake_bin / "bench.pid"
+    environment = gate_environment(
+        fake_bin, BENCH_PASSED, {BENCH_PID_FILE_VAR: str(pid_file)}
+    )
+    gate = subprocess.Popen(
+        ["bash", str(BENCH_GATE), ONE_ROUND],
+        env=environment,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    bench_pid: int | None = None
+    try:
+        bench_pid = wait_for_bench_pid(pid_file)
+        os.kill(gate.pid, gate_signal)
+
+        assert gate.wait(timeout=SIGNAL_EXIT_TIMEOUT_S) == gate_exit
+        calls = docker_calls(fake_bin)
+        assert REMOVE_BENCH_POSTGRES in calls[bench_postgres_run_index(calls) + 1 :]
+        with pytest.raises(ProcessLookupError):
+            os.kill(bench_pid, 0)
+    finally:
+        gate.kill()
+        gate.wait()
+        if bench_pid is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(bench_pid, signal.SIGKILL)
+
+
+def test_each_bench_runs_with_a_kill_after_grace(fake_bin: Path) -> None:
+    gate = run_gate(fake_bin, BENCH_PASSED)
+
+    assert gate.returncode == GATE_PASSED, gate.stderr
+    timeouts = (fake_bin / TIMEOUT_LOG).read_text(encoding="utf-8").splitlines()
+    bench_timeouts = [argv for argv in timeouts if is_bench(argv)]
+    assert len(bench_timeouts) == BENCHES_PER_ROUND
+    assert all(argv.startswith(BENCH_TIMEOUT_WITH_GRACE) for argv in bench_timeouts)
