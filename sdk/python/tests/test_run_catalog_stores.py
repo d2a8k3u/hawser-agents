@@ -3,6 +3,7 @@ import re
 import shutil
 import sqlite3
 import time
+import uuid
 from collections.abc import Sequence
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
@@ -127,6 +128,19 @@ V1_DELETE_ENTRY = (
 )
 RACED_TREES = 50
 RACED_BATCH = 10
+LOCK_WAIT_POLL_S = 0.005
+LOCK_WAIT_DEADLINE_S = 3.0
+SKIP_LOCKED_WAIT_S = 2.0
+ERASER_DELETER_OBSERVER_POOL_SIZE = 3
+COUNT_LOCK_WAITS = (
+    "SELECT count(*) FROM pg_stat_activity "
+    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+)
+ERASE_TENANT_ENTRIES = "DELETE FROM hawser_agents_entries WHERE tenant = $1"
+ERASE_TENANT_RUNS = "DELETE FROM hawser_agents_runs WHERE tenant = $1"
+HOLD_RUN = (
+    "SELECT 1 FROM hawser_agents_runs WHERE tenant = $1 AND run_id = $2 FOR UPDATE"
+)
 PLAN_TENANTS = 300
 SEED_CLOSED_RUN = (
     "INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, "
@@ -1052,6 +1066,60 @@ def test_postgres_concurrent_purges_delete_each_tree_once(
             assert journal_rows == 0
 
     asyncio.run(scenario())
+
+
+async def until_a_session_waits_on_a_lock(pool: asyncpg.Pool) -> None:
+    deadline_s = time.monotonic() + LOCK_WAIT_DEADLINE_S
+    while await pool.fetchval(COUNT_LOCK_WAITS) == 0:
+        assert time.monotonic() < deadline_s, "no session waited on a row lock"
+        await asyncio.sleep(LOCK_WAIT_POLL_S)
+
+
+def test_postgres_delete_of_a_tree_another_transaction_erases_is_false(
+    isolated_postgres_dsn: str,
+) -> None:
+    tenant = uuid.uuid4().hex
+
+    async def scenario() -> bool:
+        async with open_postgres_pool(
+            isolated_postgres_dsn, ERASER_DELETER_OBSERVER_POOL_SIZE
+        ) as pool:
+            store = PostgresStore(pool)
+            await store.create_schema()
+            root_id, _, _ = await create_closed_tree(store, tenant, "contested-root")
+            async with pool.acquire() as eraser, eraser.transaction():
+                await eraser.execute(ERASE_TENANT_ENTRIES, tenant)
+                await eraser.execute(ERASE_TENANT_RUNS, tenant)
+                deleting = asyncio.create_task(store.delete_tree(tenant, root_id))
+                await until_a_session_waits_on_a_lock(pool)
+            return await deleting
+
+    assert asyncio.run(scenario()) is False
+
+
+def test_postgres_purge_skips_a_root_another_transaction_holds(
+    isolated_postgres_dsn: str,
+) -> None:
+    tenant = uuid.uuid4().hex
+
+    async def scenario() -> tuple[PurgeBatch, list[str]]:
+        async with open_postgres_pool(isolated_postgres_dsn) as pool:
+            store = PostgresStore(pool)
+            await store.create_schema()
+            await create_closed_tree(store, tenant, "held-root")
+            await create_closed_tree(store, tenant, "free-root")
+            async with pool.acquire() as holder, holder.transaction():
+                await holder.execute(HOLD_RUN, tenant, "held-root")
+                purged = await asyncio.wait_for(
+                    store.purge_closed(tenant, FAR_CUTOFF_MS, None, PAGE_LIMIT),
+                    SKIP_LOCKED_WAIT_S,
+                )
+            listed = await as_catalog(store).list_runs(
+                tenant, page_query(root_only=True)
+            )
+            return purged, ids(listed)
+
+    assert asyncio.run(scenario()) == (PurgeBatch(1, None), ["held-root"])
 
 
 @pytest.mark.parametrize("batch", [0, MAX_PURGE_BATCH + 1, True, 1.5])
