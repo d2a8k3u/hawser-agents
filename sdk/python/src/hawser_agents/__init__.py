@@ -52,6 +52,7 @@ from hawser_agents.result import (
     ChildApproval,
     ChildRun,
     PendingApproval,
+    ProviderFailure,
     RunResult,
     Usage,
 )
@@ -134,6 +135,7 @@ __all__ = [
     "PostgresMemory",
     "PostgresStore",
     "ProviderConfig",
+    "ProviderFailure",
     "Providers",
     "Restart",
     "Retry",

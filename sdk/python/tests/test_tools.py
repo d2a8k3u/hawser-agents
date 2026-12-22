@@ -162,3 +162,28 @@ def test_tool_context_injected_and_description() -> None:
         "amount": {"type": "number"},
     }
     assert (no_parameters.description, no_parameters.requires_approval) == ("", False)
+
+
+def documented_lookup(order_id: str) -> str:
+    """Fetch an order from the ledger."""
+    return order_id
+
+
+def test_description_beats_docstring() -> None:
+    lookup = tool(description="Look up an order.")(documented_lookup)
+
+    assert lookup.description == "Look up an order."
+
+
+def test_empty_description_kept() -> None:
+    lookup = tool(description="")(documented_lookup)
+
+    assert lookup.description == ""
+
+
+@pytest.mark.parametrize("value", [3, b"x", ["x"]])
+def test_non_str_description_raises_at_decoration(value: object) -> None:
+    untyped: Callable[..., object] = tool
+
+    with pytest.raises(TypeError, match=r"^description must be a str$"):
+        untyped(description=value)

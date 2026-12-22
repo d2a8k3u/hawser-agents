@@ -218,6 +218,16 @@ class Providers:
         max_in_flight: int = 64,
         clock: Clock = SYSTEM_CLOCK,
     ) -> None:
+        for name, config in (
+            ("openai", openai),
+            ("anthropic", anthropic),
+            ("gemini", gemini),
+            ("local", local),
+        ):
+            if not isinstance(config, ProviderConfig):
+                raise TypeError(
+                    f"{name} must be a ProviderConfig, not {type(config).__name__}"
+                )
         self.openai = openai
         self.anthropic = anthropic
         self.gemini = gemini

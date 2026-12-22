@@ -84,7 +84,7 @@ pub fn decode(status: u16, headers: &BTreeMap<String, String>, body: &str, now_m
     if SUCCESS_STATUSES.contains(&status) {
         return decode_completion(status, body);
     }
-    Decoded::Failure(provider_error(status, headers, body, now_ms))
+    provider_error(status, headers, body, now_ms)
 }
 
 fn system_message(instructions: &str) -> Option<Canonical> {
@@ -255,7 +255,7 @@ fn decode_parsed(status: u16, completion: Completion) -> Decoded {
     };
     let finish_reason = choice.finish_reason.as_deref();
     if finish_reason == Some(FINISH_CONTENT_FILTER) || choice.message.refusal.is_some() {
-        return failure(Class::Refused, status, None, usage);
+        return failure(Class::Refused, status, None, None, usage);
     }
     let stop = match finish_reason {
         Some(FINISH_LENGTH) => Stop::Truncated,
@@ -299,18 +299,21 @@ fn provider_error(
     headers: &BTreeMap<String, String>,
     body: &str,
     now_ms: u64,
-) -> Failure {
+) -> Decoded {
     let error = serde_json::from_str::<ErrorBody>(body)
         .ok()
         .map(|body| body.error);
     let code = error.as_ref().and_then(|error| error.code.as_deref());
     let message = error.as_ref().and_then(|error| error.message.as_deref());
-    Failure {
-        class: error_class(status, headers, code, message),
-        status: Some(status),
-        code: code.and_then(sanitize_code),
-        retry_after_ms: retry_after_ms(headers, now_ms),
-        usage: None,
+    Decoded::Failure {
+        failure: Failure {
+            class: error_class(status, headers, code, message),
+            status: Some(status),
+            code: code.and_then(sanitize_code),
+            retry_after_ms: retry_after_ms(headers, now_ms),
+            usage: None,
+        },
+        text: message.map(str::to_owned),
     }
 }
 

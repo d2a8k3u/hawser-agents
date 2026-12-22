@@ -13,6 +13,7 @@ from hawser_agents.result import (
     ChildApproval,
     ChildRun,
     PendingApproval,
+    ProviderFailure,
     RunResult,
     RunStatus,
     Usage,
@@ -145,6 +146,21 @@ def _run_result(
                 result.get("handed_off_to", []), "doc.ok.result.handed_off_to"
             )
         ),
+        failure=_provider_failure(result.get("failure")),
+    )
+
+
+def _provider_failure(value: object) -> ProviderFailure | None:
+    if value is None:
+        return None
+    failure = doc_object(value, "doc.ok.result.failure")
+    status = failure.get("status")
+    return ProviderFailure(
+        status=None
+        if status is None
+        else doc_count(status, "doc.ok.result.failure.status"),
+        code=_optional_string(failure.get("code"), "doc.ok.result.failure.code"),
+        text=_optional_string(failure.get("text"), "doc.ok.result.failure.text"),
     )
 
 

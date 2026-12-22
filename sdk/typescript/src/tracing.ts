@@ -12,7 +12,7 @@ import {
 
 import type { ChildRunCall, CoreEvent, ModelCall, ToolCall, Usage } from "./core.ts";
 import { CoreDefect } from "./errors.ts";
-import { LOG_CHANNEL, WARN, type LogMessage } from "./log.ts";
+import { DEBUG, LOG_CHANNEL, WARN, type LogMessage } from "./log.ts";
 
 export const INVOKE_AGENT = "invoke_agent";
 export const INVOKE_WORKFLOW = "invoke_workflow";
@@ -336,7 +336,7 @@ export class RunTracing {
   failed(error: unknown): void {
     const errorType = errorClass(error);
     markError(this.#span, errorType);
-    this.#log({ event: "sdk_error", level: WARN, run_id: this.#runId, class: errorType });
+    this.#log({ event: "sdk_error", level: DEBUG, run_id: this.#runId, class: errorType });
   }
 
   end(): void {

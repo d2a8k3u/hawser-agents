@@ -14,7 +14,15 @@ Spans and logs carry no prompts or tool data unless you set `capture_content=Tru
 
 ## Logs
 
-Python logs through the standard `logging` module, on the logger `hawser_agents`. The record message is the event name, and the fields are attributes on the record.
+Python logs through the standard `logging` module, on the logger `hawser_agents`. The record message is the event name followed by its fields as `key=value` pairs in emit order, so a plain `logging.basicConfig()` shows the ids:
+
+```text
+sdk_error run_id=refund-1234 tenant=acme class=RunNotFound
+```
+
+A value that is empty or holds a space, `"`, `=`, `\`, a control character or a non-ASCII character is written as a JSON string. The same fields are attributes on the record, and `record.event` holds the event name. Filter on `record.event`, not on the message text.
+
+Every event carries `tenant`, and it appears in the message, so use tenant ids that are not personal data unless your log sink may hold that data.
 
 TypeScript publishes each event on the `diagnostics_channel` named `hawser-agents.log`:
 
@@ -26,7 +34,7 @@ subscribe("hawser-agents.log", (message) => console.log(message));
 
 Each message is an object with `event`, `level` (`"debug"`, `"info"` or `"warn"`) and the fields that apply.
 
-The fields are `tenant`, `run_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `pointer`, `child_run_id`, `namespace` and `step`. Every event carries `tenant`.
+The fields are `tenant`, `run_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `pointer`, `child_run_id`, `namespace` and `step`.
 
 The levels below are Python's; the TypeScript `level` of a `warning` event is `"warn"`.
 
@@ -47,7 +55,7 @@ The levels below are Python's; the TypeScript `level` of a `warning` event is `"
 | `mcp_tool_dropped` | warning | A listed MCP tool was left out; `server`, `tool` and the problem say which. |
 | `mcp_server_restarted` | warning | A stdio server exited and is started again. |
 | `stream_consumer_stalled` | warning | A stream reader stopped reading for longer than the model call's timeout. |
-| `sdk_error` | warning | An SDK call raised; `class` is the error name. |
+| `sdk_error` | debug | An SDK call raised; `class` is the error name. The SDK raises the error to you, so log it where you catch it. |
 | `tool_thread_running` | warning | Python only: a sync tool timed out and its thread is still running. |
 | `tool_task_running` | warning | Python only: an async tool was cancelled at its timeout and was still running a second later. |
 

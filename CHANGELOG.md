@@ -17,6 +17,12 @@
 - TypeScript `https` provider and `McpHttp` calls honour `HTTPS_PROXY` and `NO_PROXY` without `NODE_USE_ENV_PROXY`.
 - TypeScript `http` calls (loopback only) are never sent through a proxy, also with `NODE_USE_ENV_PROXY` set.
 - TypeScript rejects a provider API key that ends in a newline or contains a DEL character with `StartError` at check time.
+- Python log records now carry the fields in the message, as `event key=value ...` (for example `sdk_error run_id=refund-1234 tenant=acme class=RunNotFound`), where the message was the event name alone. A filter on `record.getMessage() == "sdk_error"` stops matching: use `record.event`. The tenant now appears in default log output, so use tenant ids that are not personal data unless your log sink may hold them.
+- `sdk_error` is logged at DEBUG in both SDKs, where it was a warning. The SDK raises the error to you, so log it where you catch it. The span keeps `error.type` and the error status.
+- `Providers` raises `TypeError` for a provider argument that is not a `ProviderConfig`, for example `Providers(local=None)`.
+- `RunResult.failure` (a `ProviderFailure` with `status`, `code` and `text`) reports why a model failure suspended a run. `text` is the provider's error message, on the result returned by the call that hit the failure only. Treat it as untrusted text. See [Run results](docs/agents.md#run-results).
+- Python `@tool(description=...)` sets the tool description instead of the docstring.
+- TypeScript infers the argument types of `execute` from a literal `parameters` schema, so `execute: async ({ orderId }) => ...` needs no annotation. This needs TypeScript 5.0 or later in your project. A schema in a `JsonObject` variable still gives `JsonObject` arguments.
 
 Once the store is migrated, unfinished runs resume on this version as described in the first entry.
 

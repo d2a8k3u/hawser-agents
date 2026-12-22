@@ -101,13 +101,16 @@ fn reply_text(decoded: &Decoded) -> String {
 }
 
 fn invalid_response() -> Decoded {
-    Decoded::Failure(Failure {
-        class: Class::InvalidResponse,
-        status: Some(OK),
-        code: None,
-        retry_after_ms: None,
-        usage: None,
-    })
+    Decoded::Failure {
+        failure: Failure {
+            class: Class::InvalidResponse,
+            status: Some(OK),
+            code: None,
+            retry_after_ms: None,
+            usage: None,
+        },
+        text: None,
+    }
 }
 
 fn runtime(model: &str) -> Value {
@@ -379,13 +382,16 @@ fn anthropic_stream_errors() {
         let (deltas, decoded) = decode_stream(Provider::Anthropic, &sse(&events));
         assert_eq!(deltas, "Hi", "{error_type:?}");
         let expected = match error_type {
-            Some(error_type) => Decoded::Failure(Failure {
-                class,
-                status: Some(OK),
-                code: Some(error_type.to_owned()),
-                retry_after_ms: None,
-                usage: None,
-            }),
+            Some(error_type) => Decoded::Failure {
+                failure: Failure {
+                    class,
+                    status: Some(OK),
+                    code: Some(error_type.to_owned()),
+                    retry_after_ms: None,
+                    usage: None,
+                },
+                text: Some("stream failed".to_owned()),
+            },
             None => Decoded::Reply(Reply {
                 parts: vec![Piece::Text("Hi".to_owned())],
                 stop: hawser_agents_core::codec::Stop::End,
@@ -455,7 +461,11 @@ fn gemini_stream_stop_rows() {
         Provider::Gemini,
         &sse(&[(SSE_MESSAGE, chunk(json!([{"text": "Hi"}]), Some("SAFETY")))]),
     );
-    let Decoded::Failure(Failure { class, code, .. }) = safety else {
+    let Decoded::Failure {
+        failure: Failure { class, code, .. },
+        ..
+    } = safety
+    else {
         panic!("expected a refusal, got {safety:?}");
     };
     assert_eq!((class, code.as_deref()), (Class::Refused, Some("SAFETY")));

@@ -23,7 +23,7 @@ from fake_provider import (
 )
 from memory_port import ExactMemoryPort
 from store_harness import query_postgres
-from tracing_harness import captured_logs, log_text, recording_tracer
+from tracing_harness import captured_logs, log_text, record_event, recording_tracer
 
 from hawser_agents import (
     Agent,
@@ -445,7 +445,7 @@ def test_memory_fault_becomes_an_error_result_and_the_run_goes_on(
         recovered_ids = tool_output(fake.requests[3])["ids"]
 
     [warning] = [
-        record for record in records if record.getMessage() == "memory_unavailable"
+        record for record in records if record_event(record) == "memory_unavailable"
     ]
     assert outputs == ("Could not save.", "Saved.")
     assert faulted_output == {"error": "memory_unavailable"}

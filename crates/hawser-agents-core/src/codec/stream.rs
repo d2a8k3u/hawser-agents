@@ -216,7 +216,7 @@ impl AnthropicReply {
 
     fn decode(&self, status: u16, headers: &BTreeMap<String, String>, now_ms: u64) -> Decoded {
         if let Some(error) = &self.error {
-            return Decoded::Failure(anthropic::stream_error(status, headers, error, now_ms));
+            return anthropic::stream_error(status, headers, error, now_ms);
         }
         let Ok(content) = self
             .blocks

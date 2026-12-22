@@ -89,6 +89,7 @@ export type CoreResult = {
   readonly children?: readonly CoreChild[];
   readonly handed_off_to?: readonly string[];
   readonly spent?: CoreSpent;
+  readonly failure?: { readonly status?: number; readonly code?: string; readonly text?: string };
 };
 
 export type CoreEvent = {

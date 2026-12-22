@@ -1,7 +1,7 @@
-import type { CoreApproval, CoreChild, CoreInput, CoreSpent, Doc, ToolCall } from "./core.ts";
+import type { CoreApproval, CoreChild, CoreInput, CoreResult, CoreSpent, Doc, ToolCall } from "./core.ts";
 import { isApprovalRequest } from "./doc-state.ts";
 import { CoreDefect } from "./errors.ts";
-import type { ChildRun, PendingApproval, RunResult } from "./result.ts";
+import type { ChildRun, PendingApproval, ProviderFailure, RunResult } from "./result.ts";
 
 const CHILD_RESULT = "child_result";
 const CLOSED = "closed";
@@ -85,7 +85,15 @@ export function runSnapshot(
     journalVersion,
     children: childRuns(result.children ?? []),
     handedOffTo: Object.freeze([...(result.handed_off_to ?? [])]),
+    failure: providerFailure(result.failure),
   });
+}
+
+function providerFailure(failure: CoreResult["failure"]): ProviderFailure | undefined {
+  if (failure === undefined) {
+    return undefined;
+  }
+  return Object.freeze({ status: failure.status, code: failure.code, text: failure.text });
 }
 
 function childRuns(children: readonly CoreChild[]): readonly ChildRun[] {

@@ -34,4 +34,4 @@ export { ApprovalNotPending, AmbiguousApproval, AgentMismatch, StoreUnavailable,
 export { TenantRunCap, StoreMisconfigured, StoreSchemaOutdated, StoreSchemaNewer } from "./errors.ts";
 export { InvalidTenant, JournalIncompatible, RunCancelled, AgentFileError } from "./errors.ts";
 export { MemoryExtensionMissing, MemoryDimensionMismatch, MemoryIdExists, MemoryUnavailable } from "./errors.ts";
-export type { ChildApproval, ChildRun, PendingApproval, RunResult, Usage } from "./result.ts";
+export type { ChildApproval, ChildRun, PendingApproval, ProviderFailure, RunResult, Usage } from "./result.ts";

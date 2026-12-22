@@ -12,7 +12,7 @@ from hawser_agents import Agent, Budgets, SQLiteStore
 agent = Agent(
     "Support Agent",
     "gpt-5.5",
-    instructions="Answer questions about orders.",
+    instructions="Answer questions about orders. State only what the tools returned.",
     tools=[lookup_order],
     fallback=["claude-sonnet-4-5"],
     store=SQLiteStore("runs.db"),
@@ -32,7 +32,7 @@ const lookupOrder = tool({
 const agent = new Agent({
   name: "Support Agent",
   model: "gpt-5.5",
-  instructions: "Answer questions about orders.",
+  instructions: "Answer questions about orders. State only what the tools returned.",
   tools: [lookupOrder],
   fallback: ["claude-sonnet-4-5"],
   store: new SqliteStore("runs.db"),
@@ -122,6 +122,9 @@ Every run method returns a `RunResult`.
 | `pending_approvals` (`pendingApprovals`) | One `PendingApproval` (call id, tool, arguments) per tool call of this run waiting for a decision. |
 | `children` | One `ChildRun` (run id, effect, agent, mode, status, approvals) per direct child. `mode` is `"tool"`, `"handoff"` or `"step"`; `approvals` lists a `ChildApproval` (run id, call id) for each call waiting in that child. |
 | `handed_off_to` (`handedOffTo`) | The run ids of the agents the conversation was handed to, in order. |
+| `failure` | A `ProviderFailure` with `status`, `code` and `text` when a model failure suspended the run (`models_exhausted`, `provider_rejected`, `provider_response_invalid` or `refused`), otherwise `None` (`undefined`). Each field is `None` when the provider gave none. |
+
+`failure.text` is the provider's error message with registered secrets redacted, limited to printable ASCII (other characters are replaced) and to 512 bytes. Only the result returned by the call that hit the failure carries it. `get` and later reads return `status` and `code` without `text`. The text is chosen by the provider and can echo values from your request, including end-user input. Escape it for the place you write it to, and never render it as HTML or markdown or put it into a prompt.
 
 ## Run outcomes
 
@@ -129,8 +132,8 @@ Every run method returns a `RunResult`.
 | --- | --- | --- |
 | `completed` | none | Read `output`. |
 | `suspended` | none, pending approvals not empty | Call `approve` or `deny` for each call id. |
-| `suspended` | `models_exhausted` | Every model in the chain failed after its retries. Fix the cause, then `resume`, which starts again from the first model. |
-| `suspended` | `provider_rejected` | The provider answered with a non-retryable error or a redirect. Fix the request or the key, then `resume`. |
+| `suspended` | `models_exhausted` | Every model in the chain failed after its retries. `failure` describes the last failure. Fix the cause, then `resume`, which starts again from the first model. |
+| `suspended` | `provider_rejected` | The provider answered with a non-retryable error or a redirect. `failure` holds its status, code and text. Fix the request or the key, then `resume`. |
 | `suspended` | `provider_response_invalid` | The reply could not be parsed, was too large (16 MiB, or 1 MiB for one streamed event), or had a tool call with an empty or repeated call id. Not retried, not sent to a fallback. |
 | `suspended` | `refused` | The last model in the chain refused. A refusal moves to the next fallback first. |
 | `stopped` | `budget_steps`, `budget_model_calls`, `budget_tokens`, `budget_tool_calls` | A budget was reached. Start a new run with larger budgets. |
@@ -169,6 +172,17 @@ async def refund(
 
 Supported hints are `str`, `int`, `float`, `bool`, `None`, `list[T]`, `dict[str, T]`, `T | None` and `Literal[...]` of strings, integers, booleans and `None`. Every parameter needs a hint, and any other annotation raises `TypeError` when the decorator runs. A parameter annotated `ToolContext` is filled in by the SDK and is not part of the schema. The tool name is the function name.
 
+To write the description the model sees yourself, pass `description` to `@tool`. It is used as written instead of the docstring, and an empty string is allowed. A `description` that is not a `str` raises `TypeError` when the decorator runs.
+
+```python
+from hawser_agents import tool
+
+
+@tool(description="Look up an order by its id.")
+def lookup_order(order_id: str) -> dict[str, str]:
+    return orders.fetch(order_id)
+```
+
 In TypeScript, call `tool` with a name, a description, an optional JSON schema and `execute`.
 
 ```ts
@@ -196,7 +210,7 @@ const refund = tool({
 });
 ```
 
-`execute` receives the arguments and a `ToolContext` with `runId`, `idempotencyKey` and `signal`. Without `parameters` the tool accepts any object. Supported schema keywords are `type`, `properties`, `required`, `items`, `enum` and `additionalProperties` (a boolean or a schema); `description`, `title` and `default` are ignored, and any other keyword raises `StartError` when the run starts.
+`execute` receives the arguments and a `ToolContext` with `runId`, `idempotencyKey` and `signal`. When `parameters` is an object literal written in the `tool` call, as above, TypeScript infers the argument types from it: `orderId` is a `string` and `reason` is `"damaged" | "late"`, so you annotate nothing. This needs TypeScript 5.0 or later in your project. A schema kept in a variable typed `JsonObject`, or no `parameters`, gives `execute` plain `JsonObject` arguments, and an annotation you write on `execute` yourself is not checked against the schema. Without `parameters` the tool accepts any object. Supported schema keywords are `type`, `properties`, `required`, `items`, `enum` and `additionalProperties` (a boolean or a schema); `description`, `title` and `default` are ignored, and any other keyword raises `StartError` when the run starts.
 
 In both SDKs a tool name must match `^[a-zA-Z0-9_-]{1,64}$`, else the run fails to start with `StartError`. The SDK checks the model's arguments against the schema before it calls the tool.
 

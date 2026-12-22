@@ -1,10 +1,11 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 
 import { Agent } from "../src/agent.ts";
 import type { JsonObject, ProviderName } from "../src/core.ts";
 import { StoreUnavailable } from "../src/errors.ts";
 import { Providers } from "../src/providers.ts";
+import type { RunResult } from "../src/result.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
 import { tool, type ToolContext } from "../src/tool.ts";
 import {
@@ -329,6 +330,89 @@ test("fallback then models exhausted", async (t) => {
     ...Array<string>(4).fill("gpt-6-luna"),
     ...Array<string>(4).fill("gpt-5.5-2026-11-13"),
   ]);
+});
+
+const BILLING_SECRET = "billing-token-7f3a9c";
+
+async function suspendOnBillingError(t: TestContext): Promise<{ result: RunResult; read: RunResult }> {
+  const server = await fake(t, {
+    replies: [
+      {
+        status: 402,
+        body: JSON.stringify({
+          error: { message: `Insufficient balance: ${BILLING_SECRET}\nretry`, code: "insufficient_quota" },
+        }),
+      },
+    ],
+  });
+  const agent = new Agent({
+    name: "assistant",
+    model: "gpt-5.5",
+    providers: openaiAt(server.url),
+    secrets: { billing: BILLING_SECRET },
+  });
+  const result = await agent.run("hello");
+  return { result, read: await agent.get(result.runId) };
+}
+
+test("provider error text on suspended result", async (t) => {
+  const { result } = await suspendOnBillingError(t);
+
+  assert.deepEqual([result.status, result.reason], ["suspended", "provider_rejected"]);
+  assert.deepEqual(result.failure, {
+    status: 402,
+    code: "insufficient_quota",
+    text: "Insufficient balance: [REDACTED:billing] retry",
+  });
+  assert.equal(Object.isFrozen(result.failure), true);
+});
+
+test("get reports failure without text", async (t) => {
+  const { read } = await suspendOnBillingError(t);
+
+  assert.deepEqual(read.failure, { status: 402, code: "insufficient_quota", text: undefined });
+});
+
+test("completed and approval results have no failure", async (t) => {
+  const completedServer = await fake(t, { replies: [{ body: fixture("openai-text.json") }] });
+  const approvalServer = await fake(t, { script: ONE_STEP("delete_records", { id: 7 }) });
+  const deleteRecords = tool({
+    name: "delete_records",
+    description: "Delete records",
+    requiresApproval: true,
+    execute: async () => "deleted",
+  });
+
+  const completed = await new Agent({ name: "assistant", model: "gpt-5.5", providers: openaiAt(completedServer.url) }).run(
+    "hello",
+  );
+  const awaiting = await new Agent({
+    name: "assistant",
+    model: "gpt-5.5",
+    tools: [deleteRecords],
+    providers: openaiAt(approvalServer.url),
+  }).run("clean up");
+
+  for (const result of [completed, awaiting]) {
+    assert.equal("failure" in result, true, result.status);
+    assert.equal(result.failure, undefined, result.status);
+  }
+  assert.deepEqual([completed.status, awaiting.status], ["completed", "suspended"]);
+});
+
+test("failure without body message has no text", async (t) => {
+  const server = await fake(t, { replies: [{ status: 503, body: "{}" }] });
+  const agent = new Agent({
+    name: "assistant",
+    model: "gpt-5.5",
+    fallback: ["gpt-6-luna", "openai:gpt-5.5-2026-11-13"],
+    providers: openaiAt(server.url),
+  });
+
+  const result = await agent.run("hello");
+
+  assert.equal(result.reason, "models_exhausted");
+  assert.deepEqual(result.failure, { status: 503, code: undefined, text: undefined });
 });
 
 const RETRY_SLEEP_BOUND_MS = 90_000;

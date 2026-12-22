@@ -1,9 +1,10 @@
 import asyncio
+import json
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from agent_harness import KEY, request_messages
@@ -21,14 +22,17 @@ from tracing_harness import (
     DETERMINISTIC_CLOCK,
     captured_logs,
     log_text,
+    record_event,
     recording_tracer,
     span_text,
 )
 
 from hawser_agents import (
     Agent,
+    ApprovalNotPending,
     Budgets,
     InMemoryStore,
+    MissingApiKey,
     ModelSettings,
     Permissions,
     ProviderConfig,
@@ -37,10 +41,17 @@ from hawser_agents import (
     Rule,
     RunNotFound,
     tool,
+    tracing,
 )
 from hawser_agents.stores.contract import DEFAULT_TENANT
 from hawser_agents.tools import Tool
-from hawser_agents.tracing import TENANT_ATTRIBUTE
+from hawser_agents.tracing import (
+    TENANT_ATTRIBUTE,
+    LogFields,
+    LogRecord,
+    log_event,
+    message_text,
+)
 
 RUN_ID = "traced-run"
 TENANT_A = "a"
@@ -439,9 +450,13 @@ def run_records() -> Sequence[logging.LogRecord]:
     return list(records)
 
 
-def record_event(record: logging.LogRecord) -> str:
-    fields: Mapping[str, object] = record.__dict__
-    return str(fields["event"])
+def rebuilt(record: logging.LogRecord) -> LogRecord:
+    fields = {
+        key: value
+        for key, value in record.__dict__.items()
+        if key in LOG_FIELDS - {"event"}
+    }
+    return LogRecord(record.levelno, record_event(record), cast(LogFields, fields))
 
 
 def test_one_log_record_per_event_kind(
@@ -459,10 +474,14 @@ def test_one_log_record_per_event_kind(
         "history_trimmed": logging.INFO,
         "run_stopped": logging.WARNING,
         "run_suspended": logging.WARNING,
-        "sdk_error": logging.WARNING,
+        "sdk_error": logging.DEBUG,
     }
     assert all(
-        record.getMessage() == record.__dict__["event"] for record in run_records
+        record.getMessage() == message_text(rebuilt(record)) for record in run_records
+    )
+    assert (
+        by_kind["sdk_error"].getMessage()
+        == f"sdk_error run_id={RUN_ID} tenant=default class=RunNotFound"
     )
     assert (fields["model_retry"]["class"], fields["model_retry"]["model"]) == (
         "server_error",
@@ -494,6 +513,118 @@ def test_logs_carry_no_payload(run_records: Sequence[logging.LogRecord]) -> None
 
     assert len(texts) == 6
     assert hits == Counter()
+
+
+def test_message_text_lists_fields_in_builder_order() -> None:
+    error = LogRecord(
+        logging.DEBUG,
+        "sdk_error",
+        {"run_id": "r-1", "tenant": "acme", "class": "RunNotFound"},
+    )
+    trimmed = LogRecord(logging.INFO, "history_trimmed", {"run_id": "r-1", "seq": 3})
+
+    assert message_text(error) == "sdk_error run_id=r-1 tenant=acme class=RunNotFound"
+    assert message_text(trimmed) == "history_trimmed run_id=r-1 seq=3"
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "a b",
+        'say "hi"',
+        "k=v",
+        "line\nforged=1",
+        "é",
+        "\x1b[31m",
+        "\x7f",
+        "back\\slash",
+        "",
+    ],
+)
+def test_message_text_quotes_unsafe_values(problem: str) -> None:
+    text = message_text(
+        LogRecord(logging.WARNING, "redaction_failed", {"problem": problem})
+    )
+
+    assert text == f"redaction_failed problem={json.dumps(problem)}"
+    assert not {"\n", "\r", "\x1b"} & set(text)
+    assert text.isascii()
+
+
+def test_disabled_level_builds_no_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[LogRecord] = []
+
+    def counting_message_text(record: LogRecord) -> str:
+        built.append(record)
+        return message_text(record)
+
+    monkeypatch.setattr(tracing, "message_text", counting_message_text)
+    fields: LogFields = {"run_id": RUN_ID, "seq": 1}
+    with captured_logs() as records:
+        logging.getLogger("hawser_agents").setLevel(logging.WARNING)
+        log_event(LogRecord(logging.INFO, "history_trimmed", fields))
+        log_event(LogRecord(logging.DEBUG, "sdk_error", fields))
+        assert (len(built), len(records)) == (0, 0)
+        log_event(LogRecord(logging.WARNING, "run_stopped", fields))
+
+    assert (len(built), len(records)) == (1, 1)
+
+
+def unknown_run_read() -> None:
+    agent = Agent(AGENT_NAME, MODEL, instructions=CANARIES["instructions"])
+    with pytest.raises(RunNotFound):
+        asyncio.run(agent.get(RUN_ID))
+
+
+def unknown_call_approved() -> None:
+    @tool(requires_approval=True)
+    def send_report(summary: str) -> str:
+        return "sent"
+
+    reply = openai_tool_calls(("call_a", "send_report", {"summary": "a"}))
+    with FakeProvider([reply]) as fake:
+        agent = Agent(
+            AGENT_NAME, MODEL, tools=[send_report], providers=providers_for(fake)
+        )
+
+        async def act() -> None:
+            result = await agent.run("Send the report.", run_id=RUN_ID)
+            assert result.status == "suspended"
+            await agent.approve(RUN_ID, "call_unknown")
+
+        with pytest.raises(ApprovalNotPending):
+            asyncio.run(act())
+
+
+def run_without_api_key() -> None:
+    agent = Agent(AGENT_NAME, MODEL, providers=Providers())
+    with pytest.raises(MissingApiKey):
+        asyncio.run(agent.run(CANARIES["input"], run_id=RUN_ID))
+
+
+@pytest.mark.parametrize(
+    "raise_error", [unknown_run_read, unknown_call_approved, run_without_api_key]
+)
+def test_unconfigured_process_prints_nothing_for_raised_errors(
+    raise_error: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    root = logging.getLogger()
+    sdk_logger = logging.getLogger("hawser_agents")
+    saved = (root.handlers[:], root.level, sdk_logger.level)
+    root.handlers.clear()
+    root.setLevel(logging.WARNING)
+    sdk_logger.setLevel(logging.NOTSET)
+    try:
+        raise_error()
+    finally:
+        root.handlers[:] = saved[0]
+        root.setLevel(saved[1])
+        sdk_logger.setLevel(saved[2])
+
+    assert capsys.readouterr().err == ""
 
 
 def test_child_agent_spans_nest_under_the_calling_tool_span() -> None:
@@ -654,10 +785,10 @@ def test_handoff_limit_logs_run_stopped_warning_then_info() -> None:
     stops = [
         record
         for record in records
-        if record.getMessage() in ("handoff_limit", "run_stopped")
+        if record_event(record) in ("handoff_limit", "run_stopped")
     ]
     assert result.reason == "handoff_limit"
-    assert [(record.getMessage(), record.levelno) for record in stops] == [
+    assert [(record_event(record), record.levelno) for record in stops] == [
         ("run_stopped", logging.WARNING),
         ("handoff_limit", logging.INFO),
     ]
