@@ -1,7 +1,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +34,13 @@ import {
 import { SCHEMA_VERSION } from "../src/stores/schema-version.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
 import { openJournalDatabase } from "../src/stores/sqlite-journal.ts";
-import { DEFAULT_TENANT as TENANT, type Journal, type Parent, type Store } from "../src/stores/store.ts";
+import {
+  DEFAULT_TENANT as TENANT,
+  type Journal,
+  type Parent,
+  type Store,
+  type StoreOptions,
+} from "../src/stores/store.ts";
 import { Child } from "./child-process.ts";
 import { READY_SIGNAL as CREATE_SCHEMA_READY } from "./create-schema-child.ts";
 import { HALF_PARENT_LINK_UPDATES, PARENT_CHECK, SQLITE_PARENT_CHECK_VIOLATION } from "./parent-link.ts";
@@ -508,6 +514,27 @@ describe("memory", () => {
   const store = new InMemoryStore();
 
   storeContract(() => [store, store]);
+});
+
+test("InMemoryStore refuses encryption", () => {
+  const options: StoreOptions = { encryption: { keys: [randomBytes(32)] } };
+
+  assert.throws(() => new InMemoryStore(options), {
+    name: "TypeError",
+    message: "InMemoryStore takes no encryption: it keeps journals in memory only",
+  });
+});
+
+test("InMemoryStore keeps tenantRunCap", async () => {
+  const store = new InMemoryStore({ tenantRunCap: 2 });
+
+  await store.create(TENANT, "first", [ENTRY_MARKER], JOURNAL_VERSION, false, ROOT);
+  await store.create(TENANT, "second", [ENTRY_MARKER], JOURNAL_VERSION, false, ROOT);
+
+  await assert.rejects(
+    store.create(TENANT, "third", [ENTRY_MARKER], JOURNAL_VERSION, false, ROOT),
+    errors.TenantRunCap,
+  );
 });
 
 describe("sqlite", () => {

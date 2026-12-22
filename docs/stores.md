@@ -65,7 +65,7 @@ const key = Buffer.from(process.env.JOURNAL_KEY ?? "", "hex");
 const store = new SqliteStore("agent.db", { encryption: { keys: [key] } });
 ```
 
-`PostgresStore(pool, encryption=...)` and `new PostgresStore(pool, { encryption })` take the same value. `InMemoryStore` does not encrypt: Python rejects the `encryption` argument, and TypeScript ignores `encryption` in its options.
+`PostgresStore(pool, encryption=...)` and `new PostgresStore(pool, { encryption })` take the same value. `InMemoryStore` does not encrypt: both SDKs reject the `encryption` argument.
 
 Python needs the `encryption` extra, `pip install "hawser-agents[encryption]"`. Without it the store raises an `ImportError` that names the extra. TypeScript needs nothing to install.
 

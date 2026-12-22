@@ -54,6 +54,7 @@ def tool(fn: ToolFunction, /) -> Tool: ...
 @overload
 def tool(
     *,
+    name: str | None = None,
     requires_approval: bool = False,
     redact: Sequence[str] = (),
     description: str | None = None,
@@ -62,10 +63,13 @@ def tool(
     fn: ToolFunction | None = None,
     /,
     *,
+    name: str | None = None,
     requires_approval: bool = False,
     redact: Sequence[str] = (),
     description: str | None = None,
 ) -> Tool | Callable[[ToolFunction], Tool]:
+    if name is not None and not isinstance(name, str):
+        raise TypeError("name must be a str")
     if isinstance(redact, str):
         raise TypeError("redact must be a sequence of JSON Pointers, not a str")
     if description is not None and not isinstance(description, str):
@@ -74,7 +78,7 @@ def tool(
     def declare(function: ToolFunction) -> Tool:
         parameters, context_parameter = derive_schema(function)
         return Tool(
-            name=function.__name__,
+            name=function.__name__ if name is None else name,
             description=_description(function) if description is None else description,
             parameters=parameters,
             requires_approval=requires_approval,

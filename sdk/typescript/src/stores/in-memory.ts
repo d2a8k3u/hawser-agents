@@ -65,7 +65,10 @@ export class InMemoryStore implements Store, RunCatalog {
   readonly #openRunsByTenant = new Map<string, number>();
   readonly #childrenByTenant = new Map<string, Map<string, string[]>>();
 
-  constructor(options: StoreOptions = {}) {
+  constructor(options: Pick<StoreOptions, "tenantRunCap"> = {}) {
+    if (Object.hasOwn(options, "encryption")) {
+      throw new TypeError("InMemoryStore takes no encryption: it keeps journals in memory only");
+    }
     this.#tenantRunCap = validTenantRunCap(options);
   }
 

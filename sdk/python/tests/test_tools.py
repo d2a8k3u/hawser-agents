@@ -1,10 +1,22 @@
 import asyncio
 import inspect
+import json
 from collections.abc import Callable
 from typing import Literal
 
 import pytest
+from agent_harness import KEY, fake_providers, journal, of_type
+from fake_provider import FakeProvider, openai_text, openai_tool_calls
 
+from hawser_agents import (
+    Agent,
+    InMemoryStore,
+    Permissions,
+    ProviderConfig,
+    Providers,
+    Rule,
+    StartError,
+)
 from hawser_agents.core import CoreRun
 from hawser_agents.tools import Tool, ToolContext, tool
 
@@ -187,3 +199,74 @@ def test_non_str_description_raises_at_decoration(value: object) -> None:
 
     with pytest.raises(TypeError, match=r"^description must be a str$"):
         untyped(description=value)
+
+
+ORDER_CALL_ID = "call_order"
+LOOPBACK_PROVIDERS = Providers(
+    openai=ProviderConfig(base_url="http://127.0.0.1:9", api_key=KEY)
+)
+
+
+def fetch(order_id: str) -> str:
+    return f"order {order_id}"
+
+
+def run_lookup_order(allowed_tool: str) -> tuple[FakeProvider, InMemoryStore]:
+    store = InMemoryStore()
+    replies = [
+        openai_tool_calls((ORDER_CALL_ID, "lookup_order", {"order_id": "o-1"})),
+        openai_text("Done."),
+    ]
+    with FakeProvider(replies) as fake:
+        agent = Agent(
+            "assistant",
+            "gpt-5.5",
+            tools=[tool(name="lookup_order")(fetch)],
+            store=store,
+            providers=fake_providers(fake),
+            permissions=Permissions(allow=(Rule(allowed_tool),)),
+        )
+        asyncio.run(agent.run("Where is my order?", run_id="named"))
+    return fake, store
+
+
+def test_name_overrides_function_name_everywhere() -> None:
+    fake, store = run_lookup_order("lookup_order")
+    _, denied_store = run_lookup_order("fetch")
+
+    request_tools = json.loads(fake.requests[0].body)["tools"]
+    assert [entry["function"]["name"] for entry in request_tools] == ["lookup_order"]
+    entries = journal(store, "named")
+    [called] = of_type(entries, "tool_called")
+    [returned] = of_type(entries, "tool_returned")
+    assert called["tool"] == "lookup_order"
+    assert returned["output"] == "order o-1"
+    [denied] = of_type(journal(denied_store, "named"), "tool_denied")
+    assert denied["tool"] == "lookup_order"
+
+
+def test_omitted_name_keeps_function_name() -> None:
+    assert tool(fetch).name == "fetch"
+
+
+@pytest.mark.parametrize("value", [1, b"x"])
+def test_non_str_name_raises_at_decoration(value: object) -> None:
+    untyped: Callable[..., object] = tool
+
+    with pytest.raises(TypeError, match=r"^name must be a str$"):
+        untyped(name=value)
+
+
+def run_rejected(tools: list[Tool]) -> None:
+    agent = Agent("assistant", "gpt-5.5", tools=tools, providers=LOOPBACK_PROVIDERS)
+    asyncio.run(agent.run("hi", run_id="rejected"))
+
+
+def test_empty_name_fails_start_before_any_provider_call() -> None:
+    with pytest.raises(StartError, match=r"tools\[0\]\.name"):
+        run_rejected([tool(name="")(fetch)])
+
+
+def test_duplicate_explicit_names_fail_start() -> None:
+    with pytest.raises(StartError, match="duplicate tool name"):
+        run_rejected([tool(name="x")(fetch), tool(name="x")(documented_lookup)])
