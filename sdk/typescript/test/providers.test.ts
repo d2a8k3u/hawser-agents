@@ -414,6 +414,20 @@ test("invalid proxy variable is a start error without its value", () => {
   assert.ok(!inspect(failure, { depth: null }).includes(password));
 });
 
+test("unsupported proxy scheme error holds no proxy URL", () => {
+  const failure = (() => {
+    try {
+      return new HttpPool(1, { HTTPS_PROXY: "socks5://u:s3cret@127.0.0.1:1" });
+    } catch (thrown) {
+      return thrown;
+    }
+  })();
+
+  assert.ok(failure instanceof StartError, inspect(failure));
+  const shown = inspect(failure, { depth: null });
+  assert.ok(!shown.includes("s3cret") && !shown.includes("u:"), shown);
+});
+
 test("redirect not followed", async (t) => {
   const server = await fake(t, { replies: [{ status: 302, headers: { location: "/elsewhere" } }] });
 
@@ -729,6 +743,89 @@ test("host in NO_PROXY bypasses HTTPS_PROXY", async (t) => {
     [result, tunnel.connections, stalledOrigin.connections],
     [{ failure: "connection", random: FIXED_RANDOM }, 0, 1],
   );
+});
+
+type ProxyEnvCase = {
+  readonly name: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly expect: "proxy" | "direct" | "refused";
+};
+
+const PROXY_ENV_CASES = JSON.parse(
+  readFileSync(new URL("../../../conformance/proxy/env-cases.json", import.meta.url), "utf8"),
+) as readonly ProxyEnvCase[];
+const PROXY_TARGET_HOST = "127.0.0.1";
+const UNSUPPORTED_PROXY_SCHEME = "HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://";
+const ROUTE_BY_CONNECTIONS: ReadonlyMap<string, ProxyEnvCase["expect"]> = new Map([
+  ["proxy 1 origin 0", "proxy"],
+  ["proxy 0 origin 1", "direct"],
+]);
+
+function boundProxyEnv(env: Readonly<Record<string, string>>, proxyPort: number): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(env).map(([name, value]) => [
+      name,
+      value.replaceAll("{proxy}", `${PROXY_TARGET_HOST}:${proxyPort}`).replaceAll("{target}", PROXY_TARGET_HOST),
+    ]),
+  );
+}
+
+function builtOrRefusal(build: () => CheckedRun): CheckedRun | "refused" {
+  try {
+    return build();
+  } catch (thrown) {
+    if (thrown instanceof StartError && thrown.message === UNSUPPORTED_PROXY_SCHEME) {
+      return "refused";
+    }
+    throw thrown;
+  }
+}
+
+async function proxyEnvOutcome(t: TestContext, env: Readonly<Record<string, string>>): Promise<string> {
+  const stalledOrigin = await proxy(t, "silent");
+  const silent = await proxy(t, "silent");
+  const providers = builtOrRefusal(() =>
+    builtUnderProxyEnv(boundProxyEnv(env, silent.port), () =>
+      checkedProviders("openai", `https://${PROXY_TARGET_HOST}:${stalledOrigin.port}`, {}, {
+        connectTimeoutS: STALL_CONNECT_TIMEOUT_S,
+        timeoutS: LONG_TIMEOUT_S,
+      }),
+    ),
+  );
+  if (providers === "refused") {
+    return providers;
+  }
+  await providers.call(modelCall("openai"));
+  await providers.close();
+  const connections = `proxy ${silent.connections} origin ${stalledOrigin.connections}`;
+  return ROUTE_BY_CONNECTIONS.get(connections) ?? connections;
+}
+
+test("proxy env cases match the shared table", async (t) => {
+  const outcomes = await Promise.all(
+    PROXY_ENV_CASES.map(async ({ name, env }) => [name, await proxyEnvOutcome(t, env)]),
+  );
+
+  assert.ok(PROXY_ENV_CASES.length >= 13);
+  assert.deepEqual(
+    outcomes,
+    PROXY_ENV_CASES.map(({ name, expect }) => [name, expect]),
+  );
+});
+
+test("NO_PROXY CIDR does not match", async (t) => {
+  const stalledOrigin = await proxy(t, "silent");
+  const silent = await proxy(t, "silent");
+  const providers = builtUnderProxyEnv({ HTTPS_PROXY: silent.url, NO_PROXY: "127.0.0.0/8" }, () =>
+    checkedProviders("openai", `https://127.0.0.1:${stalledOrigin.port}`, {}, {
+      connectTimeoutS: STALL_CONNECT_TIMEOUT_S,
+      timeoutS: LONG_TIMEOUT_S,
+    }),
+  );
+
+  await providers.call(modelCall("openai"));
+
+  assert.deepEqual([silent.connections, stalledOrigin.connections], [1, 0]);
 });
 
 test("env proxy never carries cleartext http", async (t) => {

@@ -776,6 +776,18 @@ test("env proxy never carries cleartext http to MCP", async (t) => {
   assert.deepEqual(mcp.records().map((record) => record.headers?.authorization), [`Bearer ${BEARER_CANARY}`]);
 });
 
+test("MCP over an unsupported proxy scheme fails start", async (t) => {
+  const proxy = await silentProxy(t);
+  const mcp = await fakeServer(t, "http", { tools: [textTool("search")] });
+  const agent = mcpAgent(t, await greeting(t), [mcp.server]);
+  setEnv(t, "HTTPS_PROXY", `socks5://127.0.0.1:${proxy.port}`);
+
+  const failure = await started(agent).catch((thrown: unknown) => thrown);
+
+  assert.ok(failure instanceof StartError, String(failure));
+  assert.deepEqual([mcp.records().length, proxy.connections], [0, 0]);
+});
+
 test("legacy error names the protocol version the SDK speaks", async (t) => {
   const mcp = await fakeServer(t, "http", { tools: [textTool("search")], legacy: true });
 

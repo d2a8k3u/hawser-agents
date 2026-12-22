@@ -109,7 +109,9 @@ The cap belongs to one `Providers` instance, so create one per process and pass 
 
 ## Proxies
 
-TypeScript sends `https` provider calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`. It reads no other proxy variable, and Node's `NODE_USE_ENV_PROXY` is not needed. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings.
+TypeScript sends `https` provider calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`. It reads no other proxy variable, and Node's `NODE_USE_ENV_PROXY` is not needed. As in Python, a set lowercase variable wins over its uppercase twin, and an empty one means none: `https_proxy=""` turns the proxy off even when `HTTPS_PROXY` is set. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings.
+
+Both SDKs accept only `http://` and `https://` proxies; a proxy without a scheme is an `http` proxy. Any other scheme, such as `socks5://`, fails `Providers` construction with `StartError`, so calls never bypass the proxy you set.
 
 Neither SDK sends a plain `http` call (allowed on loopback only) through a proxy, so a key is never sent to a proxy in clear text.
 

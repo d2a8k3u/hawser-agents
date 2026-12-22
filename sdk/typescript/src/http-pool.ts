@@ -16,13 +16,24 @@ const ENCRYPTED_PROTOCOL = "https:";
 const SCHEME_SEPARATOR = "://";
 const SCHEMELESS_PROXY_SCHEME = "http://";
 const INVALID_PROXY_CONFIG = "ERR_PROXY_INVALID_CONFIG";
+const SUPPORTED_PROXY_SCHEMES: ReadonlySet<string> = new Set(["http", "https"]);
+
+function lowercaseFirst(lowercase: string | undefined, uppercase: string | undefined): string | undefined {
+  return (lowercase ?? uppercase) || undefined;
+}
+
+function isSupportedProxyScheme(proxy: string): boolean {
+  return SUPPORTED_PROXY_SCHEMES.has(proxy.slice(0, proxy.indexOf(SCHEME_SEPARATOR)).toLowerCase());
+}
 
 function httpsProxyEnv(env: ProxyEnv): ProxyEnv {
-  const proxy = env.https_proxy || env.HTTPS_PROXY;
-  return {
-    https_proxy: proxy && !proxy.includes(SCHEME_SEPARATOR) ? `${SCHEMELESS_PROXY_SCHEME}${proxy}` : proxy,
-    no_proxy: env.no_proxy || env.NO_PROXY,
-  };
+  const configured = lowercaseFirst(env.https_proxy, env.HTTPS_PROXY);
+  const proxy =
+    configured && !configured.includes(SCHEME_SEPARATOR) ? `${SCHEMELESS_PROXY_SCHEME}${configured}` : configured;
+  if (proxy !== undefined && !isSupportedProxyScheme(proxy)) {
+    throw new StartError("HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://");
+  }
+  return { https_proxy: proxy, no_proxy: lowercaseFirst(env.no_proxy, env.NO_PROXY) };
 }
 
 function isInvalidProxyConfig(error: unknown): boolean {
@@ -30,12 +41,13 @@ function isInvalidProxyConfig(error: unknown): boolean {
 }
 
 function proxiedHttpsAgent(maxSockets: number, env: ProxyEnv): HttpsAgent {
+  const proxyEnv = httpsProxyEnv(env);
   try {
     return new HttpsAgent({
       keepAlive: true,
       maxSockets,
       timeout: IDLE_SOCKET_TIMEOUT_MS,
-      proxyEnv: httpsProxyEnv(env),
+      proxyEnv,
     });
   } catch (error) {
     if (isInvalidProxyConfig(error)) {

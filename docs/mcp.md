@@ -107,7 +107,7 @@ A tool the server no longer lists when you resume a run returns the error `tool_
 
 `connect_timeout_s` (`connectTimeoutS`, default 10) limits opening the connection to the server. In TypeScript it is one budget for the DNS lookup, the TCP connection, a proxy tunnel and the TLS handshake. In Python it applies to the TCP connection and to the TLS handshake separately, so opening a connection can take up to twice that.
 
-TypeScript sends `https` calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`, and reads no other proxy variable. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings. Neither SDK sends a plain `http` call through a proxy, so the bearer token is never sent to a proxy in clear text.
+TypeScript sends `https` calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`, and reads no other proxy variable. As in Python, a set lowercase variable wins over its uppercase twin, and an empty one means none. Both SDKs accept only `http://` and `https://` proxies; any other scheme, such as `socks5://`, fails the run's start with `StartError` instead of connecting direct. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings. Neither SDK sends a plain `http` call through a proxy, so the bearer token is never sent to a proxy in clear text.
 
 ### Stdio servers
 
