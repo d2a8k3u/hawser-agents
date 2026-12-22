@@ -15,11 +15,13 @@ The `Store` protocol and its values `Journal` and `Parent` are exported for type
 `PostgresStore` needs a driver you install yourself: `asyncpg` (or the `postgres` extra, `pip install "hawser-agents[postgres]"`) in Python, `pg` in TypeScript. Journal encryption in Python needs the `encryption` extra, `pip install "hawser-agents[encryption]"` (see [Encrypt the journal](#encrypt-the-journal)).
 
 ```python
+import os
+
 import asyncpg
 
 from hawser_agents import Agent, PostgresStore
 
-pool = await asyncpg.create_pool(dsn)
+pool = await asyncpg.create_pool(os.environ["DATABASE_URL"])
 store = PostgresStore(pool)
 await store.create_schema()
 agent = Agent("Support Agent", "gpt-5.5", store=store)
@@ -122,6 +124,16 @@ The check runs on one session from your pool. A `synchronous_commit = off` set p
 ## Resume and approve runs
 
 ```python
+from hawser_agents import Agent, SQLiteStore, tool
+
+
+@tool(requires_approval=True)
+def refund(order_id: str) -> str:
+    """Refund an order."""
+    return f"refunded {order_id}"
+
+
+agent = Agent("Support Agent", "gpt-5.5", tools=[refund], store=SQLiteStore("agent.db"))
 result = await agent.run("Refund order 1234", run_id="refund-1234")
 if result.status == "suspended" and result.pending_approvals:
     approval = result.pending_approvals[0]
@@ -170,6 +182,9 @@ A run stays open until it completes or stops. A process killed with `kill -9`, a
 Close such a run:
 
 ```python
+from hawser_agents import Agent, SQLiteStore
+
+agent = Agent("Support Agent", "gpt-5.5", store=SQLiteStore("agent.db"))
 result = await agent.close_run("refund-1234", tenant="acme", actor="ops-7")
 ```
 
@@ -200,6 +215,9 @@ Pages follow the order of the run ids. This sample closes every open run that is
 ```python
 from datetime import datetime, timedelta, timezone
 
+from hawser_agents import Agent, SQLiteStore
+
+agent = Agent("Support Agent", "gpt-5.5", store=SQLiteStore("agent.db"))
 oldest_to_keep = datetime.now(timezone.utc) - timedelta(days=1)
 page = await agent.list_runs(tenant="acme", state="open")
 while True:
@@ -243,6 +261,9 @@ As with `close_run`, close only runs whose process is gone.
 ```python
 from datetime import datetime, timedelta, timezone
 
+from hawser_agents import Agent, SQLiteStore
+
+agent = Agent("Support Agent", "gpt-5.5", store=SQLiteStore("agent.db"))
 cutoff = datetime.now(timezone.utc) - timedelta(days=90)
 deleted = await agent.purge_runs(cutoff, tenant="acme")
 ```

@@ -15,7 +15,11 @@ from hawser_agents import Agent, tool
 @tool(redact=("/ssn", "/cards/*/number"))
 def lookup_customer(customer: str) -> dict[str, object]:
     """Look up a customer."""
-    return crm.fetch(customer)
+    return {
+        "name": customer,
+        "ssn": "000-12-3456",
+        "cards": [{"number": "4111111111111111", "brand": "visa"}],
+    }
 
 
 agent = Agent(

@@ -22,7 +22,20 @@ An agent file describes an agent, or a whole system of agents and workflows, in 
 ```
 
 ```python
-from hawser_agents import Agent, McpHttp
+from hawser_agents import Agent, McpHttp, tool
+
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id} has shipped"
+
+
+@tool
+def search_docs(query: str) -> list[str]:
+    """Search the docs."""
+    return [f"{query}: see the returns policy"]
+
 
 docs = McpHttp("docs", "https://docs.example.com/mcp")
 agent = Agent.from_file(

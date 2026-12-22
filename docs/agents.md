@@ -7,7 +7,14 @@ Names are `snake_case` in Python and `camelCase` in TypeScript. Where they diffe
 ## Define an agent
 
 ```python
-from hawser_agents import Agent, Budgets, SQLiteStore
+from hawser_agents import Agent, Budgets, SQLiteStore, tool
+
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id} has shipped"
+
 
 agent = Agent(
     "Support Agent",
@@ -162,12 +169,16 @@ from typing import Literal
 from hawser_agents import ToolContext, tool
 
 
+async def send_refund(order_id: str, *, idempotency_key: str) -> dict[str, str]:
+    return {"order_id": order_id, "idempotency_key": idempotency_key}
+
+
 @tool(requires_approval=True)
 async def refund(
     order_id: str, reason: Literal["damaged", "late"], ctx: ToolContext
 ) -> dict[str, str]:
     """Refund an order."""
-    return await payments.refund(order_id, idempotency_key=ctx.idempotency_key)
+    return await send_refund(order_id, idempotency_key=ctx.idempotency_key)
 ```
 
 Supported hints are `str`, `int`, `float`, `bool`, `None`, `list[T]`, `dict[str, T]`, `T | None` and `Literal[...]` of strings, integers, booleans and `None`. Every parameter needs a hint, and any other annotation raises `TypeError` when the decorator runs. A parameter annotated `ToolContext` is filled in by the SDK and is not part of the schema. The tool name is the function name.
@@ -180,7 +191,7 @@ from hawser_agents import tool
 
 @tool(description="Look up an order by its id.")
 def lookup_order(order_id: str) -> dict[str, str]:
-    return orders.fetch(order_id)
+    return {"order_id": order_id, "status": "shipped"}
 ```
 
 In TypeScript, call `tool` with a name, a description, an optional JSON schema and `execute`.
@@ -239,7 +250,20 @@ In TypeScript, tools are async functions on the event loop. At the timeout `ctx.
 Without `permissions`, every tool you pass to the agent is available and MCP tools are not (see [MCP tools](mcp.md#mcp-tools)). With `permissions`, the model is offered only the tools an allow rule grants, and a call to anything else is refused.
 
 ```python
-from hawser_agents import Agent, Permissions, Rule
+from hawser_agents import Agent, Permissions, Rule, tool
+
+
+@tool
+def search_docs(query: str) -> list[str]:
+    """Search the docs."""
+    return [f"{query}: see the returns policy"]
+
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id} has shipped"
+
 
 agent = Agent(
     "Support Agent",

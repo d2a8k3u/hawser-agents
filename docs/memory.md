@@ -5,8 +5,19 @@ Memory lets an agent keep facts between runs. The model gets two tools, `memory_
 ## Give an agent memory
 
 ```python
+import os
+from collections.abc import Sequence
+
+import asyncpg
+
 from hawser_agents import Agent, Memory, Permissions, PostgresMemory, Rule
 
+
+async def embed_texts(texts: Sequence[str]) -> list[list[float]]:
+    raise NotImplementedError("return one vector per text from your embedding model")
+
+
+pool = await asyncpg.create_pool(os.environ["DATABASE_URL"])
 memory = Memory("notes", PostgresMemory(pool, dimensions=768), embed=embed_texts)
 
 agent = Agent(
@@ -127,15 +138,19 @@ Erasing what an agent remembered about a user, and the runs that wrote it, takes
 4. Delete the run tree from your store with `delete_tree(root_run_id, tenant=tenant)` (`deleteTree`).
 
 ```python
-await agent.close_run(root_run_id, tenant="acme", actor="ops-7")
-run_ids = await agent.tree_run_ids(root_run_id, tenant="acme")
-for start in range(0, len(run_ids), 1000):
-    await memory.delete(
-        tenant="acme",
-        namespace="user-4711",
-        run_ids=run_ids[start : start + 1000],
-    )
-await agent.delete_tree(root_run_id, tenant="acme")
+from hawser_agents import Agent, Memory
+
+
+async def erase_user_memory(agent: Agent, memory: Memory, root_run_id: str) -> None:
+    await agent.close_run(root_run_id, tenant="acme", actor="ops-7")
+    run_ids = await agent.tree_run_ids(root_run_id, tenant="acme")
+    for start in range(0, len(run_ids), 1000):
+        await memory.delete(
+            tenant="acme",
+            namespace="user-4711",
+            run_ids=run_ids[start : start + 1000],
+        )
+    await agent.delete_tree(root_run_id, tenant="acme")
 ```
 
 ```ts

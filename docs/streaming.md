@@ -5,16 +5,25 @@
 ## Stream a run
 
 ```python
-from hawser_agents import Done, Restart, StepEnd, TextDelta
+import asyncio
 
-text = ""
-async for event in agent.stream("Summarize the open orders"):
-    if isinstance(event, TextDelta):
-        text += event.text
-    elif isinstance(event, (Restart, StepEnd)):
-        text = ""
-    elif isinstance(event, Done):
-        print(event.result.status, event.result.output)
+from hawser_agents import Agent, Done, Restart, StepEnd, TextDelta
+
+agent = Agent("Support Agent", "gpt-5.5")
+
+
+async def main() -> None:
+    text = ""
+    async for event in agent.stream("Summarize the open orders"):
+        if isinstance(event, TextDelta):
+            text += event.text
+        elif isinstance(event, (Restart, StepEnd)):
+            text = ""
+        elif isinstance(event, Done):
+            print(event.result.status, event.result.output)
+
+
+asyncio.run(main())
 ```
 
 ```ts
