@@ -12,7 +12,7 @@ A store keeps the journal of each run: every step is written before its effects 
 
 The `Store` protocol and its values `Journal` and `Parent` are exported for type annotations (in Python from `hawser_agents.stores`); only the three stores above are supported.
 
-`PostgresStore` needs a driver you install yourself: `asyncpg` (or the `postgres` extra, `pip install "hawser-agents[postgres]"`) in Python, `pg` in TypeScript.
+`PostgresStore` needs a driver you install yourself: `asyncpg` (or the `postgres` extra, `pip install "hawser-agents[postgres]"`) in Python, `pg` in TypeScript. Journal encryption in Python needs the `encryption` extra, `pip install "hawser-agents[encryption]"` (see [Encrypt the journal](#encrypt-the-journal)).
 
 ```python
 import asyncpg
@@ -42,6 +42,70 @@ In TypeScript, add an `error` listener to the pool as `pg` requires: the pool em
 `create_schema()` (`createSchema()`) is idempotent and creates the tables on an empty database. On a database that records a newer schema it raises `StoreSchemaNewer` and changes nothing. See [Migrate the store schema](#migrate-the-store-schema).
 
 Every store takes `tenant_run_cap` (`{ tenantRunCap }` as the last argument in TypeScript) to limit unfinished runs per tenant. See [Tenancy](mcp.md#tenancy).
+
+## Encrypt the journal
+
+If you lose every key that sealed a row, you lose the runs in those rows. The SDK cannot recover them and keeps no copy of your keys, so back the keys up apart from the database and its backups.
+
+`SQLiteStore` and `PostgresStore` seal every journal entry with AES-256-GCM before it is written and open it when it is read. Pass the keys as `JournalEncryption(keys)` in Python, as `{ encryption: { keys } }` in TypeScript:
+
+```python
+import os
+
+from hawser_agents import JournalEncryption, SQLiteStore
+
+key = bytes.fromhex(os.environ["JOURNAL_KEY"])
+store = SQLiteStore("agent.db", encryption=JournalEncryption([key]))
+```
+
+```ts
+import { SqliteStore } from "hawser-agents";
+
+const key = Buffer.from(process.env.JOURNAL_KEY ?? "", "hex");
+const store = new SqliteStore("agent.db", { encryption: { keys: [key] } });
+```
+
+`PostgresStore(pool, encryption=...)` and `new PostgresStore(pool, { encryption })` take the same value. `InMemoryStore` does not encrypt: Python rejects the `encryption` argument, and TypeScript ignores `encryption` in its options.
+
+Python needs the `encryption` extra, `pip install "hawser-agents[encryption]"`. Without it the store raises an `ImportError` that names the extra. TypeScript needs nothing to install.
+
+A key is 32 random bytes from a cryptographically secure generator, `secrets.token_bytes(32)` in Python or `crypto.randomBytes(32)` in Node.js. Keep it in a secret store, not in the repository and not in the code. Never derive it from a passphrase, never use a key from `conformance/encryption/vectors.json`, and give each environment and each database its own key. The key list must not be empty and must not repeat a key. A key that is not 32 bytes raises `ValueError` in Python and `RangeError` in TypeScript; a list or key of the wrong type raises `TypeError` in both. Python raises them when you build the `JournalEncryption`, TypeScript when you build the store.
+
+New entries are sealed with the first key in the list. Every key in the list can open entries. Entries carry an id derived from the key bytes, so a store finds the right key without trying them all. [Rotate keys](journal.md#rotate-keys) in two deploys.
+
+### Roll it out
+
+An instance without the key raises `JournalKeyMissing` when it reads a run that an instance with the key wrote. Give every instance that shares the database the key at once, or drain the instances without it first.
+
+Releases before the one that adds journal encryption cannot read sealed entries. Once an instance seals, treat the change as one-way for those releases.
+
+### Existing plaintext rows
+
+Rows written before you set a key stay plaintext. By default a store with a key rejects them with `JournalTampered`. Set `allow_plaintext_rows=True` (`allowPlaintextRows: true`) to read them until those runs are purged:
+
+```python
+import os
+
+from hawser_agents import JournalEncryption
+
+key = bytes.fromhex(os.environ["JOURNAL_KEY"])
+encryption = JournalEncryption([key], allow_plaintext_rows=True)
+```
+
+```ts
+import type { JournalEncryption } from "hawser-agents";
+
+const key = Buffer.from(process.env.JOURNAL_KEY ?? "", "hex");
+const encryption: JournalEncryption = { keys: [key], allowPlaintextRows: true };
+```
+
+New rows are always sealed. With the flag on, a plaintext row after a sealed row of the same run is still rejected. While the flag is on, a writer on your database can replace the leading rows of any run, or all of its rows, even a run written fully sealed, with forged plaintext rows that the store then reads. Keep the window short: purge the old runs (see [List, delete and purge runs](#list-delete-and-purge-runs)), then turn the flag off.
+
+### Storage
+
+Sealed entries are larger. SQLite rows grow by about a third. In Postgres, rows over about 2 kB lose the compression Postgres applies to long text, because ciphertext does not compress; JSON that compressed 2.3 times takes about 3 times the space. Size your storage, WAL and backups for it.
+
+What encryption protects and what it leaves readable is in [Encryption at rest](journal.md#encryption-at-rest).
 
 ## Store failures
 
@@ -97,7 +161,7 @@ These still stop a resume with `JournalError`:
 - A journal with a newer journal version than the release knows, and a journal that a newer release wrote, read by an older release.
 - An unfinished run with journal version 0, which raises `JournalIncompatible`.
 
-Resume does not check that a journal was not edited: whoever can write to the store can change what a run decides within those limits, as they can already change the permissions and budgets it started with. A run's journal is never rewritten. A release that raises the store schema version needs `hawser-agents-migrate` run first: see [Migrate the store schema](#migrate-the-store-schema).
+Resume does not check that a journal was not edited: whoever can write to the store can change what a run decides within those limits, as they can already change the permissions and budgets it started with. With [journal encryption](#encrypt-the-journal) on, an edited or moved sealed entry raises `JournalTampered` instead, with the limits listed in [Encryption at rest](journal.md#encryption-at-rest). A run's journal is never rewritten. A release that raises the store schema version needs `hawser-agents-migrate` run first: see [Migrate the store schema](#migrate-the-store-schema).
 
 ## Abandoned runs
 

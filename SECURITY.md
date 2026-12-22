@@ -12,7 +12,7 @@ Only the latest release gets security fixes.
 
 Some behaviour is by design and documented. A report that one of these allows an attack is still welcome when the docs do not make the risk clear:
 
-- The journal holds inputs, model replies and tool data in plaintext. Anyone who can read the store can read it. See [Journal contents and redaction](docs/journal.md).
+- The journal holds inputs, model replies and tool data in plaintext unless you configure journal encryption. Anyone who can read the store can read it. See [Encrypt the journal](docs/stores.md#encrypt-the-journal) and [Journal contents and redaction](docs/journal.md).
 - Redaction removes registered secrets and marked fields only, by their literal value.
 - The SDK authenticates no one. The tenant and approvals are trusted as your code passes them. See [Tenancy](docs/mcp.md#tenancy) and [Resume and approve runs](docs/stores.md#resume-and-approve-runs).
 - `McpStdio` runs a command on your machine. It must come from configuration you control. See [Stdio servers](docs/mcp.md#stdio-servers).

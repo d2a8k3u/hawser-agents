@@ -21,6 +21,7 @@ npm install hawser-agents
 | Runtime | Python 3.11 or newer, `asyncio` | Node.js 24.20 or newer, ESM only |
 | Prebuilt for | Linux x64 and arm64 (glibc 2.28 or newer), macOS arm64 | Linux x64 and arm64 (glibc 2.17 or newer), macOS arm64 |
 | Postgres store | `pip install "hawser-agents[postgres]"` | `npm install pg` |
+| Journal encryption | `pip install "hawser-agents[encryption]"` | nothing to install |
 
 On other platforms, pip builds the Python package from source, which needs a Rust toolchain.
 
