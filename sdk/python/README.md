@@ -10,7 +10,7 @@ The [TypeScript SDK](https://www.npmjs.com/package/hawser-agents) has the same A
 pip install hawser-agents
 ```
 
-You need Python 3.11 or newer. The SDK runs on `asyncio` only. The import name is `hawser_agents`. `PostgresStore` and `PostgresMemory` need `asyncpg`, which the `postgres` extra installs: `pip install "hawser-agents[postgres]"`.
+You need Python 3.11 or newer. The SDK runs on `asyncio` only. The import name is `hawser_agents`. `PostgresStore` and `PostgresMemory` need `asyncpg`, which the `postgres` extra installs: `pip install "hawser-agents[postgres]"`. Journal encryption needs `cryptography`, which the `encryption` extra installs: `pip install "hawser-agents[encryption]"`.
 
 Wheels are built for Linux x64 and arm64 (glibc 2.28 or newer) and macOS arm64. On other platforms pip builds from source, which needs a Rust toolchain.
 
