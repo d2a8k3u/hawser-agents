@@ -35,6 +35,11 @@
     "expect": "proxy"
   },
   {
+    "name": "uppercase HTTP scheme is accepted",
+    "env": { "HTTPS_PROXY": "HTTP://{proxy}" },
+    "expect": "proxy"
+  },
+  {
     "name": "target in NO_PROXY connects direct",
     "env": { "HTTPS_PROXY": "http://{proxy}", "NO_PROXY": "{target}" },
     "expect": "direct"

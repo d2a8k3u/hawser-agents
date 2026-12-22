@@ -22,14 +22,21 @@ function lowercaseFirst(lowercase: string | undefined, uppercase: string | undef
   return (lowercase ?? uppercase) || undefined;
 }
 
+function withLowercaseScheme(configured: string): string {
+  const separator = configured.indexOf(SCHEME_SEPARATOR);
+  if (separator === -1) {
+    return `${SCHEMELESS_PROXY_SCHEME}${configured}`;
+  }
+  return `${configured.slice(0, separator).toLowerCase()}${configured.slice(separator)}`;
+}
+
 function isSupportedProxyScheme(proxy: string): boolean {
-  return SUPPORTED_PROXY_SCHEMES.has(proxy.slice(0, proxy.indexOf(SCHEME_SEPARATOR)).toLowerCase());
+  return SUPPORTED_PROXY_SCHEMES.has(proxy.slice(0, proxy.indexOf(SCHEME_SEPARATOR)));
 }
 
 function httpsProxyEnv(env: ProxyEnv): ProxyEnv {
   const configured = lowercaseFirst(env.https_proxy, env.HTTPS_PROXY);
-  const proxy =
-    configured && !configured.includes(SCHEME_SEPARATOR) ? `${SCHEMELESS_PROXY_SCHEME}${configured}` : configured;
+  const proxy = configured === undefined ? undefined : withLowercaseScheme(configured);
   if (proxy !== undefined && !isSupportedProxyScheme(proxy)) {
     throw new StartError("HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://");
   }
