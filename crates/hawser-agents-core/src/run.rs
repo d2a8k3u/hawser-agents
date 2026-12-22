@@ -8,7 +8,9 @@ use crate::closing::{
     ALREADY_CLOSING, ALREADY_FINISHED, Closing, ClosingEffect, Stopping, Terminal,
 };
 use crate::codec::stream::StreamDecoder;
-use crate::codec::{Class, Decoded, Failure, Provider, RequestView, Stop, Usage, neutral};
+use crate::codec::{
+    Class, Decoded, Failure, Provider, RequestView, Stop, Usage, neutral, sanitize_text,
+};
 use crate::history::{self, Dropped, History, Message, Piece};
 use crate::journal::{self, Caller, Decision, Decisions, Entry, ModelCall, Recorded};
 use crate::memory;
@@ -128,6 +130,7 @@ enum Phase {
     Completed,
     Halted {
         reason: Reason,
+        failure: FailureReport,
     },
     Stopped {
         reason: StopReason,
@@ -136,6 +139,25 @@ enum Phase {
     HandedOff {
         to: String,
     },
+}
+
+struct FailureReport {
+    status: Option<u16>,
+    code: Option<String>,
+    text: Option<String>,
+}
+
+impl FailureReport {
+    fn json(&self) -> Canonical {
+        let code = self.code.as_deref().map(canonical::string);
+        let status = self.status.map(|status| status.to_string());
+        let text = self.text.as_deref().map(canonical::string);
+        canonical::sparse_object(&[
+            ("code", code.as_ref().map(Canonical::as_str)),
+            ("status", status.as_deref()),
+            ("text", text.as_ref().map(Canonical::as_str)),
+        ])
+    }
 }
 
 struct Streaming {
@@ -173,7 +195,10 @@ pub enum Accepted {
         step: Step,
     },
     Responded(Responded),
-    Failed(ModelFailure),
+    Failed {
+        failed: ModelFailure,
+        text: Option<String>,
+    },
     Streamed(ModelStream),
     StreamEnded(Box<Accepted>),
     Continue,
@@ -308,7 +333,7 @@ pub fn validate(state: &State, input: Input) -> Result<Accepted, CoreError> {
         Input::ModelFailure(failed) => {
             run.managed("failure")?;
             run.expect_model_call(failed.effect)?;
-            Ok(Accepted::Failed(failed))
+            Ok(Accepted::Failed { failed, text: None })
         }
         Input::Continue => match run.phase {
             Phase::Halted { .. } => Ok(Accepted::Continue),
@@ -385,7 +410,7 @@ pub fn apply(state: &mut State, accepted: Accepted, recorded: Decisions<'_>) -> 
             step
         }
         Accepted::Responded(reply) => state.started_mut().respond(reply, recorded),
-        Accepted::Failed(failed) => state.started_mut().fail(failed, recorded),
+        Accepted::Failed { failed, text } => state.started_mut().fail(failed, text, recorded),
         Accepted::Streamed(stream) => state.started_mut().stream(&stream),
         Accepted::StreamEnded(accepted) => {
             let tail = state.started_mut().take_stream_tail();
@@ -467,8 +492,12 @@ pub fn result(state: &State) -> Canonical {
         _ => None,
     };
     let reason = match &run.phase {
-        Phase::Halted { reason } => Some(canonical::string(reason.wire_name())),
+        Phase::Halted { reason, .. } => Some(canonical::string(reason.wire_name())),
         Phase::Stopped { reason } => Some(canonical::string(reason.wire_name())),
+        _ => None,
+    };
+    let failure = match &run.phase {
+        Phase::Halted { failure, .. } => Some(failure.json()),
         _ => None,
     };
     let input_tokens = managed.input_tokens.to_string();
@@ -485,6 +514,7 @@ pub fn result(state: &State) -> Canonical {
     let spent = run.lineage.as_ref().map(|_| managed.spent_json());
     canonical::sparse_object(&[
         ("children", children.as_ref().map(Canonical::as_str)),
+        ("failure", failure.as_ref().map(Canonical::as_str)),
         (
             "handed_off_to",
             handed_off_to.as_ref().map(Canonical::as_str),
@@ -1375,7 +1405,12 @@ impl Started {
         step.finish(&mut self.next_seq)
     }
 
-    fn fail(&mut self, failed: ModelFailure, recorded: Decisions<'_>) -> Step {
+    fn fail(
+        &mut self,
+        failed: ModelFailure,
+        text: Option<String>,
+        recorded: Decisions<'_>,
+    ) -> Step {
         let mut step = self.step(recorded);
         step.entry(Entry::ModelFailed {
             effect: failed.effect,
@@ -1423,7 +1458,14 @@ impl Started {
             }
             Next::Suspend(reason) => {
                 step.entry(Entry::RunSuspended(reason));
-                Phase::Halted { reason }
+                Phase::Halted {
+                    reason,
+                    failure: FailureReport {
+                        status: failed.failure.status,
+                        code: failed.failure.code,
+                        text,
+                    },
+                }
             }
         };
         step.finish(&mut self.next_seq)
@@ -1711,8 +1753,8 @@ impl Managed {
 
     fn accept(&self, effect: u64, random: u32, decoded: Decoded, secrets: &Secrets) -> Accepted {
         match decoded {
-            Decoded::Reply(reply) if !history::is_recordable(&reply.parts) => {
-                Accepted::Failed(ModelFailure {
+            Decoded::Reply(reply) if !history::is_recordable(&reply.parts) => Accepted::Failed {
+                failed: ModelFailure {
                     effect,
                     failure: Failure {
                         class: Class::InvalidResponse,
@@ -1722,8 +1764,9 @@ impl Managed {
                         usage: reply.usage,
                     },
                     random,
-                })
-            }
+                },
+                text: None,
+            },
             Decoded::Reply(reply) => {
                 let parts = redact::redact_parts(secrets, reply.parts);
                 Accepted::Responded(Responded {
@@ -1734,16 +1777,22 @@ impl Managed {
                     usage: reply.usage,
                 })
             }
-            Decoded::Failure(failure) => Accepted::Failed(ModelFailure {
-                effect,
-                failure: Failure {
-                    code: failure
-                        .code
-                        .map(|code| redact::redact_string(secrets, code)),
-                    ..failure
+            Decoded::Failure { failure, text } => Accepted::Failed {
+                failed: ModelFailure {
+                    effect,
+                    failure: Failure {
+                        code: failure
+                            .code
+                            .map(|code| redact::redact_string(secrets, code)),
+                        ..failure
+                    },
+                    random,
                 },
-                random,
-            }),
+                text: text
+                    .map(|raw| redact::redact_string(secrets, raw))
+                    .as_deref()
+                    .and_then(sanitize_text),
+            },
         }
     }
 

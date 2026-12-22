@@ -58,7 +58,7 @@ pub fn encode(view: &RequestView) -> Canonical {
 
 pub fn decode(status: u16, headers: &BTreeMap<String, String>, body: &str, now_ms: u64) -> Decoded {
     if !SUCCESS_STATUSES.contains(&status) {
-        return Decoded::Failure(decode_error(status, headers, body, now_ms));
+        return decode_error(status, headers, body, now_ms);
     }
     match serde_json::from_str(body) {
         Ok(reply) => decode_reply(status, &reply),
@@ -274,10 +274,10 @@ fn decode_success(status: u16, reply: &Value) -> Option<Decoded> {
         present(reply, "promptFeedback").and_then(|feedback| present(feedback, "blockReason"))
     {
         let code = sanitize_code(block_reason.as_str()?);
-        return Some(failure(Class::Refused, status, code, usage));
+        return Some(failure(Class::Refused, status, code, None, usage));
     }
     let Some(candidate) = array_of(reply, "candidates")?.first() else {
-        return Some(failure(Class::Refused, status, None, usage));
+        return Some(failure(Class::Refused, status, None, None, usage));
     };
     let parts = match present(candidate, "content") {
         None => &[][..],
@@ -297,6 +297,7 @@ fn decode_success(status: u16, reply: &Value) -> Option<Decoded> {
                 Class::Refused,
                 status,
                 sanitize_code(reason),
+                None,
                 usage,
             ));
         }
@@ -305,6 +306,7 @@ fn decode_success(status: u16, reply: &Value) -> Option<Decoded> {
                 Class::Rejected,
                 status,
                 sanitize_code(FINISH_LANGUAGE),
+                None,
                 usage,
             ));
         }
@@ -408,22 +410,22 @@ fn decode_error(
     headers: &BTreeMap<String, String>,
     body: &str,
     now_ms: u64,
-) -> Failure {
+) -> Decoded {
     let error: Option<Value> = serde_json::from_str(body).ok();
-    let code = error
-        .as_ref()
-        .and_then(|error| error.pointer("/error/status"))
-        .and_then(Value::as_str)
-        .and_then(sanitize_code);
+    let field = |pointer: &str| error.as_ref()?.pointer(pointer)?.as_str();
+    let code = field("/error/status").and_then(sanitize_code);
     let class = match status {
         CLIENT_CLOSED_REQUEST => Class::Connection,
         _ => classify_status(status, headers),
     };
-    Failure {
-        class,
-        status: Some(status),
-        code,
-        retry_after_ms: retry_after_ms(headers, now_ms),
-        usage: None,
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code,
+            retry_after_ms: retry_after_ms(headers, now_ms),
+            usage: None,
+        },
+        text: field("/error/message").map(str::to_owned),
     }
 }

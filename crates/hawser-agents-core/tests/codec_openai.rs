@@ -92,13 +92,29 @@ fn usage(input_tokens: u64, output_tokens: u64) -> Option<Usage> {
 }
 
 fn failure(class: Class, status: u16, code: Option<&str>) -> Decoded {
-    Decoded::Failure(Failure {
-        class,
-        status: Some(status),
-        code: code.map(str::to_owned),
-        retry_after_ms: None,
-        usage: None,
-    })
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: code.map(str::to_owned),
+            retry_after_ms: None,
+            usage: None,
+        },
+        text: None,
+    }
+}
+
+fn error(class: Class, status: u16, code: Option<&str>, text: Option<&str>) -> Decoded {
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: code.map(str::to_owned),
+            retry_after_ms: None,
+            usage: None,
+        },
+        text: text.map(str::to_owned),
+    }
 }
 
 #[test]
@@ -339,13 +355,16 @@ fn decode_refusals_are_refused_with_usage() {
     for (body, usage) in cases {
         assert_eq!(
             decode(200, body),
-            Decoded::Failure(Failure {
-                class: Class::Refused,
-                status: Some(200),
-                code: None,
-                retry_after_ms: None,
-                usage,
-            })
+            Decoded::Failure {
+                failure: Failure {
+                    class: Class::Refused,
+                    status: Some(200),
+                    code: None,
+                    retry_after_ms: None,
+                    usage,
+                },
+                text: None,
+            }
         );
     }
 }
@@ -395,13 +414,19 @@ fn classify_429_billing_vs_rate_limit() {
             fixture!("openai-error-quota.json"),
             NOW_MS
         ),
-        Decoded::Failure(Failure {
-            class: Class::Rejected,
-            status: Some(429),
-            code: Some("credit_balance_exhausted".to_owned()),
-            retry_after_ms: Some(2000),
-            usage: None,
-        })
+        Decoded::Failure {
+            failure: Failure {
+                class: Class::Rejected,
+                status: Some(429),
+                code: Some("credit_balance_exhausted".to_owned()),
+                retry_after_ms: Some(2000),
+                usage: None,
+            },
+            text: Some(
+                "Your credit balance is exhausted. Add credits to continue using the API."
+                    .to_owned()
+            ),
+        }
     );
     assert_eq!(
         openai::decode(
@@ -410,30 +435,79 @@ fn classify_429_billing_vs_rate_limit() {
             fixture!("openai-error-rate-limit.json"),
             NOW_MS
         ),
-        Decoded::Failure(Failure {
-            class: Class::RateLimited,
-            status: Some(429),
-            code: Some("rate_limit_exceeded".to_owned()),
-            retry_after_ms: Some(2000),
-            usage: None,
-        })
+        Decoded::Failure {
+            failure: Failure {
+                class: Class::RateLimited,
+                status: Some(429),
+                code: Some("rate_limit_exceeded".to_owned()),
+                retry_after_ms: Some(2000),
+                usage: None,
+            },
+            text: Some(
+                "Rate limit reached for gpt-5.5 on requests per min (RPM): Limit 500, Used 500, Requested 1. Please try again in 2s."
+                    .to_owned()
+            ),
+        }
     );
     let spend_limit = r#"{"error":{"message":"m","type":"insufficient_quota","param":null,"code":"project_spend_limit_exceeded"}}"#;
     assert_eq!(
         decode(429, spend_limit),
-        failure(Class::Rejected, 429, Some("project_spend_limit_exceeded"))
+        error(
+            Class::Rejected,
+            429,
+            Some("project_spend_limit_exceeded"),
+            Some("m")
+        )
     );
 }
 
 #[test]
+fn billing_402_message_becomes_text() {
+    let billing = r#"{"error":{"message":"Insufficient balance","code":"insufficient_quota"}}"#;
+    assert_eq!(
+        decode(402, billing),
+        error(
+            Class::Rejected,
+            402,
+            Some("insufficient_quota"),
+            Some("Insufficient balance")
+        )
+    );
+}
+
+#[test]
+fn error_without_string_message_has_no_text() {
+    for body in [r#"{"error":{"type":"x"}}"#, r#"{"error":{"message":42}}"#] {
+        assert_eq!(
+            decode(400, body),
+            error(Class::Rejected, 400, None, None),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn classify_context_overflow_by_code_and_by_message() {
+    let context_window = "Your input exceeds the context window of this model. Please adjust your input and try again.";
     assert_eq!(
         decode(400, fixture!("openai-error-context-code.json")),
-        failure(Class::ContextOverflow, 400, Some("context_length_exceeded"))
+        error(
+            Class::ContextOverflow,
+            400,
+            Some("context_length_exceeded"),
+            Some(context_window)
+        )
     );
     assert_eq!(
         decode(400, fixture!("openai-error-context-message.json")),
-        failure(Class::ContextOverflow, 400, None)
+        error(
+            Class::ContextOverflow,
+            400,
+            None,
+            Some(
+                "This model's maximum context length is 400000 tokens. However, your messages resulted in 412337 tokens. Please reduce the length of the messages."
+            )
+        )
     );
     let shouting = r#"{"error":{"message":"Maximum CONTEXT LENGTH exceeded","type":"invalid_request_error","param":null,"code":null}}"#;
     assert_eq!(
@@ -443,16 +517,31 @@ fn classify_context_overflow_by_code_and_by_message() {
             shouting,
             NOW_MS
         ),
-        failure(Class::ContextOverflow, 400, None)
+        error(
+            Class::ContextOverflow,
+            400,
+            None,
+            Some("Maximum CONTEXT LENGTH exceeded")
+        )
     );
     let other = r#"{"error":{"message":"Invalid value for 'model'.","type":"invalid_request_error","param":"model","code":"invalid_value"}}"#;
     assert_eq!(
         decode(400, other),
-        failure(Class::Rejected, 400, Some("invalid_value"))
+        error(
+            Class::Rejected,
+            400,
+            Some("invalid_value"),
+            Some("Invalid value for 'model'.")
+        )
     );
     assert_eq!(
         decode(413, fixture!("openai-error-context-code.json")),
-        failure(Class::Rejected, 413, Some("context_length_exceeded"))
+        error(
+            Class::Rejected,
+            413,
+            Some("context_length_exceeded"),
+            Some(context_window)
+        )
     );
 }
 
@@ -468,26 +557,35 @@ fn classify_shared_statuses() {
             r#"{"error":{"message":"m","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#,
             Class::Rejected,
             Some("invalid_api_key"),
+            Some("m"),
         ),
-        (302, "", Class::Rejected, None),
+        (302, "", Class::Rejected, None, None),
         (
             503,
             r#"{"error":{"message":"m","type":"server_error","param":null,"code":null}}"#,
             Class::Overloaded,
             None,
+            Some("m"),
         ),
-        (500, long_code_body.as_str(), Class::ServerError, None),
+        (
+            500,
+            long_code_body.as_str(),
+            Class::ServerError,
+            None,
+            Some("m"),
+        ),
         (
             502,
             "<html><body>Bad Gateway</body></html>",
             Class::ServerError,
             None,
+            None,
         ),
     ];
-    for (status, body, class, code) in cases {
+    for (status, body, class, code, text) in cases {
         assert_eq!(
             decode(status, body),
-            failure(class, status, code),
+            error(class, status, code, text),
             "{status}"
         );
     }

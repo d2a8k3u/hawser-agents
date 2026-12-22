@@ -330,9 +330,157 @@ fn failures_retry_fallback_then_halt() {
     assert_eq!(ok["status"], "suspended");
     assert_eq!(ok["result"]["reason"], "models_exhausted");
     assert_eq!(
+        ok["result"]["failure"],
+        json!({"status": 503, "text": "overloaded"})
+    );
+    assert_eq!(
         ok["events"][0],
         json!({"class": "overloaded", "effect": 15, "seq": 16, "status": 503, "type": "model_failed"})
     );
+}
+
+const AUTHENTICATION_MESSAGE: &str = "invalid x-api-key";
+const SECRET_17: &str = "zq-canary-0123456";
+
+fn rejected_run() -> (Value, Value) {
+    let mut run = Run::new();
+    let started = send(&mut run, &start_doc(ANTHROPIC_MODEL, vec![], json!({})));
+    let failed = send(
+        &mut run,
+        &http(
+            seq(model_call(&started)),
+            401,
+            &fixture("anthropic-error-authentication.json"),
+        ),
+    );
+    (started, failed)
+}
+
+fn failure_text_with_secrets(secrets: Value, message: &str) -> Value {
+    let mut start = start_doc(OPENAI_MODEL, vec![], json!({}));
+    start["v"] = json!(1);
+    start["tenant"] = json!("acme");
+    start["session"] = json!({"secrets": {"user": secrets}});
+    let mut run = Run::new();
+    let started = send(&mut run, &start);
+    let body = json!({"error": {"message": message, "code": "insufficient_quota"}});
+    let failed = send(
+        &mut run,
+        &http(seq(model_call(&started)), 402, &body.to_string()),
+    );
+    assert_eq!(failed["status"], "suspended");
+    failed["result"]["failure"]["text"].clone()
+}
+
+#[test]
+fn rejected_run_reports_provider_failure() {
+    let (_, failed) = rejected_run();
+
+    assert_eq!(failed["status"], "suspended");
+    assert_eq!(failed["result"]["reason"], "provider_rejected");
+    assert_eq!(
+        failed["result"]["failure"],
+        json!({"code": "authentication_error", "status": 401, "text": AUTHENTICATION_MESSAGE})
+    );
+    assert_eq!(types(&failed), ["model_failed", "run_suspended"]);
+    assert!(
+        !entry_texts(&failed)
+            .concat()
+            .contains(AUTHENTICATION_MESSAGE)
+    );
+    assert!(
+        !failed["events"]
+            .to_string()
+            .contains(AUTHENTICATION_MESSAGE)
+    );
+}
+
+#[test]
+fn replayed_failure_has_status_and_code_only() {
+    let (started, failed) = rejected_run();
+    let journal: Vec<String> = [started, failed].iter().flat_map(entry_texts).collect();
+
+    let resumed = send(
+        &mut Run::new(),
+        &json!({"type": "resume", "journal": journal}),
+    );
+
+    assert_eq!(resumed["status"], "suspended");
+    assert_eq!(
+        resumed["result"]["failure"],
+        json!({"code": "authentication_error", "status": 401})
+    );
+}
+
+#[test]
+fn failure_text_secret_redacted() {
+    let secret = "billing-secret-01";
+    let text = failure_text_with_secrets(
+        json!({"billing": secret}),
+        &format!("Insufficient balance: {secret}\nretry"),
+    );
+
+    assert_eq!(text, "Insufficient balance: [REDACTED:billing] retry");
+}
+
+#[test]
+fn secret_across_cap_is_redacted_before_cap() {
+    let padding = "a".repeat(505);
+    let text = failure_text_with_secrets(
+        json!({"key": SECRET_17}),
+        &format!("{padding}{SECRET_17}tail"),
+    );
+
+    assert_eq!(text, format!("{padding}[RED..."));
+    assert!(!text.as_str().unwrap().contains(&SECRET_17[..4]));
+}
+
+#[test]
+fn secret_with_tab_or_accent_is_redacted_before_mapping() {
+    let text = failure_text_with_secrets(
+        json!({"tabbed": "tab\tsecret-01", "accented": "caf\u{e9}-secret-01"}),
+        "tab\tsecret-01 and caf\u{e9}-secret-01",
+    );
+
+    assert_eq!(text, "[REDACTED:tabbed] and [REDACTED:accented]");
+}
+
+#[test]
+fn retried_then_completed_run_has_no_failure() {
+    let mut run = Run::new();
+    let started = send(
+        &mut run,
+        &start_doc(OPENAI_MODEL, vec![], json!({"retry": {"max_retries": 1}})),
+    );
+    let retry = send(
+        &mut run,
+        &http(seq(model_call(&started)), 503, OVERLOADED_BODY),
+    );
+    let completed = send(
+        &mut run,
+        &response(
+            seq(model_call(&retry)),
+            json!([{"type": "text", "text": "done"}]),
+        ),
+    );
+
+    assert_eq!(completed["status"], "completed");
+    assert!(completed["result"].get("failure").is_none());
+}
+
+#[test]
+fn failure_report_stays_small() {
+    let mut run = Run::new();
+    let started = send(&mut run, &start_doc(ANTHROPIC_MODEL, vec![], json!({})));
+    let body = json!({"type": "error", "error": {"type": "authentication_error", "message": "m".repeat(1024 * 1024)}});
+    let failed = send(
+        &mut run,
+        &http(seq(model_call(&started)), 401, &body.to_string()),
+    );
+
+    let failure = &failed["result"]["failure"];
+    assert_eq!(failure["text"].as_str().map(str::len), Some(512));
+    assert!(failure.to_string().len() <= 600, "{failure}");
 }
 
 #[test]

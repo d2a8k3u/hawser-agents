@@ -111,13 +111,29 @@ fn reply(parts: Vec<Piece>, stop: Stop, usage: Option<Usage>) -> Decoded {
 }
 
 fn failure(class: Class, status: u16, code: Option<&str>, usage: Option<Usage>) -> Decoded {
-    Decoded::Failure(Failure {
-        class,
-        status: Some(status),
-        code: code.map(str::to_owned),
-        retry_after_ms: None,
-        usage,
-    })
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: code.map(str::to_owned),
+            retry_after_ms: None,
+            usage,
+        },
+        text: None,
+    }
+}
+
+fn error(class: Class, status: u16, code: Option<&str>, text: Option<&str>) -> Decoded {
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: code.map(str::to_owned),
+            retry_after_ms: None,
+            usage: None,
+        },
+        text: text.map(str::to_owned),
+    }
 }
 
 fn tool_call(id: &str, name: &str, arguments: Value) -> Piece {
@@ -408,56 +424,82 @@ fn gemini_status_classes() {
             fixture!("governance", "gemini-error-rate-limit.json").to_owned(),
             Class::RateLimited,
             Some("RESOURCE_EXHAUSTED"),
+            Some("You exceeded your current quota, please check your plan and billing details."),
         ),
         (
             499,
             error_body(499, "CANCELLED"),
             Class::Connection,
             Some("CANCELLED"),
+            Some("m"),
         ),
         (
             503,
             error_body(503, "UNAVAILABLE"),
             Class::Overloaded,
             Some("UNAVAILABLE"),
+            Some("m"),
         ),
         (
             500,
             error_body(500, "INTERNAL"),
             Class::ServerError,
             Some("INTERNAL"),
+            Some("m"),
         ),
         (
             408,
             error_body(408, "DEADLINE_EXCEEDED"),
             Class::Timeout,
             Some("DEADLINE_EXCEEDED"),
+            Some("m"),
         ),
         (
             409,
             error_body(409, "ABORTED"),
             Class::Conflict,
             Some("ABORTED"),
+            Some("m"),
         ),
         (
             400,
-            error_body(400, "INVALID_ARGUMENT"),
+            r#"{"error":{"code":400,"message":"API key not valid","status":"INVALID_ARGUMENT"}}"#
+                .to_owned(),
             Class::Rejected,
             Some("INVALID_ARGUMENT"),
+            Some("API key not valid"),
         ),
-        (400, error_body(400, &long_status), Class::Rejected, None),
+        (
+            400,
+            error_body(400, &long_status),
+            Class::Rejected,
+            None,
+            Some("m"),
+        ),
         (
             502,
             "<html><body>Bad Gateway</body></html>".to_owned(),
             Class::ServerError,
             None,
+            None,
         ),
     ];
-    for (status, body, class, code) in cases {
+    for (status, body, class, code, text) in cases {
         assert_eq!(
             decode(status, &body),
-            failure(class, status, code, None),
+            error(class, status, code, text),
             "{status} {body}"
+        );
+    }
+}
+
+#[test]
+fn error_without_string_message_has_no_text() {
+    for body in [r#"{"error":{"type":"x"}}"#, r#"{"error":{"message":42}}"#] {
+        assert_eq!(
+            decode(400, body),
+            error(Class::Rejected, 400, None, None),
+            "{body}"
         );
     }
 }

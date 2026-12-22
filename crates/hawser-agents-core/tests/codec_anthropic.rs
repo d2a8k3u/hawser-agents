@@ -110,13 +110,29 @@ fn usage(input_tokens: u64, output_tokens: u64) -> Option<Usage> {
 }
 
 fn failure(class: Class, status: u16, code: Option<&str>, usage: Option<Usage>) -> Decoded {
-    Decoded::Failure(Failure {
-        class,
-        status: Some(status),
-        code: code.map(str::to_owned),
-        retry_after_ms: None,
-        usage,
-    })
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: code.map(str::to_owned),
+            retry_after_ms: None,
+            usage,
+        },
+        text: None,
+    }
+}
+
+fn error(class: Class, status: u16, code: Option<&str>, text: Option<&str>) -> Decoded {
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: code.map(str::to_owned),
+            retry_after_ms: None,
+            usage: None,
+        },
+        text: text.map(str::to_owned),
+    }
 }
 
 #[test]
@@ -400,23 +416,52 @@ fn classify_spend_limit_vs_rate_limit() {
 
     assert_eq!(
         spend_limit,
-        failure(
+        error(
             Class::Rejected,
             429,
             Some("enforced_spend_limit_reached"),
-            None
+            Some(
+                "Your organization has reached its spend limit. Raise the limit in the Console to continue."
+            ),
         )
     );
     assert_eq!(
         rate_limit,
-        Decoded::Failure(Failure {
-            class: Class::RateLimited,
-            status: Some(429),
-            code: Some("rate_limit_error".to_owned()),
-            retry_after_ms: Some(2000),
-            usage: None,
-        })
+        Decoded::Failure {
+            failure: Failure {
+                class: Class::RateLimited,
+                status: Some(429),
+                code: Some("rate_limit_error".to_owned()),
+                retry_after_ms: Some(2000),
+                usage: None,
+            },
+            text: Some(
+                "This request would exceed the rate limit for your organization of 50 requests per minute."
+                    .to_owned()
+            ),
+        }
     );
+}
+
+#[test]
+fn error_without_string_message_has_no_text() {
+    let cases = [
+        (
+            r#"{"error":{"type":"x"}}"#,
+            error(Class::Rejected, 400, Some("x"), None),
+        ),
+        (
+            r#"{"error":{"message":42}}"#,
+            error(Class::Rejected, 400, None, None),
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(
+            anthropic::decode(400, &BTreeMap::new(), body, NOW_MS),
+            expected,
+            "{body}"
+        );
+    }
 }
 
 #[test]
@@ -426,32 +471,47 @@ fn classify_prompt_too_long_and_overloaded() {
         (
             400,
             fixture!("anthropic-error-prompt-too-long.json"),
-            failure(
+            error(
                 Class::ContextOverflow,
                 400,
                 Some("invalid_request_error"),
-                None,
+                Some("prompt is too long: 214003 tokens > 200000 maximum"),
             ),
         ),
         (
             400,
             other_bad_request,
-            failure(Class::Rejected, 400, Some("invalid_request_error"), None),
+            error(
+                Class::Rejected,
+                400,
+                Some("invalid_request_error"),
+                Some("messages: roles must alternate"),
+            ),
         ),
         (
             529,
             fixture!("anthropic-error-overloaded.json"),
-            failure(Class::Overloaded, 529, Some("overloaded_error"), None),
+            error(
+                Class::Overloaded,
+                529,
+                Some("overloaded_error"),
+                Some("Overloaded"),
+            ),
         ),
         (
             401,
             fixture!("anthropic-error-authentication.json"),
-            failure(Class::Rejected, 401, Some("authentication_error"), None),
+            error(
+                Class::Rejected,
+                401,
+                Some("authentication_error"),
+                Some("invalid x-api-key"),
+            ),
         ),
         (
             502,
             "<html>bad gateway</html>",
-            failure(Class::ServerError, 502, None, None),
+            error(Class::ServerError, 502, None, None),
         ),
     ];
     let should_retry = headers(&[("x-should-retry", "true")]);

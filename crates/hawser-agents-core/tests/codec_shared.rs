@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use hawser_agents_core::canonical;
 use hawser_agents_core::codec::{
-    Class, Provider, classify_status, retry_after_ms, sanitize_code, tool_content,
+    Class, MAX_FAILURE_TEXT_BYTES, Provider, classify_status, retry_after_ms, sanitize_code,
+    sanitize_text, tool_content,
 };
 use hawser_agents_core::history::{Message, Piece};
 use hawser_agents_core::protocol::ToolOutcome;
@@ -94,6 +95,33 @@ fn sanitize_code_limits() {
     ];
     for (code, expected) in cases {
         assert_eq!(sanitize_code(code), expected, "{code:?}");
+    }
+}
+
+#[test]
+fn sanitize_text_limits() {
+    let longest = "a".repeat(MAX_FAILURE_TEXT_BYTES);
+    let capped = format!("{}...", "a".repeat(509));
+    let cases = [
+        (longest.clone(), Some(longest.clone())),
+        ("a".repeat(513), Some(capped.clone())),
+        (format!("  \n{}", "a".repeat(513)), Some(capped)),
+        (
+            "x".repeat(1024 * 1024),
+            Some(format!("{}...", "x".repeat(509))),
+        ),
+        ("\u{e9}".repeat(300), Some("?".repeat(300))),
+        ("a\nb\tc\rd".to_owned(), Some("a b c d".to_owned())),
+        (
+            "caf\u{e9} \u{1b}[31m a\u{7f}b \u{202e}x".to_owned(),
+            Some("caf? ?[31m a?b ?x".to_owned()),
+        ),
+        ("  \n hi  ".to_owned(), Some("hi".to_owned())),
+        (" \t\n".to_owned(), None),
+        (String::new(), None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(sanitize_text(&text), expected, "{text:?}");
     }
 }
 

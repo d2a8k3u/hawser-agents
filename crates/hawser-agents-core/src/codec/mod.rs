@@ -92,7 +92,10 @@ impl Provider {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decoded {
     Reply(Reply),
-    Failure(Failure),
+    Failure {
+        failure: Failure,
+        text: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +237,29 @@ pub fn sanitize_code(code: &str) -> Option<String> {
     (printable_ascii && fits).then(|| code.to_owned())
 }
 
+pub fn sanitize_text(text: &str) -> Option<String> {
+    let mut mapped = text
+        .chars()
+        .map(printable_ascii)
+        .skip_while(|&printable| printable == ' ');
+    let mut sanitized: String = mapped.by_ref().take(MAX_FAILURE_TEXT_BYTES).collect();
+    if mapped.next().is_some() {
+        sanitized.truncate(MAX_FAILURE_TEXT_BYTES - TRUNCATION_MARK.len());
+        sanitized.push_str(TRUNCATION_MARK);
+        return Some(sanitized);
+    }
+    let kept = sanitized.trim_end_matches(' ');
+    (!kept.is_empty()).then(|| kept.to_owned())
+}
+
+fn printable_ascii(character: char) -> char {
+    match character {
+        ' '..='~' => character,
+        '\t' | '\n' | '\r' => ' ',
+        _ => UNPRINTABLE_MARK,
+    }
+}
+
 pub fn tool_content(outcome: &ToolOutcome) -> String {
     match outcome {
         ToolOutcome::Output(output) => text_of(output),
@@ -258,19 +284,23 @@ pub(crate) fn failure(
     class: Class,
     status: u16,
     code: Option<String>,
+    text: Option<String>,
     usage: Option<Usage>,
 ) -> Decoded {
-    Decoded::Failure(Failure {
-        class,
-        status: Some(status),
-        code,
-        retry_after_ms: None,
-        usage,
-    })
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code,
+            retry_after_ms: None,
+            usage,
+        },
+        text,
+    }
 }
 
 pub(crate) fn invalid_response(status: u16) -> Decoded {
-    failure(Class::InvalidResponse, status, None, None)
+    failure(Class::InvalidResponse, status, None, None, None)
 }
 
 pub(crate) fn is_tool(message: &Message) -> bool {
@@ -285,6 +315,9 @@ const SHOULD_RETRY_HEADER: &str = "x-should-retry";
 const RETRY_AFTER_MS_HEADER: &str = "retry-after-ms";
 const RETRY_AFTER_HEADER: &str = "retry-after";
 const MAX_CODE_CHARS: usize = 64;
+pub const MAX_FAILURE_TEXT_BYTES: usize = 512;
+const TRUNCATION_MARK: &str = "...";
+const UNPRINTABLE_MARK: char = '?';
 const MS_PER_SECOND: u64 = 1_000;
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;

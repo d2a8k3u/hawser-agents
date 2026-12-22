@@ -52,7 +52,7 @@ pub fn encode(view: &RequestView) -> Canonical {
 
 pub fn decode(status: u16, headers: &BTreeMap<String, String>, body: &str, now_ms: u64) -> Decoded {
     if !SUCCESS_STATUSES.contains(&status) {
-        return Decoded::Failure(decode_error(status, headers, body, now_ms));
+        return decode_error(status, headers, body, now_ms);
     }
     match serde_json::from_str(body) {
         Ok(reply) => decode_reply(status, &reply),
@@ -69,19 +69,22 @@ pub(super) fn stream_error(
     headers: &BTreeMap<String, String>,
     error: &Value,
     now_ms: u64,
-) -> Failure {
+) -> Decoded {
     let class = match error.get("type").and_then(Value::as_str) {
         Some(OVERLOADED_ERROR) => Class::Overloaded,
         Some(API_ERROR) => Class::ServerError,
         Some(RATE_LIMIT_ERROR) => Class::RateLimited,
         _ => Class::Rejected,
     };
-    Failure {
-        class,
-        status: Some(status),
-        code: error_code(error),
-        retry_after_ms: retry_after_ms(headers, now_ms),
-        usage: None,
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: error_code(error),
+            retry_after_ms: retry_after_ms(headers, now_ms),
+            usage: None,
+        },
+        text: error_message(error).map(str::to_owned),
     }
 }
 
@@ -198,7 +201,7 @@ fn decode_success(status: u16, reply: &Value) -> Option<Decoded> {
         "end_turn" | "tool_use" | "stop_sequence" => Stop::End,
         "max_tokens" => Stop::Truncated,
         "model_context_window_exceeded" => {
-            return Some(failure(Class::ContextOverflow, status, None, usage));
+            return Some(failure(Class::ContextOverflow, status, None, None, usage));
         }
         "refusal" => return Some(refusal(status, reply, usage)),
         _ => return None,
@@ -242,7 +245,7 @@ fn refusal(status: u16, reply: &Value, usage: Option<Usage>) -> Decoded {
     } else {
         Class::Refused
     };
-    failure(class, status, category.and_then(sanitize_code), usage)
+    failure(class, status, category.and_then(sanitize_code), None, usage)
 }
 
 fn decode_block(block: &Value) -> Option<Piece> {
@@ -267,12 +270,13 @@ fn decode_error(
     headers: &BTreeMap<String, String>,
     body: &str,
     now_ms: u64,
-) -> Failure {
+) -> Decoded {
     let body: Option<Value> = serde_json::from_str(body).ok();
     let error = body.as_ref().and_then(|body| body.get("error"));
     let field = |pointer: &str| error?.pointer(pointer)?.as_str();
+    let message = error.and_then(error_message);
     let prompt_too_long =
-        field("/message").is_some_and(|message| message.starts_with(PROMPT_TOO_LONG_PREFIX));
+        message.is_some_and(|message| message.starts_with(PROMPT_TOO_LONG_PREFIX));
     let class = match status {
         STATUS_TOO_MANY_REQUESTS if field(DETAILS_ERROR_CODE) == Some(SPEND_LIMIT_CODE) => {
             Class::Rejected
@@ -280,13 +284,20 @@ fn decode_error(
         STATUS_BAD_REQUEST if prompt_too_long => Class::ContextOverflow,
         _ => classify_status(status, headers),
     };
-    Failure {
-        class,
-        status: Some(status),
-        code: error.and_then(error_code),
-        retry_after_ms: retry_after_ms(headers, now_ms),
-        usage: None,
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(status),
+            code: error.and_then(error_code),
+            retry_after_ms: retry_after_ms(headers, now_ms),
+            usage: None,
+        },
+        text: message.map(str::to_owned),
     }
+}
+
+fn error_message(error: &Value) -> Option<&str> {
+    error.get("message")?.as_str()
 }
 
 fn error_code(error: &Value) -> Option<String> {

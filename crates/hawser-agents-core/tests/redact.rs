@@ -537,8 +537,20 @@ fn live_equals_resumed_journal() {
             assert_eq!(resumed["effects"], doc["effects"], "boundary {boundary}");
         }
         assert_eq!(resumed["status"], doc["status"], "boundary {boundary}");
-        assert_eq!(resumed["result"], doc["result"], "boundary {boundary}");
+        assert_eq!(
+            resumed["result"],
+            without_failure_text(&doc["result"]),
+            "boundary {boundary}"
+        );
     }
+}
+
+fn without_failure_text(live_result: &Value) -> Value {
+    let mut replayable = live_result.clone();
+    if let Some(failure) = replayable.get_mut("failure").and_then(Value::as_object_mut) {
+        failure.remove("text");
+    }
+    replayable
 }
 
 #[test]
