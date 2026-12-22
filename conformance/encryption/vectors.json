@@ -249,6 +249,22 @@
       }
     },
     {
+      "name": "payload shorter than a nonce",
+      "ring": [
+        "k1"
+      ],
+      "allow_plaintext_rows": false,
+      "tenant": "tenant-a",
+      "run_id": "run-1",
+      "rows": [
+        "hae1:c22ea268a832af46:AAAA"
+      ],
+      "expect": {
+        "error": "JournalTampered",
+        "seq": 0
+      }
+    },
+    {
       "name": "sealed bytes are not utf-8",
       "ring": [
         "k1"
