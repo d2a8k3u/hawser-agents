@@ -176,4 +176,4 @@ Publishing depends on these settings in GitHub, PyPI and npm, which the reposito
 - A tag ruleset on `refs/tags/v*` restricts creating, updating and deleting tags, and only the admin role bypasses it. Release tags are therefore pushed by an admin.
 - The trusted publisher on PyPI is bound to the `pypi` environment, and the trusted publisher of each npm package to the `npm` environment.
 
-The Release workflow refuses a tagged commit that is not on `main`. That catches a tag put on the wrong commit by mistake, because a commit without the check runs without it. The ruleset, the environment rules and the trusted publisher bindings are what stop an unwanted release.
+The Release workflow refuses a tagged commit that is not on `main`. The check runs from the tagged commit's own workflow, so it catches a tag put on the wrong commit by mistake, but not a tag on a commit that does not contain the check. The ruleset, the environment rules and the trusted publisher bindings are what stop an unwanted release.
