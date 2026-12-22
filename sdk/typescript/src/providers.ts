@@ -114,7 +114,6 @@ const PROVIDER_NAMES: readonly ProviderName[] = ["openai", "anthropic", "gemini"
 const DEFAULT_TIMEOUT_S = 180;
 const DEFAULT_CONNECT_TIMEOUT_S = 5;
 const DEFAULT_MAX_IN_FLIGHT = 64;
-const MAX_TIMER_MS = 0xffff_ffff;
 const MAX_NODE_TIMER_MS = 2 ** 31 - 1;
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const PASSED_RESPONSE_HEADERS = ["retry-after", "retry-after-ms", "x-should-retry"] as const;
@@ -123,19 +122,13 @@ const FIRST_STATUS_PAST_SUCCESS = 300;
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "[::1]"]);
 const IPV4_LOOPBACK_PREFIX = "127.";
 
-function requireSecondsUpTo(seconds: number, field: string, maxMs: number): number {
-  if (!(seconds > 0 && Math.ceil(seconds * 1000) <= maxMs)) {
-    throw new RangeError(`${field} must be a positive number of seconds up to ${Math.floor(maxMs / 1000)}`);
-  }
-  return seconds;
-}
-
 export function requireTimeoutS(timeoutS: number, field: string): number {
-  return requireSecondsUpTo(timeoutS, field, MAX_TIMER_MS);
-}
-
-export function requireConnectTimeoutS(connectTimeoutS: number, field: string): number {
-  return requireSecondsUpTo(connectTimeoutS, field, MAX_NODE_TIMER_MS);
+  if (!(timeoutS > 0 && Math.ceil(timeoutS * 1000) <= MAX_NODE_TIMER_MS)) {
+    throw new RangeError(
+      `${field} must be a positive number of seconds up to ${Math.floor(MAX_NODE_TIMER_MS / 1000)}`,
+    );
+  }
+  return timeoutS;
 }
 
 export function requireMaxInFlight(maxInFlight: number): number {
@@ -336,7 +329,7 @@ export class Providers {
         requireTimeoutS(timeoutS, `providers.${provider}.timeoutS`);
       }
       if (connectTimeoutS !== undefined) {
-        requireConnectTimeoutS(connectTimeoutS, `providers.${provider}.connectTimeoutS`);
+        requireTimeoutS(connectTimeoutS, `providers.${provider}.connectTimeoutS`);
       }
     }
     this.#configs = configs;

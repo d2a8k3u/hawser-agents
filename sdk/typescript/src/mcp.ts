@@ -10,13 +10,7 @@ import { CoreDefect, McpLegacyServer, McpServerUnavailable, StartError } from ".
 import { HttpPool, isSendableHeader } from "./http-pool.ts";
 import { BodyTooLarge, UNENCODED_REPLY_HEADERS, cappedChunks, isContentEncoded } from "./http-reply.ts";
 import { logWarning } from "./log.ts";
-import {
-  baseUrlProblem,
-  bearerAuthorization,
-  requireConnectTimeoutS,
-  requireMaxInFlight,
-  requireTimeoutS,
-} from "./providers.ts";
+import { baseUrlProblem, bearerAuthorization, requireMaxInFlight, requireTimeoutS } from "./providers.ts";
 import { SseFramer, SseTooLarge } from "./stream.ts";
 
 export type McpToolSettings = { readonly requiresApproval?: boolean; readonly redact?: readonly string[] };
@@ -217,7 +211,7 @@ export function McpHttp({
   maxInFlight = DEFAULT_MAX_IN_FLIGHT,
 }: McpHttpOptions): McpHttp {
   requireServer(name, callTimeoutS, maxInFlight);
-  requireConnectTimeoutS(connectTimeoutS, "connectTimeoutS");
+  requireTimeoutS(connectTimeoutS, "connectTimeoutS");
   const problem = baseUrlProblem(url);
   if (problem !== undefined) {
     throw new RangeError(`url: ${problem}`);

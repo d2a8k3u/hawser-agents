@@ -41,6 +41,7 @@ import { SCRIPT_USAGE, type FakeProvider } from "./fake-provider.ts";
 import { startProxy, type LoopbackProxy } from "./loopback-proxy.ts";
 import { clearProxyEnv } from "./proxy-env.ts";
 import { logCapture, spanCapture, spanText } from "./telemetry.ts";
+import { NODE_TIMER_RESOLUTION_MS } from "./timer-resolution.ts";
 
 clearProxyEnv();
 
@@ -756,7 +757,7 @@ test(
     assert.ok(failure instanceof StartError);
     assert.equal(failure.server, SERVER);
     assert.ok(
-      elapsedMs >= STALL_CONNECT_TIMEOUT_MS && elapsedMs < STALL_FAILURE_BOUND_MS,
+      elapsedMs > STALL_CONNECT_TIMEOUT_MS - NODE_TIMER_RESOLUTION_MS && elapsedMs < STALL_FAILURE_BOUND_MS,
       `start failed after ${elapsedMs} ms`,
     );
     assert.equal(provider.requests.length, 0);
@@ -1000,11 +1001,6 @@ const INVALID_SERVERS: readonly { readonly name: string; readonly build: () => u
     name: "connect timeout not positive",
     build: () => McpHttp({ name: SERVER, url: LOOPBACK_URL, connectTimeoutS: 0 }),
     problem: /connectTimeoutS/,
-  },
-  {
-    name: "connect timeout past the Node timer range",
-    build: () => McpHttp({ name: SERVER, url: LOOPBACK_URL, connectTimeoutS: 2_147_484 }),
-    problem: /^RangeError: connectTimeoutS must be a positive number of seconds up to 2147483$/,
   },
   {
     name: "duplicate server names",

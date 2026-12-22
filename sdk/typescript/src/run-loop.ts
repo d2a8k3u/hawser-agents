@@ -39,7 +39,7 @@ import type { ToolOutcome } from "./tool.ts";
 import { ToolEffects } from "./tool-effects.ts";
 import { rejectedOutput } from "./tool-output.ts";
 import type { RunTracing } from "./tracing.ts";
-import type { WiredNode, Wiring } from "./tree-wiring.ts";
+import { isWorkflow, type RunRoot, type WiredNode } from "./tree-wiring.ts";
 
 const CONTINUE: CoreInput = { type: "continue" };
 
@@ -60,7 +60,7 @@ type ChildDriver = { readonly superseded: AbortController; readonly task: Promis
 export class RunLoop {
   readonly #children: ChildRuns;
   readonly #store: StoreCalls;
-  readonly #setup: Wiring;
+  readonly #setup: RunRoot;
   readonly #tracing: RunTracing;
   readonly #core: CoreRun;
   readonly #claimed: Claimed;
@@ -349,12 +349,16 @@ export class RunLoop {
   }
 
   async #callModel(effect: ModelCall): Promise<Completion> {
+    const setup = this.#setup;
+    if (isWorkflow(setup)) {
+      throw new CoreDefect(`core called a model in workflow run ${this.#runId}`);
+    }
     this.#tracing.modelCalled(effect);
     const onStream = this.#control.stream === undefined ? undefined : this.#streamSink(effect);
-    const result = await this.#setup.providers.call(
+    const result = await setup.providers.call(
       this.#endpoints,
       effect,
-      this.#setup.modelTimeoutsS.get(effect.model),
+      setup.modelTimeoutsS.get(effect.model),
       { signal: this.#inFlight.signal, onStream },
     );
     return { kind: "input", input: { type: "model_result", effect: effect.seq, ...result } };

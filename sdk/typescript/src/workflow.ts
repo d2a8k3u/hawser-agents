@@ -25,7 +25,6 @@ import {
 import type { JsonObject } from "./core.ts";
 import { AgentFileError, CoreDefect, StartError } from "./errors.ts";
 import { McpServers, type McpServer } from "./mcp.ts";
-import { Providers } from "./providers.ts";
 import type { RunResult } from "./result.ts";
 import { startRun } from "./runner.ts";
 import type { WorkflowSetup } from "./tree-wiring.ts";
@@ -221,7 +220,6 @@ export class Workflow extends TreeRuns {
       mcp: new McpServers(mcp),
       memory: undefined,
       store,
-      providers: new Providers(),
       secrets: requirePlainSecrets(secrets),
       toolTimeoutMs: toolTimeoutMs(toolTimeoutS),
       modelTimeoutsS: new Map(),

@@ -9,7 +9,16 @@ import {
   type PreparedChild,
   type ReadyChild,
 } from "./child-runs.ts";
-import { CoreRun, JOURNAL_V1, JOURNAL_V2, type ChildRunCall, type Doc, type JsonObject, type StartNode } from "./core.ts";
+import {
+  CoreRun,
+  JOURNAL_V1,
+  JOURNAL_V2,
+  type ChildRunCall,
+  type Doc,
+  type JsonObject,
+  type ProviderName,
+  type StartNode,
+} from "./core.ts";
 import {
   announcedProviders,
   replayCore,
@@ -332,6 +341,16 @@ function refuseTenantlessStart(tree: Tree<RunSetup, RunRoot>, request: RunReques
   throw new CoreDefect(`core started run ${request.runId} without a tenant`);
 }
 
+function nodeEndpoints(setup: RunRoot, names: readonly ProviderName[]): RunEndpoints {
+  if (!isWorkflow(setup)) {
+    return setup.providers.check(names);
+  }
+  if (names.length > 0) {
+    throw new CoreDefect("core announced providers for a workflow run");
+  }
+  return NO_ENDPOINTS;
+}
+
 async function start(
   tree: Tree<RunSetup, RunRoot>,
   tracing: RunTracing,
@@ -343,7 +362,7 @@ async function start(
   const { runId } = request;
   const { core, doc, journalVersion, sessioned } = await startTree(tree, request, tenant, control);
   tracing.runStarted(doc.entries[0]);
-  const endpoints = setup.providers.check(announcedProviders(doc));
+  const endpoints = nodeEndpoints(setup, announcedProviders(doc));
   const store = new StoreCalls(setup.store);
   const epoch = await store.create(tenant, runId, doc.entries, journalVersion, closesRun(doc), ROOT_RUN);
   tracing.observe(doc.events);
@@ -410,7 +429,7 @@ async function driveReplayed(
     return followHandoff(scope, runId, resumed, own, signal);
   }
   const decided = decision === undefined ? undefined : decide(core, runId, resumed, decision);
-  const endpoints = node.setup.providers.check(announcedProviders(resumed));
+  const endpoints = nodeEndpoints(node.setup, announcedProviders(resumed));
   signal?.throwIfAborted();
   const { tenant, store } = scope;
   const epoch = await store.claim(tenant, runId, journal.epoch, journal.entries.length);
@@ -540,7 +559,7 @@ async function prepareChild(scope: TreeScope, parentRunId: string, effect: Child
   const link = { runId: parentRunId, effect: seq };
   const core = new CoreRun();
   const doc = startChildCore(core, runId, start, scope.session);
-  const endpoints = node.setup.providers.check(announcedProviders(doc));
+  const endpoints = nodeEndpoints(node.setup, announcedProviders(doc));
   try {
     const epoch = await scope.store.create(scope.tenant, runId, doc.entries, JOURNAL_V2, closesRun(doc), link);
     return { kind: "started", runId, node, core, doc, endpoints, epoch };

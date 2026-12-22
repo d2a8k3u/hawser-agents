@@ -1,0 +1,1 @@
+export const NODE_TIMER_RESOLUTION_MS = 1;

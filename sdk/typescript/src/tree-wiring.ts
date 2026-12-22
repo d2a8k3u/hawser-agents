@@ -17,7 +17,6 @@ export type Wiring = {
   readonly mcp: McpServers;
   readonly memory: Memory | undefined;
   readonly store: Store;
-  readonly providers: Providers;
   readonly secrets: Readonly<Record<string, string>>;
   readonly toolTimeoutMs: number;
   readonly modelTimeoutsS: ReadonlyMap<string, number>;
@@ -26,6 +25,7 @@ export type Wiring = {
 
 export type RunSetup = Wiring & {
   readonly agent: JsonObject;
+  readonly providers: Providers;
   readonly edges: readonly RunSetup[];
   readonly targets: readonly string[];
 };
@@ -38,7 +38,7 @@ export type WorkflowSetup = Wiring & {
 
 export type RunRoot = RunSetup | WorkflowSetup;
 
-export type WiredNode = { readonly setup: Wiring; readonly bearers: Bearers };
+export type WiredNode = { readonly setup: RunRoot; readonly bearers: Bearers };
 
 type WiredAgent = WiredNode & { readonly setup: RunSetup };
 

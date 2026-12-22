@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Socket } from "node:net";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { inspect, promisify } from "node:util";
@@ -12,9 +13,12 @@ import { gzipSync } from "node:zlib";
 
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { Agent } from "../src/agent.ts";
 import type { ModelCall, ProviderName } from "../src/core.ts";
 import { CoreDefect, MissingApiKey, StartError } from "../src/errors.ts";
 import { HttpPool, type PostRequest } from "../src/http-pool.ts";
+import { McpHttp, McpStdio } from "../src/mcp.ts";
+import { Memory } from "../src/memory.ts";
 import {
   Providers,
   type CallOptions,
@@ -36,7 +40,9 @@ import {
   type SseFixtureEvent,
 } from "./fake-provider.ts";
 import { startProxy, type LoopbackProxy } from "./loopback-proxy.ts";
+import { ExactMemory } from "./memory-port.ts";
 import { clearProxyEnv } from "./proxy-env.ts";
+import { NODE_TIMER_RESOLUTION_MS } from "./timer-resolution.ts";
 
 clearProxyEnv();
 
@@ -173,7 +179,6 @@ async function until(seen: () => boolean): Promise<void> {
 }
 
 const FAILS_WITHIN_MS = 500;
-const NODE_TIMER_RESOLUTION_MS = 1;
 
 async function timedFailure(run: CheckedRun): Promise<{ readonly result: ModelResult; readonly elapsedMs: number }> {
   const started = performance.now();
@@ -353,30 +358,79 @@ test("api key stays out of serialized providers", () => {
   assert.ok(!inspect(providers, { showHidden: true, depth: null }).includes(API_KEY));
 });
 
-const LONGEST_CONNECT_TIMEOUT_S = 2_147_483;
-
 test("invalid limits rejected at construction", () => {
   const cases: readonly [string, () => Providers][] = [
     ["maxInFlight 0", () => new Providers({ maxInFlight: 0 })],
     ["maxInFlight 2.5", () => new Providers({ maxInFlight: 2.5 })],
     ["timeoutS 0", () => new Providers({ openai: { timeoutS: 0 } })],
     ["timeoutS NaN", () => new Providers({ anthropic: { timeoutS: Number.NaN } })],
-    ["timeoutS over timer range", () => new Providers({ openai: { timeoutS: 5_000_000 } })],
+    ["connectTimeoutS 0", () => new Providers({ openai: { connectTimeoutS: 0 } })],
   ];
   for (const [name, construct] of cases) {
     assert.throws(construct, RangeError, name);
   }
-  for (const connectTimeoutS of [0, LONGEST_CONNECT_TIMEOUT_S + 1]) {
-    assert.throws(
-      () => new Providers({ openai: { connectTimeoutS } }),
-      (error: unknown) =>
-        error instanceof RangeError &&
-        error.message ===
-          `providers.openai.connectTimeoutS must be a positive number of seconds up to ${LONGEST_CONNECT_TIMEOUT_S}`,
-      `connectTimeoutS ${connectTimeoutS}`,
-    );
+});
+
+const NODE_TIMER_LIMIT_S = 2_147_483;
+const PAST_NODE_TIMER_LIMIT_S = [NODE_TIMER_LIMIT_S + 1, 3e6];
+const DURATION_MODEL = "gpt-5.5";
+
+const DURATION_FIELDS: readonly { readonly field: string; readonly build: (seconds: number) => unknown }[] = [
+  { field: "providers.openai.timeoutS", build: (timeoutS) => new Providers({ openai: { timeoutS } }) },
+  {
+    field: "providers.anthropic.connectTimeoutS",
+    build: (connectTimeoutS) => new Providers({ anthropic: { connectTimeoutS } }),
+  },
+  {
+    field: `models.${DURATION_MODEL}.timeoutS`,
+    build: (timeoutS) => new Agent({ name: "a", model: DURATION_MODEL, models: { [DURATION_MODEL]: { timeoutS } } }),
+  },
+  { field: "toolTimeoutS", build: (toolTimeoutS) => new Agent({ name: "a", model: DURATION_MODEL, toolTimeoutS }) },
+  { field: "callTimeoutS", build: (callTimeoutS) => McpStdio({ name: "docs", command: "server", callTimeoutS }) },
+  {
+    field: "connectTimeoutS",
+    build: (connectTimeoutS) => McpHttp({ name: "docs", url: "http://127.0.0.1:9/mcp", connectTimeoutS }),
+  },
+  {
+    field: "timeoutS",
+    build: (timeoutS) =>
+      new Memory({ name: "notes", adapter: new ExactMemory(), embed: async (texts) => texts.map(() => [1]), timeoutS }),
+  },
+];
+
+function beyondTimerLimit(field: string): (error: unknown) => boolean {
+  return (error) =>
+    error instanceof RangeError &&
+    error.message === `${field} must be a positive number of seconds up to ${NODE_TIMER_LIMIT_S}`;
+}
+
+test("every duration field refuses values beyond the node timer limit", async (t) => {
+  const server = await fake(t, { replies: [{ body: "{}" }] });
+  const run = checkedProviders("openai", server.url);
+
+  for (const seconds of PAST_NODE_TIMER_LIMIT_S) {
+    for (const { field, build } of DURATION_FIELDS) {
+      assert.throws(() => build(seconds), beyondTimerLimit(field), `${field} ${seconds}`);
+    }
+    await assert.rejects(run.call(modelCall("openai"), seconds), beyondTimerLimit("timeoutS"), `call ${seconds}`);
   }
-  assert.doesNotThrow(() => new Providers({ openai: { connectTimeoutS: LONGEST_CONNECT_TIMEOUT_S } }));
+  assert.equal(server.requests.length, 0);
+});
+
+test("every duration field accepts the node timer limit", () => {
+  for (const { field, build } of DURATION_FIELDS) {
+    assert.doesNotThrow(() => build(NODE_TIMER_LIMIT_S), field);
+  }
+});
+
+const SLOWER_THAN_EARLY_FIRE_MS = 50;
+
+test("the largest accepted timeout does not fire early", async (t) => {
+  const server = await fake(t, { replies: [{ body: "{}" }], delayMs: SLOWER_THAN_EARLY_FIRE_MS });
+
+  const result = await checkedProviders("openai", server.url).call(modelCall("openai"), NODE_TIMER_LIMIT_S);
+
+  assert.equal(httpOf(result).status, 200);
 });
 
 test("providers reject a config that is not an object", () => {
@@ -645,6 +699,47 @@ test("sequential calls share one keep-alive connection", async (t) => {
   }
 
   assert.deepEqual([server.requests.length, server.connections], [SEQUENTIAL_CALLS, 1]);
+});
+
+const SOCKET_EVENTS = ["connect", "secureConnect", "error", "close"] as const;
+const POOLED_CALLS = 3;
+
+function activeTimers(): number {
+  return process.getActiveResourcesInfo().filter((resource) => resource === "Timeout").length;
+}
+
+test("settled calls leave no timer and no listener behind", async (t) => {
+  const answering = await fake(t, { replies: [{ body: "{}" }] });
+  const failing = await fake(t, { replies: [{ status: 500, body: "{}" }] });
+  const silent = await proxy(t, "silent");
+  const sockets: Socket[] = [];
+  const realPost = HttpPool.prototype.post;
+  t.mock.method(HttpPool.prototype, "post", async function (this: HttpPool, url: URL, request: PostRequest) {
+    const response = await realPost.call(this, url, request);
+    sockets.push(response.socket);
+    return response;
+  });
+  const timersBefore = activeTimers();
+
+  const pooled = checkedProviders("openai", answering.url);
+  const listenersAfterEachCall: number[][] = [];
+  for (let call = 0; call < POOLED_CALLS; call += 1) {
+    assert.equal(httpOf(await pooled.call(modelCall("openai"))).status, 200);
+    const socket = sockets[call];
+    listenersAfterEachCall.push(SOCKET_EVENTS.map((event) => socket.listenerCount(event)));
+  }
+  const failed = await checkedProviders("openai", failing.url).call(modelCall("openai"));
+  const stalled = await checkedProviders(
+    "openai",
+    `https://127.0.0.1:${silent.port}`,
+    {},
+    { connectTimeoutS: STALL_CONNECT_TIMEOUT_S },
+  ).call(modelCall("openai"));
+
+  assert.deepEqual([httpOf(failed).status, stalled], [500, { failure: "connection", random: FIXED_RANDOM }]);
+  assert.equal(activeTimers(), timersBefore);
+  assert.equal(new Set(sockets.slice(0, POOLED_CALLS)).size, 1);
+  assert.deepEqual(listenersAfterEachCall, Array(POOLED_CALLS).fill(listenersAfterEachCall[0]));
 });
 
 test("tls child: direct, proxied, untrusted, cleartext", async (t) => {
