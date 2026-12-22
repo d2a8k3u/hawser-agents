@@ -22,6 +22,7 @@ import {
   type HttpReply,
   type ModelResult,
   type ProviderConfig,
+  type ProvidersOptions,
   type StreamBatchSink,
   type TransportFailure,
 } from "../src/providers.ts";
@@ -376,6 +377,26 @@ test("invalid limits rejected at construction", () => {
     );
   }
   assert.doesNotThrow(() => new Providers({ openai: { connectTimeoutS: LONGEST_CONNECT_TIMEOUT_S } }));
+});
+
+test("providers reject a config that is not an object", () => {
+  const cases: readonly [ProviderName, unknown][] = [
+    ["local", null],
+    ["openai", "sk-test-not-echoed"],
+    ["gemini", []],
+    ["anthropic", 3],
+  ];
+  for (const [provider, config] of cases) {
+    assert.throws(
+      () => new Providers({ [provider]: config } as unknown as ProvidersOptions),
+      new TypeError(`providers.${provider}: must be a ProviderConfig object`),
+    );
+  }
+});
+
+test("providers keep defaults for omitted configs", () => {
+  assert.doesNotThrow(() => new Providers({ openai: undefined }));
+  assert.doesNotThrow(() => new Providers());
 });
 
 test("invalid proxy variable is a start error without its value", () => {

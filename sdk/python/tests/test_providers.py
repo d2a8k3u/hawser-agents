@@ -281,6 +281,31 @@ def test_providers_configs_are_keyword_only() -> None:
         construct(ProviderConfig(base_url="http://127.0.0.1:1"))
 
 
+@pytest.mark.parametrize(
+    ("name", "value", "type_name"),
+    [
+        ("local", None, "NoneType"),
+        ("openai", {}, "dict"),
+        ("anthropic", "sk-test-not-echoed", "str"),
+        ("gemini", 3, "int"),
+    ],
+)
+def test_providers_reject_non_config(name: str, value: object, type_name: str) -> None:
+    construct: Callable[..., Providers] = Providers
+
+    with pytest.raises(TypeError) as raised:
+        construct(**{name: value})
+
+    assert str(raised.value) == f"{name} must be a ProviderConfig, not {type_name}"
+
+
+def test_providers_defaults_still_build() -> None:
+    local = ProviderConfig(base_url="http://127.0.0.1:1")
+
+    Providers()
+    assert Providers(local=local).local is local
+
+
 def test_max_in_flight_below_one_rejected() -> None:
     with pytest.raises(ValueError, match="^max_in_flight must be at least 1$"):
         Providers(max_in_flight=0)

@@ -325,6 +325,11 @@ export class Providers {
     maxInFlight = DEFAULT_MAX_IN_FLIGHT,
     clock = SYSTEM_CLOCK,
   }: ProvidersOptions = {}) {
+    for (const [provider, config] of Object.entries({ openai, anthropic, gemini, local })) {
+      if (typeof config !== "object" || config === null || Array.isArray(config)) {
+        throw new TypeError(`providers.${provider}: must be a ProviderConfig object`);
+      }
+    }
     const configs = { openai: { ...openai }, anthropic: { ...anthropic }, gemini: { ...gemini }, local: { ...local } };
     for (const [provider, { timeoutS, connectTimeoutS }] of Object.entries(configs)) {
       if (timeoutS !== undefined) {
