@@ -1,10 +1,11 @@
-use std::fmt;
 use std::path::{Path, PathBuf};
+use std::{fmt, fs, io};
 
 use crate::HISTORY_TOOL_OUTPUT_PATH;
 use crate::bench::{BENCH_DIR, ProviderCodec, governed_fixtures, tree_fixtures};
 use crate::driver::{Drive, DriveError, drive, drive_drift};
 use crate::expect::{Mismatch, check};
+use crate::golden_lock::{GOLDEN_LOCK_FILE, GoldenLock};
 use crate::scenario::{Scenario, Suite};
 use crate::tools::{HISTORY_TOOL_OUTPUT_MIN_BYTES, fixture_tool, records};
 use crate::tree::drive_tree;
@@ -73,6 +74,25 @@ pub fn bless(scenarios: &[Scenario]) -> Result<Vec<Blessed>, Vec<Refusal>> {
         },
     ));
     Ok(blessed)
+}
+
+pub fn commit_blessing(root: &Path, files: &[Blessed], lock: &GoldenLock) -> Result<(), String> {
+    let lock_path = root.join(GOLDEN_LOCK_FILE);
+    fs::write(&lock_path, lock.render())
+        .map_err(|error| format!("cannot write {}: {error}", lock_path.display()))?;
+    for file in files {
+        write_blessed(root, file)
+            .map_err(|error| format!("cannot write {}: {error}", file.path.display()))?;
+    }
+    Ok(())
+}
+
+fn write_blessed(root: &Path, file: &Blessed) -> io::Result<()> {
+    let path = root.join(&file.path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, &file.contents)
 }
 
 fn goldens(scenario: &Scenario) -> Result<(Drive, Vec<Blessed>), DriveError> {

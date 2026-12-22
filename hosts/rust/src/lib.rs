@@ -26,7 +26,7 @@ pub use bench::{
     child_start, governed_step_model_result, large_redaction, over_budget, p99, resume_input,
     resume_journal, tree_step, tree_tool_result, workflow_step, yaml_bombs,
 };
-pub use bless::{Blessed, Reason, Refusal, bless};
+pub use bless::{Blessed, Reason, Refusal, bless, commit_blessing};
 pub use counting::CountingAllocator;
 pub use driver::{Drive, DriveError, ToolCall, ToolOutcome, drive, drive_resumed};
 pub use expect::{Mismatch, check};
