@@ -21,7 +21,10 @@ from hawser_agents.mcp.jsonrpc import (
     request_text,
     response_in,
 )
-from hawser_agents.providers import CLEARTEXT_WITHOUT_ENV_PROXY
+from hawser_agents.providers import (
+    CLEARTEXT_WITHOUT_ENV_PROXY,
+    require_supported_env_proxy,
+)
 from hawser_agents.stream import SseFramer, SseTooLarge
 
 LEGACY_STATUSES = frozenset({400, 404, 405})
@@ -36,6 +39,7 @@ class HttpTransport:
         self._url = server.url
         self._ids = itertools.count(1)
         connections = server.max_in_flight + LISTING_CONNECTIONS
+        require_supported_env_proxy()
         self._client = httpx.AsyncClient(
             verify=httpx.create_ssl_context(),
             limits=httpx.Limits(

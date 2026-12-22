@@ -4,6 +4,7 @@ import math
 import os
 import random
 import time
+import urllib.request
 import weakref
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -39,6 +40,13 @@ FIRST_VISIBLE_ASCII = "!"
 LAST_VISIBLE_ASCII = "~"
 CLEARTEXT_WITHOUT_ENV_PROXY: dict[str, httpx.AsyncBaseTransport | None] = {
     "http://": None
+}
+SUPPORTED_PROXY_SCHEMES = frozenset({"http", "https"})
+SCHEMELESS_PROXY_SCHEME = "http"
+PROXY_SCHEME_SEPARATOR = "://"
+HTTPS_PROXY_VARIABLE_LABELS = {
+    "https": "HTTPS_PROXY / https_proxy",
+    "all": "ALL_PROXY / all_proxy",
 }
 MILLISECONDS_PER_SECOND = 1000
 NANOSECONDS_PER_MILLISECOND = 1_000_000
@@ -201,6 +209,25 @@ def _checked_base_url(provider: str, base_url: str) -> str:
     return base_url.rstrip("/")
 
 
+def unsupported_env_proxy(proxies: Mapping[str, str]) -> str | None:
+    for key, label in HTTPS_PROXY_VARIABLE_LABELS.items():
+        proxy = proxies.get(key)
+        if proxy is not None and _proxy_scheme(proxy) not in SUPPORTED_PROXY_SCHEMES:
+            return label
+    return None
+
+
+def _proxy_scheme(proxy: str) -> str:
+    scheme, separator, _ = proxy.partition(PROXY_SCHEME_SEPARATOR)
+    return scheme.lower() if separator else SCHEMELESS_PROXY_SCHEME
+
+
+def require_supported_env_proxy() -> None:
+    label = unsupported_env_proxy(urllib.request.getproxies())
+    if label is not None:
+        raise StartError(f"{label}: unsupported proxy scheme, use http:// or https://")
+
+
 def _key_headers(header: str, api_key: str) -> dict[str, str]:
     if header == AUTHORIZATION_HEADER:
         return {header: f"Bearer {api_key}"}
@@ -228,6 +255,7 @@ class Providers:
                 raise TypeError(
                     f"{name} must be a ProviderConfig, not {type(config).__name__}"
                 )
+        require_supported_env_proxy()
         self.openai = openai
         self.anthropic = anthropic
         self.gemini = gemini
@@ -453,6 +481,7 @@ class Providers:
 
 
 def _new_client_pool(max_in_flight: int) -> _ClientPool:
+    require_supported_env_proxy()
     client_count = math.ceil(max_in_flight / MAX_CONNECTIONS_PER_CLIENT)
     connections_per_client = math.ceil(max_in_flight / client_count)
     limits = httpx.Limits(

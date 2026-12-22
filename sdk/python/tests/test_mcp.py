@@ -23,6 +23,7 @@ from fake_provider import (
     reply_by_tool_results,
     tool_results_in,
 )
+from loopback_proxy import clear_proxy_env, loopback_proxy
 from tracing_harness import captured_logs, log_text, recording_tracer, span_text
 
 from hawser_agents import (
@@ -838,6 +839,29 @@ def test_unreachable_and_legacy_fail_start(
     assert failure.server == SERVER
     assert asyncio.run(store.load(DEFAULT_TENANT, RUN_ID)) is None
     assert provider.requests == []
+
+
+def test_mcp_http_over_unsupported_proxy_scheme_fails_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_proxy_env(monkeypatch)
+    script = Script(tools=[text_tool("search")])
+
+    with (
+        fake_server("http", tmp_path, script) as fake,
+        FakeProvider([openai_text("Hello.")]) as provider,
+        loopback_proxy() as proxy,
+    ):
+        agent = mcp_agent(provider, [fake.server])
+        monkeypatch.setenv("HTTPS_PROXY", f"socks5://{proxy.address}")
+        with pytest.raises(StartError) as raised:
+            run(agent, started)
+        records = fake.records()
+
+    assert str(raised.value) == (
+        "HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://"
+    )
+    assert (records, provider.requests, proxy.connections) == ([], [], 0)
 
 
 def test_bearer_canary_never_stored(
