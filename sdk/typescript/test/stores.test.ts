@@ -487,6 +487,8 @@ test("sdk errors are named after their class", () => {
     StoreSchemaNewer: new errors.StoreSchemaNewer(NEWER_SCHEMA_VERSION, SCHEMA_VERSION),
     JournalError: new errors.JournalError("message"),
     JournalIncompatible: new errors.JournalIncompatible("message"),
+    JournalKeyMissing: new errors.JournalKeyMissing("message"),
+    JournalTampered: new errors.JournalTampered("message"),
     MemoryExtensionMissing: new errors.MemoryExtensionMissing("CREATE EXTENSION vector", "0.8.0"),
     MemoryDimensionMismatch: new errors.MemoryDimensionMismatch("notes", 4, 3),
     MemoryIdExists: new errors.MemoryIdExists(["tea"]),

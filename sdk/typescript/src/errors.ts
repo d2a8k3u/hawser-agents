@@ -241,6 +241,18 @@ export class JournalIncompatible extends JournalError {
   }
 }
 
+export class JournalKeyMissing extends JournalError {
+  static {
+    this.prototype.name = "JournalKeyMissing";
+  }
+}
+
+export class JournalTampered extends JournalError {
+  static {
+    this.prototype.name = "JournalTampered";
+  }
+}
+
 export class AmbiguousApproval extends HawserAgentsError {
   static {
     this.prototype.name = "AmbiguousApproval";
