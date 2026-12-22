@@ -99,7 +99,7 @@ Python's `Providers` takes keyword arguments only. Without a provider's configur
 
 A base URL must use `https`. Plain `http` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`, so a key is never sent in clear text to another host. Anything else, and any URL with credentials, raises `StartError`. Redirects are not followed: a 3xx reply suspends the run with `provider_rejected`.
 
-`timeout_s` (`timeoutS`, default 180) limits one request including reading the body, and a timeout is retried. `connect_timeout_s` (`connectTimeoutS`, default 5) limits opening the connection; raise it on networks where connecting is slow. In TypeScript it is one budget for the DNS lookup, the TCP connection, a proxy tunnel and the TLS handshake. In Python it applies to the TCP connection and to the TLS handshake separately, so opening a connection can take up to twice that. A reply body larger than 16 MiB, or a streamed event larger than 1 MiB, suspends the run with `provider_response_invalid`.
+`timeout_s` (`timeoutS`, default 180) limits one request including reading the body, and a timeout is retried. `connect_timeout_s` (`connectTimeoutS`, default 5) limits opening the connection; raise it on networks where connecting is slow. In TypeScript it is one budget for the DNS lookup, the TCP connection, a proxy tunnel and the TLS handshake. In Python it applies to the TCP connection and to the TLS handshake separately, so opening a connection can take up to twice that. A reply body larger than 16 MiB, or a streamed event larger than 1 MiB, suspends the run with `provider_response_invalid`. TypeScript caps each timeout at 2147483 s (about 24.8 days) and raises `RangeError` above it; Python has no cap.
 
 ## Throughput
 

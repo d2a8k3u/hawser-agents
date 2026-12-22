@@ -181,7 +181,7 @@ async def refund(
     return await send_refund(order_id, idempotency_key=ctx.idempotency_key)
 ```
 
-Supported hints are `str`, `int`, `float`, `bool`, `None`, `list[T]`, `dict[str, T]`, `T | None` and `Literal[...]` of strings, integers, booleans and `None`. Every parameter needs a hint, and any other annotation raises `TypeError` when the decorator runs. A parameter annotated `ToolContext` is filled in by the SDK and is not part of the schema. The tool name is the function name.
+Supported hints are `str`, `int`, `float`, `bool`, `None`, `list[T]`, `dict[str, T]`, `T | None` and `Literal[...]` of strings, integers, booleans and `None`. Every parameter needs a hint, and any other annotation raises `TypeError` when the decorator runs. A parameter annotated `ToolContext` is filled in by the SDK and is not part of the schema. The tool name is the function name unless you pass `name` to `@tool`.
 
 To write the description the model sees yourself, pass `description` to `@tool`. It is used as written instead of the docstring, and an empty string is allowed. A `description` that is not a `str` raises `TypeError` when the decorator runs.
 

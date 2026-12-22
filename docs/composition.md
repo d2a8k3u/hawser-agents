@@ -76,7 +76,7 @@ A conversation can be handed over 8 times. An agent with `max_hops` (`maxHops`, 
 
 ## Approvals in a tree
 
-A child that suspends because a tool waits for approval or its provider failed leaves the root suspended, with the child listed in `children`. The calls waiting in a child are in that child's `approvals`, not in the root's pending approvals. Call `approve` or `deny` with the root run id or the child's run id and the call id; the result is always the root's. If two children wait on the same call id, `AmbiguousApproval` lists their run ids, and you approve on the child you mean. After a provider failure, call `resume` on the root. Any process can resume any run of the tree.
+A child that suspends because a tool waits for approval or its provider failed leaves the root suspended, with the child listed in `children`. The calls waiting in a child are in that child's `approvals`, not in the root's pending approvals. Call `approve` or `deny` with the root run id or the child's run id and the call id; the result is always the root's. If two children wait on the same call id, `AmbiguousApproval` lists their run ids, and you approve on the child you mean. After a provider failure in a child, the root result has no `failure`: call `get` with the child's run id from `children` to read its status and code, then `resume` the root. Any process can resume any run of the tree.
 
 ## Limits and shared state
 

@@ -51,6 +51,9 @@ dev = [
     "cryptography==51.0.1",
 ]
 
+[tool.uv]
+required-version = ">=0.12.22"
+
 [tool.maturin]
 manifest-path = "../../crates/hawser-agents-py/Cargo.toml"
 python-source = "src"

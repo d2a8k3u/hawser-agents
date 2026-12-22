@@ -7,7 +7,7 @@ The repository holds one Rust core and two SDKs built on it. A change to behavio
 You need:
 
 - the Rust toolchain pinned in `rust-toolchain.toml` (`rustup toolchain install` reads it),
-- Python 3.11 or newer and [uv](https://docs.astral.sh/uv/),
+- Python 3.11 or newer and [uv](https://docs.astral.sh/uv/) 0.12.22 or newer,
 - Node.js 24.20 or newer,
 - Docker, for the Postgres tests.
 
@@ -49,7 +49,7 @@ uv run mypy
 uv run python ../../scripts/check_parity.py
 ```
 
-`uv sync` builds the native module. After a change to the Rust code, rebuild it with `uv sync --reinstall-package hawser-agents`. `ruff format` also checks the Python blocks in the Markdown files.
+`uv sync` builds the native module. After a change to the Rust code, rebuild it with `uv sync --reinstall-package hawser-agents`. `ruff format` also checks the Python blocks in the Markdown files. An older uv refuses to run in `sdk/python` (`required-version` in `pyproject.toml`).
 
 The TypeScript SDK, from `sdk/typescript`:
 
@@ -77,7 +77,7 @@ scripts/upgrade-check.sh --pg-dsn-env HAWSER_AGENTS_PG_DSN
 
 The public API of both SDKs is the same, with each language's naming. `scripts/check_parity.py` compares the two, and `scripts/parity-exceptions.txt` lists the intended differences with a reason each. The scenarios in `conformance/` run in both SDKs and must produce the golden journals byte for byte.
 
-The docs in `docs/` cover both SDKs. The doc tests compile every Python block, type-check every TypeScript block, run the composition examples against a fake provider and check every relative link.
+The docs in `docs/` cover both SDKs. The doc tests compile and type-check every Python block, type-check every TypeScript block, run the composition examples against a fake provider and check every relative link. Each Python block is type-checked on its own, so it needs its own imports and definitions.
 
 ## Add a conformance scenario
 
@@ -106,7 +106,19 @@ HAWSER_AGENTS_EXAMPLE_MODEL=gpt-5.5 OPENAI_API_KEY=... uv run python live/live_t
 
 ## Benchmarks
 
-`scripts/bench-gate.sh` runs the store and SDK benchmarks against their budgets. It needs Docker and an otherwise idle machine. Before the Python load benchmark the gate also checks the host's 1-minute load average. It exits with 3 when, in every attempt of a round, other containers use more than 50% CPU or the host load is above 0.2 per CPU, and with 1 when a budget is exceeded.
+`scripts/bench-gate.sh` runs the store and SDK benchmarks against their budgets. It needs Docker and an otherwise idle machine. Before the Python load benchmark the gate also checks the host's 1-minute load average. Its exit code says what happened:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every round passed. |
+| 1 | A budget is exceeded or a load target is missed. |
+| 2 | A bad argument, a missing command or an unreadable host load. |
+| 3 | In every attempt of some round, other containers used more than 50% CPU or the host load was above 0.2 per CPU. Run it again on an idle machine. |
+| 4 | A benchmark, `docker stats` or the benchmark Postgres failed. |
+
+A build that fails before the benchmarks ends the gate with the build tool's own code.
+
+`HAWSER_AGENTS_BUDGET_SCALE` multiplies every upper limit the benchmarks check against. It defaults to 1.0 and must be a decimal number above 0. Minimum targets, such as throughput and recall, are not scaled.
 
 The gate starts its own Postgres, `hawser-agents-pg-bench` on `127.0.0.1:55433`, with its data on tmpfs and `fsync=off`, and removes it when it ends. It needs no `HAWSER_AGENTS_PG_DSN` and measures the SDK, not the disk. To measure appends against a Postgres that writes to disk, run:
 
@@ -122,9 +134,9 @@ Commit subjects follow [Conventional Commits](https://www.conventionalcommits.or
 
 ## Release a version
 
-The Python and npm packages share one version.
+The Python and npm packages share one version. A release reaches `main` through a pull request, and a tag on `main` publishes it.
 
-1. Raise it in `Cargo.toml` (`workspace.package.version`), `sdk/python/pyproject.toml`, `sdk/typescript/package.json` and every `sdk/typescript/npm/<platform>/package.json`, then update the lockfiles:
+1. On a release branch, raise the version in `Cargo.toml` (`workspace.package.version`), `sdk/python/pyproject.toml`, `sdk/typescript/package.json` and every `sdk/typescript/npm/<platform>/package.json`, then update the lockfiles with uv 0.12.22 or newer:
 
    ```
    cargo update --workspace
@@ -133,6 +145,35 @@ The Python and npm packages share one version.
    ```
 
    `scripts/check_versions.py` fails while any manifest differs.
-2. Add the version, its date and its user-visible changes to `CHANGELOG.md`, and say whether unfinished runs of the previous version resume on it. They do not when the release changes what replay still compares: permission verdicts, tool or hand-off limits, child admission, workflow logic, or the shape, order or encoding of journal entries (see [Upgrade the SDK](docs/stores.md#upgrade-the-sdk)); then say so first, with the step that keeps users' runs working.
-3. Commit, push to `main` and wait for CI to pass.
-4. Push a tag `v<version>`. The Release workflow runs CI again, builds the wheels, the sdist and the npm binaries, and publishes them to PyPI and npm through trusted publishing, with provenance.
+2. Add a `## <version> (<date>)` section to `CHANGELOG.md` with the user-visible changes, and say whether unfinished runs of the previous version resume on it. They do not when the release changes what replay still compares: permission verdicts, tool or hand-off limits, child admission, workflow logic, or the shape, order or encoding of journal entries (see [Upgrade the SDK](docs/stores.md#upgrade-the-sdk)); then say so first, with the step that keeps users' runs working. The section becomes the GitHub Release notes.
+3. Run `scripts/bench-gate.sh` on an otherwise idle machine with `HAWSER_AGENTS_BUDGET_SCALE` unset (see [Benchmarks](#benchmarks)). Continue only when it exits with 0. On 3, run it again. On any other code, stop and fix the cause.
+4. Open a pull request into `main` and merge it once the required checks pass.
+5. Before you tag, run the release checks on the merged commit. Each must exit with 0, and the last one prints the release notes:
+
+   ```
+   git switch main && git pull --ff-only
+   python3 scripts/check_versions.py --tag v<version>
+   python3 scripts/check_tag_on_main.py
+   python3 scripts/release_notes.py --tag v<version>
+   ```
+
+6. Tag that commit and push the tag:
+
+   ```
+   git tag v<version>
+   git push origin v<version>
+   ```
+
+   The Release workflow runs CI again and builds the wheels, the sdist and the npm binaries.
+7. Approve the `pypi` and `npm` deployments in the workflow run. The workflow publishes to PyPI and npm through trusted publishing, with provenance, then creates the GitHub Release `v<version>`. A release that already exists is left unchanged.
+8. Check that `gh release view v<version>` shows the `CHANGELOG.md` notes.
+
+### Publishing settings
+
+Publishing depends on these settings in GitHub, PyPI and npm, which the repository cannot hold:
+
+- The GitHub environments `pypi` and `npm` each require at least one reviewer and allow deployments only from tags that match `v*`.
+- A tag ruleset on `refs/tags/v*` restricts creating, updating and deleting tags, and only the admin role bypasses it. Release tags are therefore pushed by an admin.
+- The trusted publisher on PyPI is bound to the `pypi` environment, and the trusted publisher of each npm package to the `npm` environment.
+
+The Release workflow refuses a tagged commit that is not on `main`. That catches a tag put on the wrong commit by mistake, because a commit without the check runs without it. The ruleset, the environment rules and the trusted publisher bindings are what stop an unwanted release.

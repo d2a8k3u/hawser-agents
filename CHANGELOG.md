@@ -26,6 +26,13 @@
 - `RunResult.failure` (a `ProviderFailure` with `status`, `code` and `text`) reports why a model failure suspended a run. `text` is the provider's error message, on the result returned by the call that hit the failure only. Treat it as untrusted text. See [Run results](docs/agents.md#run-results).
 - Python `@tool(description=...)` sets the tool description instead of the docstring.
 - TypeScript infers the argument types of `execute` from a literal `parameters` schema, so `execute: async ({ orderId }) => ...` needs no annotation. This needs TypeScript 5.0 or later in your project. A schema in a `JsonObject` variable still gives `JsonObject` arguments.
+- TypeScript throws `RangeError` when you construct an object with a timeout above 2147483 s (about 24.8 days), the longest a Node timer can wait. Python has no cap.
+- Both SDKs refuse a proxy in `HTTPS_PROXY` or `https_proxy` (in Python also `ALL_PROXY` or `all_proxy`) that is not `http://` or `https://`, such as `socks5://`, with `StartError`. This includes a SOCKS proxy that Python could use with `socksio` installed. Use an HTTP or HTTPS proxy.
+- TypeScript `InMemoryStore` rejects the `encryption` option with `TypeError`. It keeps journals in memory and does not encrypt them.
+- TypeScript reads the proxy variables as Python does: a set `https_proxy` or `no_proxy` wins over its uppercase twin, even when it is empty. With `https_proxy=""` and `HTTPS_PROXY` set, calls now connect directly.
+- Python `@tool(name=...)` sets the tool name instead of the function name.
+- A TypeScript object literal typed `RunResult`, such as a test double, needs a `failure` property. It can be `undefined`.
+- Working on the Python SDK needs uv 0.12.22 or newer.
 
 Once the store is migrated, unfinished runs resume on this version as described in the first entry.
 
