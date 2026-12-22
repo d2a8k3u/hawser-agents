@@ -27,11 +27,11 @@ function budget(name: string): number {
   return value;
 }
 
-export const CALL_BUDGET_US = budget("call_us");
+export const CALL_BUDGET_US = budget("sdk_call_us");
 export const HISTORY_REQUEST_BUDGET_MS = budget("history_request_ms");
 export const STEP_BUDGET_US = budget("step_us");
 export const GOVERNED_START_BUDGET_US = budget("governed_start_us");
-export const CHILD_START_BUDGET_US = budget("child_start_us");
+export const CHILD_START_BUDGET_US = budget("sdk_child_start_us");
 export const BUDGET_SCALE_VAR = "HAWSER_AGENTS_BUDGET_SCALE";
 export const INVALID_CONFIGURATION = 2;
 export const OVER_BUDGET = 3;

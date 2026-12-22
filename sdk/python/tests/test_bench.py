@@ -18,6 +18,7 @@ from bench import (
 )
 
 DEFAULT_SCALE = 1.0
+JUST_OVER_MARGIN = 0.001
 GATED_METRICS = [
     "start_p99_us",
     "history_request_p99_ms",
@@ -71,31 +72,60 @@ TWICE_THE_BUDGET = Metrics(
     ("metrics", "expected"),
     [
         (AT_BUDGET, []),
-        (replace(AT_BUDGET, start_p99_us=51.0), ["start_p99_us"]),
-        (replace(AT_BUDGET, history_request_p99_ms=10.001), ["history_request_p99_ms"]),
-        (replace(AT_BUDGET, step_p99_us=500.001), ["step_p99_us"]),
         (
-            replace(AT_BUDGET, openai_history_request_p99_ms=10.001),
+            replace(AT_BUDGET, start_p99_us=CALL_BUDGET_US + JUST_OVER_MARGIN),
+            ["start_p99_us"],
+        ),
+        (
+            replace(
+                AT_BUDGET,
+                history_request_p99_ms=HISTORY_REQUEST_BUDGET_MS + JUST_OVER_MARGIN,
+            ),
+            ["history_request_p99_ms"],
+        ),
+        (
+            replace(AT_BUDGET, step_p99_us=STEP_BUDGET_US + JUST_OVER_MARGIN),
+            ["step_p99_us"],
+        ),
+        (
+            replace(
+                AT_BUDGET,
+                openai_history_request_p99_ms=HISTORY_REQUEST_BUDGET_MS
+                + JUST_OVER_MARGIN,
+            ),
             ["openai_history_request_p99_ms"],
         ),
         (
-            replace(AT_BUDGET, anthropic_history_request_p99_ms=10.001),
+            replace(
+                AT_BUDGET,
+                anthropic_history_request_p99_ms=HISTORY_REQUEST_BUDGET_MS
+                + JUST_OVER_MARGIN,
+            ),
             ["anthropic_history_request_p99_ms"],
         ),
         (
-            replace(AT_BUDGET, governed_start_p99_us=250.001),
+            replace(
+                AT_BUDGET,
+                governed_start_p99_us=GOVERNED_START_BUDGET_US + JUST_OVER_MARGIN,
+            ),
             ["governed_start_p99_us"],
         ),
         (
-            replace(AT_BUDGET, governed_tool_result_p99_us=50.001),
+            replace(
+                AT_BUDGET, governed_tool_result_p99_us=CALL_BUDGET_US + JUST_OVER_MARGIN
+            ),
             ["governed_tool_result_p99_us"],
         ),
         (
-            replace(AT_BUDGET, tree_tool_result_p99_us=50.001),
+            replace(
+                AT_BUDGET, tree_tool_result_p99_us=CALL_BUDGET_US + JUST_OVER_MARGIN
+            ),
             ["tree_tool_result_p99_us"],
         ),
         (
-            replace(AT_BUDGET, child_start_p99_us=1_000.001),
+            replace(
+                AT_BUDGET, child_start_p99_us=CHILD_START_BUDGET_US + JUST_OVER_MARGIN
+            ),
             ["child_start_p99_us"],
         ),
         (TWICE_THE_BUDGET, GATED_METRICS),

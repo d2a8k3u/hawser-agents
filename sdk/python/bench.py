@@ -52,11 +52,11 @@ def parse_budgets(text: str) -> dict[str, float]:
 
 
 BUDGETS = parse_budgets(bench_fixture(BUDGETS_FIXTURE))
-CALL_BUDGET_US = BUDGETS["call_us"]
+CALL_BUDGET_US = BUDGETS["sdk_call_us"]
 HISTORY_REQUEST_BUDGET_MS = BUDGETS["history_request_ms"]
 STEP_BUDGET_US = BUDGETS["step_us"]
 GOVERNED_START_BUDGET_US = BUDGETS["governed_start_us"]
-CHILD_START_BUDGET_US = BUDGETS["child_start_us"]
+CHILD_START_BUDGET_US = BUDGETS["sdk_child_start_us"]
 
 
 @dataclass(frozen=True)
