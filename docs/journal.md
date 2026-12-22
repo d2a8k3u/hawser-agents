@@ -87,6 +87,7 @@ What it does not protect:
 - The memory of the process that runs the agent.
 - Rows written before you set a key. They stay plaintext until you purge those runs, also in older backups, in Postgres WAL archives and, until `VACUUM` removes them, in dead tuples.
 - Replay. Someone who can write to your database can put back sealed entries copied from a deleted run that you re-created with the same tenant and run id, or copied from another database that uses the same key, and they open as valid. They can also roll a whole run back to a backup, or drop its last entries together with the run's counter.
+- The run record. A sealed entry is bound to its tenant, run id and position, but the run's parent link, closed state and epoch are not authenticated. Someone who can write to your database can change them, for example re-parent a run so that the approval lookup treats it as a descendant of another run.
 
 ### Rotate keys
 

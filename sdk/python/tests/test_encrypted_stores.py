@@ -58,7 +58,7 @@ from hawser_agents import (
 )
 from hawser_agents.stores import Journal
 from hawser_agents.stores.contract import DEFAULT_TENANT
-from hawser_agents.stores.journal_cipher import key_id, run_key
+from hawser_agents.stores.journal_cipher import key_id, run_key, run_scope
 from hawser_agents.tools import Tool
 
 K1 = bytes(range(32))
@@ -655,7 +655,7 @@ def test_tampered_load_traceback_holds_no_key_material(
             error, capture_locals=True
         ).format()
     )
-    secrets = (K1, run_key(K1, DEFAULT_TENANT, run_id))
+    secrets = (K1, run_key(K1, run_scope(DEFAULT_TENANT, run_id)))
 
     assert "in load" in shown
     assert "in open_entry" in shown

@@ -44,9 +44,12 @@ def key_id(key: bytes) -> str:
     return _derived(key, KEY_ID_INFO, KEY_ID_BYTES).hex()
 
 
-def run_key(key: bytes, tenant: str, run_id: str) -> bytes:
-    run_scope = hashlib.sha256(_length_prefixed(tenant) + _length_prefixed(run_id))
-    return _derived(key, RUN_KEY_INFO + run_scope.digest(), RUN_KEY_BYTES)
+def run_scope(tenant: str, run_id: str) -> bytes:
+    return hashlib.sha256(_length_prefixed(tenant) + _length_prefixed(run_id)).digest()
+
+
+def run_key(key: bytes, run_scope: bytes) -> bytes:
+    return _derived(key, RUN_KEY_INFO + run_scope, RUN_KEY_BYTES)
 
 
 def seal_entry(
@@ -103,7 +106,8 @@ class _JournalKey:
         return f"JournalKey({self.kid})"
 
     def run_cipher(self, tenant: str, run_id: str) -> AESGCM:
-        return AESGCM(run_key(self._key, tenant, run_id))
+        scope = run_scope(tenant, run_id)
+        return AESGCM(run_key(self._key, scope))
 
 
 class SealedEntries:

@@ -132,7 +132,7 @@ def test_seal_cases_reproduce_vector_text(case: dict[str, Any]) -> None:
     tenant, run_id, seq = case["tenant"], case["run_id"], case["seq"]
 
     kid = journal_cipher.key_id(key)
-    run_key = journal_cipher.run_key(key, tenant, run_id)
+    run_key = journal_cipher.run_key(key, journal_cipher.run_scope(tenant, run_id))
     cipher = AESGCM(run_key)
     text = journal_cipher.seal_entry(
         cipher, kid, tenant, run_id, seq, bytes.fromhex(case["nonce"]), case["entry"]
@@ -188,12 +188,12 @@ def test_seal_draws_a_fresh_nonce_per_row() -> None:
 
 
 def test_one_run_key_derivation_per_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    derivations: list[tuple[str, str]] = []
+    derivations: list[bytes] = []
     derive = journal_cipher.run_key
 
-    def counted_run_key(key: bytes, tenant: str, run_id: str) -> bytes:
-        derivations.append((tenant, run_id))
-        return derive(key, tenant, run_id)
+    def counted_run_key(key: bytes, run_scope: bytes) -> bytes:
+        derivations.append(run_scope)
+        return derive(key, run_scope)
 
     monkeypatch.setattr(journal_cipher, "run_key", counted_run_key)
     first_key, both_keys = codec_of(["k1"]), codec_of(["k2", "k1"])
@@ -262,6 +262,35 @@ def test_tampered_open_traceback_holds_no_key_material() -> None:
         ).format()
     )
     assert "in open_entry" in shown
+    assert not [shape for shape in key_material() if shape in shown]
+
+
+UNENCODABLE = "\ud800"
+
+
+@pytest.mark.parametrize(
+    "use_codec",
+    [
+        lambda codec: codec.seal(UNENCODABLE, RUN, 0, ENTRIES),
+        lambda codec: codec.seal(TENANT, UNENCODABLE, 0, ENTRIES),
+        lambda codec: codec.open(
+            UNENCODABLE, RUN, journal_of(codec.seal(TENANT, RUN, 0, ENTRIES))
+        ),
+    ],
+    ids=["seal tenant", "seal run id", "open tenant"],
+)
+def test_unencodable_scope_traceback_holds_no_key_material(
+    use_codec: Any,
+) -> None:
+    with pytest.raises(UnicodeEncodeError) as raised:
+        use_codec(codec_of(["k1", "k2"]))
+
+    shown = "".join(
+        traceback.TracebackException.from_exception(
+            raised.value, capture_locals=True
+        ).format()
+    )
+    assert "in _length_prefixed" in shown
     assert not [shape for shape in key_material() if shape in shown]
 
 
