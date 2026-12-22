@@ -60,6 +60,12 @@ A name is 1 to 64 characters of `A-Za-z0-9_-`. A value is 8 to 8,192 bytes, and 
 
 When a marked path cannot be redacted, because the output is not JSON or the value on the path is not an object or an array, the run stops with reason `redaction_failed`. The output is not journaled, the tool is not run again, and the run's slot is freed. The tool itself ran once, so its effects have happened. The SDK emits `redaction_failed` with the tool name and the pointer.
 
+## Model reasoning
+
+Each model reply is journaled once with its reasoning (thinking and encrypted reasoning blocks). The journal keeps it because Anthropic needs every thinking block of a tool-loop turn sent back unchanged, and rejects the request with a 400 if one is dropped or altered ([Anthropic: thinking with tool use](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use)). Only the reasoning of the reply that ends a run is never sent again, and it stays in the journal.
+
+[History trimming](agents.md#history-trimming) removes reasoning from the requests it builds, not from the journal. Registered secrets are redacted from reasoning like from any journaled text, which can make the provider reject the altered block (see below).
+
 ## What redaction does not cover
 
 - Anything you did not register or mark stays in plaintext, in the store and in the model request.

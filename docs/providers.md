@@ -95,7 +95,7 @@ new Providers({ openai, anthropic, gemini, local, maxInFlight: 64, clock })
 provider options: { baseUrl, apiKey, timeoutS, connectTimeoutS: 5, auth }
 ```
 
-Python's `Providers` takes keyword arguments only. Without a provider's configuration the SDK reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`, and the optional `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL`. The default addresses are `https://api.openai.com/v1`, `https://api.anthropic.com` and `https://generativelanguage.googleapis.com`. A missing key raises `MissingApiKey` before anything is stored.
+Python's `Providers` takes keyword arguments only. Without a provider's configuration the SDK reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`, and the optional `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL`. The default addresses are `https://api.openai.com/v1`, `https://api.anthropic.com` and `https://generativelanguage.googleapis.com`. A missing key raises `MissingApiKey` before anything is stored. A provider argument that is not a `ProviderConfig` (`None` in Python, anything but an object in TypeScript) raises `TypeError` naming the argument.
 
 A base URL must use `https`. Plain `http` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`, so a key is never sent in clear text to another host. Anything else, and any URL with credentials, raises `StartError`. Redirects are not followed: a 3xx reply suspends the run with `provider_rejected`.
 
