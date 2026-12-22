@@ -15,6 +15,12 @@ export type ChildRun = {
   readonly approvals: readonly ChildApproval[];
 };
 
+export type ProviderFailure = {
+  readonly status: number | undefined;
+  readonly code: string | undefined;
+  readonly text: string | undefined;
+};
+
 export type RunResult = {
   readonly runId: string;
   readonly status: "completed" | "suspended" | "stopped" | "running";
@@ -25,4 +31,5 @@ export type RunResult = {
   readonly journalVersion: number;
   readonly children: readonly ChildRun[];
   readonly handedOffTo: readonly string[];
+  readonly failure: ProviderFailure | undefined;
 };

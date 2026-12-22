@@ -35,6 +35,13 @@ class ChildRun:
 
 
 @dataclass(frozen=True)
+class ProviderFailure:
+    status: int | None
+    code: str | None
+    text: str | None
+
+
+@dataclass(frozen=True)
 class RunResult:
     run_id: str
     status: RunStatus
@@ -45,3 +52,4 @@ class RunResult:
     journal_version: int
     children: tuple[ChildRun, ...]
     handed_off_to: tuple[str, ...]
+    failure: ProviderFailure | None = None

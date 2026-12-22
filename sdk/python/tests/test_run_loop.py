@@ -24,6 +24,7 @@ from hawser_agents import (
     ModelSettings,
     PendingApproval,
     ProviderConfig,
+    ProviderFailure,
     Providers,
     Retry,
     RunResult,
@@ -310,6 +311,78 @@ def test_fallback_then_models_exhausted() -> None:
     called = [entry["model"] for entry in of_type(entries, "model_called")]
     assert called == [model for model in chain for _ in range(1 + MAX_RETRIES)]
     assert (result.status, result.reason) == ("suspended", "models_exhausted")
+
+
+BILLING_SECRET = "billing-token-7f3a9c"
+BILLING_ERROR = Reply(
+    402,
+    body=json.dumps(
+        {
+            "error": {
+                "message": f"Insufficient balance: {BILLING_SECRET}\nretry",
+                "code": "insufficient_quota",
+            }
+        }
+    ),
+)
+
+
+def suspend_on_billing_error() -> tuple[RunResult, RunResult]:
+    with FakeProvider([BILLING_ERROR]) as fake:
+        agent = Agent(
+            "assistant",
+            "gpt-5.5",
+            store=InMemoryStore(),
+            providers=fake_providers(fake),
+            secrets={"billing": BILLING_SECRET},
+        )
+
+        async def run_then_get() -> tuple[RunResult, RunResult]:
+            result = await agent.run("Hello?", run_id=RUN_ID)
+            return result, await agent.get(RUN_ID)
+
+        return asyncio.run(run_then_get())
+
+
+def test_provider_error_text_on_suspended_result() -> None:
+    result, _ = suspend_on_billing_error()
+
+    assert (result.status, result.reason) == ("suspended", "provider_rejected")
+    assert result.failure == ProviderFailure(
+        402, "insufficient_quota", "Insufficient balance: [REDACTED:billing] retry"
+    )
+    assert BILLING_SECRET not in repr(result)
+
+
+def test_get_reports_failure_without_text() -> None:
+    _, read = suspend_on_billing_error()
+
+    assert read.failure == ProviderFailure(402, "insufficient_quota", None)
+
+
+def test_completed_and_approval_results_have_no_failure() -> None:
+    @tool(requires_approval=True)
+    def send_weather(city: str, unit: str) -> str:
+        return "sent"
+
+    completed, _, _ = run_agent([openai_text("Hi.")])
+    awaiting, _, _ = run_agent(
+        [openai_tool_calls(("call_1", "send_weather", OSLO))], send_weather
+    )
+
+    assert (completed.status, completed.failure) == ("completed", None)
+    assert (awaiting.status, awaiting.failure) == ("suspended", None)
+
+
+def test_failure_without_body_message_has_no_text() -> None:
+    result, _, _, _ = run_on_fake_clock(
+        [Reply(503, body="{}")],
+        fallback=["claude-sonnet-4-5", "claude-opus-4-5"],
+        cycle=True,
+    )
+
+    assert result.reason == "models_exhausted"
+    assert result.failure == ProviderFailure(503, None, None)
 
 
 def test_exhaust_one_model_within_worst_case_bound() -> None:
