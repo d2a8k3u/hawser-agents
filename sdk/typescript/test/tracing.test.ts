@@ -359,7 +359,7 @@ test("one log message per event kind", async (t) => {
   await assert.rejects(agent.resume("missing-run"), RunNotFound);
 
   assert.deepEqual(messages, [
-    { event: "sdk_error", level: "warn", run_id: "missing-run", class: "RunNotFound", tenant: DEFAULT_TENANT },
+    { event: "sdk_error", level: "debug", run_id: "missing-run", class: "RunNotFound", tenant: DEFAULT_TENANT },
   ]);
 });
 

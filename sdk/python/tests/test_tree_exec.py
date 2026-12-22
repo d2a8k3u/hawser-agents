@@ -18,7 +18,7 @@ from fake_provider import (
     openai_tool_calls,
     reply_by_instructions,
 )
-from tracing_harness import captured_logs
+from tracing_harness import captured_logs, record_event
 
 from hawser_agents import (
     Agent,
@@ -217,7 +217,7 @@ def test_foreign_row_with_the_child_id_is_never_adopted() -> None:
         child_requests = requests_of(fake, CHILD_INSTRUCTIONS)
 
     [warning] = [
-        record for record in records if record.getMessage() == "child_conflict"
+        record for record in records if record_event(record) == "child_conflict"
     ]
     assert result.status == "completed"
     assert child_error(parent_requests[1]) == {"error": "child_conflict"}
@@ -259,7 +259,7 @@ def test_child_create_conflict_without_a_row_refuses_the_child() -> None:
         child_requests = requests_of(fake, CHILD_INSTRUCTIONS)
 
     [warning] = [
-        record for record in records if record.getMessage() == "child_conflict"
+        record for record in records if record_event(record) == "child_conflict"
     ]
     assert result.status == "completed"
     assert child_error(parent_requests[1]) == {"error": "child_conflict"}

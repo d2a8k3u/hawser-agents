@@ -1,6 +1,6 @@
 import json
 import logging
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -43,6 +43,11 @@ def span_text(span: ReadableSpan) -> str:
 
 def log_text(record: logging.LogRecord) -> str:
     return json.dumps(record.__dict__, default=str) + record.getMessage()
+
+
+def record_event(record: logging.LogRecord) -> str:
+    fields: Mapping[str, object] = record.__dict__
+    return str(fields["event"])
 
 
 class _Collector(logging.Handler):

@@ -11,7 +11,7 @@ from fake_mcp import FakeMcpHttp, Script, text_tool
 from fake_provider import FakeProvider, RecordedRequest, openai_text
 from memory_port import ExactMemoryPort
 from opentelemetry.sdk.trace import ReadableSpan
-from tracing_harness import captured_logs, recording_tracer
+from tracing_harness import captured_logs, record_event, recording_tracer
 
 from hawser_agents import (
     Agent,
@@ -416,13 +416,13 @@ def test_step_failed_logs_run_stopped_warning_then_info() -> None:
 
     stops = [
         (
-            record.getMessage(),
+            record_event(record),
             record.levelno,
             record.__dict__.get("reason"),
             record.__dict__.get("step"),
         )
         for record in records
-        if record.getMessage() in ("run_stopped", "step_failed")
+        if record_event(record) in ("run_stopped", "step_failed")
     ]
     assert result.reason == "step_failed"
     assert stops == [
@@ -462,7 +462,7 @@ def test_workflow_traces_one_tree_and_logs_the_failed_step() -> None:
     assert {dict(span.attributes or {}).get(TENANT_ATTRIBUTE) for span in spans} == {
         "acme"
     }
-    [failed] = [record for record in records if record.getMessage() == "step_failed"]
+    [failed] = [record for record in records if record_event(record) == "step_failed"]
     assert failed.levelno == logging.INFO
     assert (
         failed.__dict__["run_id"],

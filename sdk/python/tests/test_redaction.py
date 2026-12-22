@@ -22,6 +22,7 @@ from tracing_harness import (
     DETERMINISTIC_CLOCK,
     captured_logs,
     log_text,
+    record_event,
     recording_tracer,
     span_text,
 )
@@ -220,7 +221,7 @@ def test_mark_failure_stops_run(run_id: str) -> None:
     failure_logs = [
         (record.levelno, record.__dict__.get("tool"), record.__dict__.get("pointer"))
         for record in records
-        if record.getMessage() == "redaction_failed"
+        if record_event(record) == "redaction_failed"
     ]
     assert [(result.status, result.reason) for result in stopped] == [
         ("stopped", "redaction_failed")

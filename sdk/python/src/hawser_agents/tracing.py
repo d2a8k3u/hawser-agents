@@ -66,6 +66,9 @@ MEMORY_FALLBACK_ATTRIBUTE = "hawser_agents.memory.fallback"
 MEMORY_UNAVAILABLE = "memory_unavailable"
 STREAM_ATTRIBUTE = "hawser_agents.stream"
 WORKFLOW_STEP_ATTRIBUTE = "hawser_agents.workflow.step"
+BARE_VALUE_FIRST = "\x21"
+BARE_VALUE_LAST = "\x7e"
+QUOTED_CHARACTERS = frozenset('"=\\')
 
 LogFields = TypedDict(
     "LogFields",
@@ -100,9 +103,36 @@ class LogRecord:
     fields: LogFields
 
 
+def _is_bare_value(value: str) -> bool:
+    return bool(value) and all(
+        BARE_VALUE_FIRST <= character <= BARE_VALUE_LAST
+        and character not in QUOTED_CHARACTERS
+        for character in value
+    )
+
+
+def _rendered_value(value: object) -> str:
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and _is_bare_value(value):
+        return value
+    return json.dumps(value)
+
+
+def message_text(record: LogRecord) -> str:
+    pairs = "".join(
+        f" {key}={_rendered_value(value)}" for key, value in record.fields.items()
+    )
+    return record.event + pairs
+
+
 def log_event(record: LogRecord) -> None:
+    if not LOGGER.isEnabledFor(record.level):
+        return
     LOGGER.log(
-        record.level, record.event, extra={"event": record.event, **record.fields}
+        record.level,
+        message_text(record),
+        extra={"event": record.event, **record.fields},
     )
 
 
@@ -135,7 +165,7 @@ def sdk_error_record(error_class: str, run_id: str, tenant: str) -> LogRecord:
         "tenant": tenant,
         "class": error_class,
     }
-    return LogRecord(logging.WARNING, SDK_ERROR, fields)
+    return LogRecord(logging.DEBUG, SDK_ERROR, fields)
 
 
 def pending_failure_class(event: Event, failure_class: str | None) -> str | None:
