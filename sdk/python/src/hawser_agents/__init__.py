@@ -19,6 +19,8 @@ from hawser_agents.errors import (
     InvalidWorkflow,
     JournalError,
     JournalIncompatible,
+    JournalKeyMissing,
+    JournalTampered,
     McpLegacyServer,
     McpServerUnavailable,
     MemoryDimensionMismatch,
@@ -70,6 +72,7 @@ from hawser_agents.stores.contract import (
     RunState,
     RunSummary,
 )
+from hawser_agents.stores.encryption import JournalEncryption
 from hawser_agents.stream import Done, Restart, StepEnd, StreamEvent, TextDelta
 from hawser_agents.tools import Tool, ToolContext, tool
 from hawser_agents.workflow import (
@@ -107,8 +110,11 @@ __all__ = [
     "InvalidTenant",
     "InvalidWorkflow",
     "Journal",
+    "JournalEncryption",
     "JournalError",
     "JournalIncompatible",
+    "JournalKeyMissing",
+    "JournalTampered",
     "McpHttp",
     "McpLegacyServer",
     "McpServer",
