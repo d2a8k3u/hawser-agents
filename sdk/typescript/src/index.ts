@@ -33,6 +33,6 @@ export { McpServerUnavailable, McpLegacyServer } from "./errors.ts";
 export { ApprovalNotPending, AmbiguousApproval, AgentMismatch, StoreUnavailable, JournalError, CoreDefect } from "./errors.ts";
 export { TenantRunCap, StoreMisconfigured, StoreSchemaOutdated, StoreSchemaNewer } from "./errors.ts";
 export { InvalidTenant, JournalIncompatible, RunCancelled, AgentFileError } from "./errors.ts";
-export { JournalKeyMissing, JournalTampered } from "./errors.ts";
+export { JournalKeyMissing, JournalSealCap, JournalTampered } from "./errors.ts";
 export { MemoryExtensionMissing, MemoryDimensionMismatch, MemoryIdExists, MemoryUnavailable } from "./errors.ts";
 export type { ChildApproval, ChildRun, PendingApproval, ProviderFailure, RunResult, Usage } from "./result.ts";

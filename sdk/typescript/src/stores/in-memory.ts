@@ -4,6 +4,7 @@ import { SCHEMA_VERSION, migrationReport, type MigrationReport } from "./schema-
 import {
   INITIAL_EPOCH,
   purgeBatch,
+  requireAppendedSeq,
   requireEntries,
   requireJournalVersion,
   requireWholeParent,
@@ -195,6 +196,7 @@ export class InMemoryStore implements Store, RunCatalog {
     closes: boolean,
   ): Promise<void> {
     requireEntries("append", runId, entries);
+    requireAppendedSeq(runId, seq);
     const run = this.#owned("append", tenant, runId, epoch, seq);
     if (run.journal.closed) {
       throw runConflict("append", runId);

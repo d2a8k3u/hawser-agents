@@ -403,7 +403,7 @@ export class PostgresStore implements Store, RunCatalog {
     requireEntries("create", runId, entries);
     requireJournalVersion(runId, journalVersion);
     requireWholeParent(runId, parent);
-    const sealed = this.#entries.seal(tenant, runId, 0, entries);
+    const sealed = this.#entries.sealNewRun(tenant, runId, entries, journalVersion, parent, closes);
     const created = await this.#onRun("create", runId, () =>
       this.#pool
         .query(CREATE_RUN, [
@@ -470,7 +470,7 @@ export class PostgresStore implements Store, RunCatalog {
     closes: boolean,
   ): Promise<void> {
     requireEntries("append", runId, entries);
-    const sealed = this.#entries.seal(tenant, runId, seq, entries);
+    const sealed = this.#entries.sealAppend(tenant, runId, seq, entries, closes);
     const inserted = await this.#onRun("append", runId, () =>
       this.#pool.query(APPEND_ENTRIES, [
         tenant,

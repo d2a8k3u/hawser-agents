@@ -9,11 +9,40 @@ import {
 } from "node:crypto";
 import { types } from "node:util";
 
-import { JournalIncompatible, JournalKeyMissing, JournalTampered } from "../errors.ts";
-import type { Journal, StoreOptions } from "./store.ts";
+import { JournalIncompatible, JournalKeyMissing, JournalSealCap, JournalTampered } from "../errors.ts";
+import { requireAppendedSeq, type Journal, type Parent, type StoreOptions } from "./store.ts";
+
+export type RunBinding = {
+  readonly journalVersion: number;
+  readonly parent: Parent | undefined;
+};
+
+export type EntryAad = {
+  readonly envelope: string;
+  readonly kid: string;
+  readonly tenant: string;
+  readonly runId: string;
+  readonly seq: number;
+  readonly final: boolean;
+  readonly binding: RunBinding | undefined;
+};
 
 export type EntryCodec = {
-  seal(tenant: string, runId: string, firstSeq: number, entries: readonly string[]): readonly string[];
+  sealNewRun(
+    tenant: string,
+    runId: string,
+    entries: readonly string[],
+    journalVersion: number,
+    parent: Parent | undefined,
+    closes: boolean,
+  ): readonly string[];
+  sealAppend(
+    tenant: string,
+    runId: string,
+    firstSeq: number,
+    entries: readonly string[],
+    closes: boolean,
+  ): readonly string[];
   open(tenant: string, runId: string, journal: Journal): Journal;
 };
 
@@ -21,13 +50,19 @@ type UncheckedEncryption = { readonly keys?: unknown; readonly allowPlaintextRow
 
 type RingKey = { readonly kid: string; readonly key: KeyObject };
 
+type SealedRow = { readonly kind: "sealed"; readonly envelope: string; readonly kid: string };
+
 type StoredRow =
   | { readonly kind: "plaintext" }
-  | { readonly kind: "sealed"; readonly kid: string }
+  | SealedRow
   | { readonly kind: "newer"; readonly tag: string }
   | { readonly kind: "malformed" };
 
+export const ENVELOPE_V2 = "hae2";
+export const SEAL_CAP_ENTRIES = 2 ** 30;
+
 const ENVELOPE_V1 = "hae1";
+const READ_ENVELOPES: readonly string[] = [ENVELOPE_V1, ENVELOPE_V2];
 const ENVELOPE_TAG = /^hae[0-9]{1,9}:/;
 const KEY_ID = /^[0-9a-f]{16}$/;
 const PLAINTEXT_START = "{";
@@ -43,13 +78,22 @@ const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const SMALLEST_PAYLOAD_BYTES = NONCE_BYTES + TAG_BYTES;
 const LENGTH_PREFIX_BYTES = 4;
-const SEQ_BYTES = 8;
-const KID_START = ENVELOPE_V1.length + FIELD_END.length;
+const U64_BYTES = 8;
+const NOT_FINAL = Buffer.from([0]);
+const FINAL = Buffer.from([1]);
+const ROOT_RUN = Buffer.from([0]);
+const CHILD_RUN = Buffer.from([1]);
+const KID_START = ENVELOPE_V2.length + FIELD_END.length;
 const KID_END = KID_START + KEY_ID_BYTES * 2;
+const PAYLOAD_START = KID_END + FIELD_END.length;
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const PLAINTEXT_ENTRIES: EntryCodec = {
-  seal: (_tenant, _runId, _firstSeq, entries) => entries,
+  sealNewRun: (_tenant, _runId, entries) => entries,
+  sealAppend(_tenant, runId, firstSeq, entries) {
+    requireAppendedSeq(runId, firstSeq);
+    return entries;
+  },
   open(_tenant, runId, journal) {
     const seq = journal.entries.findIndex((text) => ENVELOPE_TAG.test(text));
     if (seq >= 0) {
@@ -90,36 +134,48 @@ export function runKey(key: KeyObject, tenant: string, runId: string): KeyObject
   return createSecretKey(new Uint8Array(hkdfSync(DIGEST, key, NO_SALT, info, KEY_BYTES)));
 }
 
-export function sealEntry(
-  runKey: KeyObject,
-  kid: string,
-  tenant: string,
-  runId: string,
-  seq: number,
-  nonce: Uint8Array,
-  entry: string,
-): string {
-  const cipher = createCipheriv(CIPHER, runKey, nonce, { authTagLength: TAG_BYTES });
-  cipher.setAAD(associatedData(kid, tenant, runId, seq));
-  const payload = Buffer.concat([nonce, cipher.update(entry, "utf8"), cipher.final(), cipher.getAuthTag()]);
-  return `${envelopePrefix(kid)}${payload.toString("base64")}`;
+export function associatedData(aad: EntryAad): Buffer {
+  const entry = Buffer.concat([
+    Buffer.from(aad.envelope, "ascii"),
+    Buffer.from(aad.kid, "hex"),
+    lengthPrefixed(aad.tenant),
+    lengthPrefixed(aad.runId),
+    u64(aad.seq),
+  ]);
+  if (aad.envelope === ENVELOPE_V1) {
+    if (aad.final || aad.binding !== undefined) {
+      throw new Error("an hae1 entry binds neither a final flag nor a run row");
+    }
+    return entry;
+  }
+  if (aad.envelope !== ENVELOPE_V2) {
+    throw new Error(`journal encryption format ${aad.envelope} is not sealed or read`);
+  }
+  if ((aad.binding !== undefined) !== (aad.seq === 0)) {
+    throw new Error("an hae2 entry binds the run row at entry 0 only");
+  }
+  const final = aad.final ? FINAL : NOT_FINAL;
+  return aad.binding === undefined
+    ? Buffer.concat([entry, final])
+    : Buffer.concat([entry, final, runBindingBytes(aad.binding)]);
 }
 
-export function openEntry(
-  runKey: KeyObject,
-  kid: string,
-  tenant: string,
-  runId: string,
-  seq: number,
-  text: string,
-): string {
-  const encoded = text.slice(envelopePrefix(kid).length);
+export function sealEntry(runKey: KeyObject, aad: EntryAad, nonce: Uint8Array, entry: string): string {
+  const cipher = createCipheriv(CIPHER, runKey, nonce, { authTagLength: TAG_BYTES });
+  cipher.setAAD(associatedData(aad));
+  const payload = Buffer.concat([nonce, cipher.update(entry, "utf8"), cipher.final(), cipher.getAuthTag()]);
+  return `${aad.envelope}${FIELD_END}${aad.kid}${FIELD_END}${payload.toString("base64")}`;
+}
+
+export function openEntry(runKey: KeyObject, aad: EntryAad, text: string): string {
+  const { runId, seq } = aad;
+  const encoded = text.slice(PAYLOAD_START);
   const payload = Buffer.from(encoded, "base64");
   if (payload.toString("base64") !== encoded || payload.length < SMALLEST_PAYLOAD_BYTES) {
     throw malformedEntry(runId, seq);
   }
   const decipher = createDecipheriv(CIPHER, runKey, payload.subarray(0, NONCE_BYTES), { authTagLength: TAG_BYTES });
-  decipher.setAAD(associatedData(kid, tenant, runId, seq));
+  decipher.setAAD(associatedData(aad));
   decipher.setAuthTag(payload.subarray(payload.length - TAG_BYTES));
   const unverified = decipher.update(payload.subarray(NONCE_BYTES, payload.length - TAG_BYTES));
   let verifiedTail: Buffer;
@@ -182,18 +238,47 @@ function sealedEntries(ringKeys: readonly RingKey[], allowPlaintextRows: boolean
   const [current] = ringKeys;
   const ring = new Map(ringKeys.map(({ kid, key }) => [kid, key]));
 
+  function sealed(
+    tenant: string,
+    runId: string,
+    firstSeq: number,
+    entries: readonly string[],
+    closes: boolean,
+    binding: RunBinding | undefined,
+  ): readonly string[] {
+    requireWellFormed(tenant, runId);
+    const lastSeq = firstSeq + entries.length - 1;
+    if (lastSeq >= SEAL_CAP_ENTRIES) {
+      throw sealCapReached(runId, Math.max(firstSeq, SEAL_CAP_ENTRIES));
+    }
+    const key = runKey(current.key, tenant, runId);
+    return entries.map((entry, position) => {
+      const seq = firstSeq + position;
+      const aad: EntryAad = {
+        envelope: ENVELOPE_V2,
+        kid: current.kid,
+        tenant,
+        runId,
+        seq,
+        final: closes && seq === lastSeq,
+        binding: seq === 0 ? binding : undefined,
+      };
+      return sealEntry(key, aad, randomBytes(NONCE_BYTES), entry);
+    });
+  }
+
   return {
-    seal(tenant, runId, firstSeq, entries) {
-      requireWellFormed(tenant, runId);
-      const key = runKey(current.key, tenant, runId);
-      return entries.map((entry, position) =>
-        sealEntry(key, current.kid, tenant, runId, firstSeq + position, randomBytes(NONCE_BYTES), entry),
-      );
+    sealNewRun: (tenant, runId, entries, journalVersion, parent, closes) =>
+      sealed(tenant, runId, 0, entries, closes, { journalVersion, parent }),
+    sealAppend(tenant, runId, firstSeq, entries, closes) {
+      requireAppendedSeq(runId, firstSeq);
+      return sealed(tenant, runId, firstSeq, entries, closes, undefined);
     },
     open(tenant, runId, journal) {
       requireWellFormed(tenant, runId);
       const runKeys = new Map<string, KeyObject>();
       let sealedRowSeen = false;
+      let hae2RowSeen = false;
       const entries = journal.entries.map((text, seq) => {
         const row = storedRow(text);
         if (row.kind === "plaintext") {
@@ -208,6 +293,10 @@ function sealedEntries(ringKeys: readonly RingKey[], allowPlaintextRows: boolean
         if (row.kind === "malformed") {
           throw malformedEntry(runId, seq);
         }
+        if (row.envelope === ENVELOPE_V1 && hae2RowSeen) {
+          throw olderEnvelopeAfterNewer(runId, seq);
+        }
+        hae2RowSeen = row.envelope === ENVELOPE_V2;
         const ringKey = ring.get(row.kid);
         if (ringKey === undefined) {
           throw new JournalKeyMissing(
@@ -217,20 +306,39 @@ function sealedEntries(ringKeys: readonly RingKey[], allowPlaintextRows: boolean
         const key = runKeys.get(row.kid) ?? runKey(ringKey, tenant, runId);
         runKeys.set(row.kid, key);
         sealedRowSeen = true;
-        return openEntry(key, row.kid, tenant, runId, seq, text);
+        return openEntry(key, storedEntryAad(row, tenant, runId, seq, journal), text);
       });
       return { ...journal, entries };
     },
   };
 }
 
+function storedEntryAad(row: SealedRow, tenant: string, runId: string, seq: number, journal: Journal): EntryAad {
+  const entry = { envelope: row.envelope, kid: row.kid, tenant, runId, seq };
+  if (row.envelope === ENVELOPE_V1) {
+    return { ...entry, final: false, binding: undefined };
+  }
+  const final = journal.closed && seq === journal.entries.length - 1;
+  if (seq !== 0) {
+    return { ...entry, final, binding: undefined };
+  }
+  const binding: RunBinding = { journalVersion: journal.journalVersion, parent: journal.parent };
+  if (!isEncodable(binding)) {
+    throw runBindingUnreadable(runId);
+  }
+  return { ...entry, final, binding };
+}
+
 function storedRow(text: string): StoredRow {
   if (text.startsWith(PLAINTEXT_START)) {
     return { kind: "plaintext" };
   }
-  if (text.startsWith(`${ENVELOPE_V1}${FIELD_END}`)) {
+  const envelope = READ_ENVELOPES.find((known) => text.startsWith(`${known}${FIELD_END}`));
+  if (envelope !== undefined) {
     const kid = text.slice(KID_START, KID_END);
-    return KEY_ID.test(kid) && text.startsWith(FIELD_END, KID_END) ? { kind: "sealed", kid } : { kind: "malformed" };
+    return KEY_ID.test(kid) && text.startsWith(FIELD_END, KID_END)
+      ? { kind: "sealed", envelope, kid }
+      : { kind: "malformed" };
   }
   if (ENVELOPE_TAG.test(text)) {
     return { kind: "newer", tag: text.slice(0, text.indexOf(FIELD_END)) };
@@ -262,20 +370,50 @@ function entryLabel(runId: string, seq: number): string {
   return `run ${runId} entry ${seq}`;
 }
 
-function envelopePrefix(kid: string): string {
-  return `${ENVELOPE_V1}${FIELD_END}${kid}${FIELD_END}`;
+function sealCapReached(runId: string, seq: number): JournalSealCap {
+  return new JournalSealCap(
+    `${entryLabel(runId, seq)} is past the seal cap of ${SEAL_CAP_ENTRIES} entries per run key; start a new run`,
+  );
 }
 
-function associatedData(kid: string, tenant: string, runId: string, seq: number): Buffer {
-  const sequence = Buffer.alloc(SEQ_BYTES);
-  sequence.writeBigUInt64BE(BigInt(seq));
-  return Buffer.concat([
-    Buffer.from(ENVELOPE_V1),
-    Buffer.from(kid, "hex"),
-    lengthPrefixed(tenant),
-    lengthPrefixed(runId),
-    sequence,
-  ]);
+function runBindingUnreadable(runId: string): JournalTampered {
+  return new JournalTampered(
+    `${entryLabel(runId, 0)} has a run row parent or journal version that cannot be authenticated`,
+  );
+}
+
+function olderEnvelopeAfterNewer(runId: string, seq: number): JournalTampered {
+  return new JournalTampered(
+    `${entryLabel(runId, seq)} is sealed in format ${ENVELOPE_V1} after an entry in format ${ENVELOPE_V2}`,
+  );
+}
+
+function isU64Encodable(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function isEncodable(binding: RunBinding): boolean {
+  return (
+    isU64Encodable(binding.journalVersion) &&
+    (binding.parent === undefined || isU64Encodable(binding.parent.effect))
+  );
+}
+
+function runBindingBytes(binding: RunBinding): Buffer {
+  if (!isEncodable(binding)) {
+    throw new RangeError("a bound journal version or parent effect is not a non-negative safe integer");
+  }
+  const journalVersion = u64(binding.journalVersion);
+  const parent = binding.parent;
+  return parent === undefined
+    ? Buffer.concat([journalVersion, ROOT_RUN])
+    : Buffer.concat([journalVersion, CHILD_RUN, lengthPrefixed(parent.runId), u64(parent.effect)]);
+}
+
+function u64(value: number): Buffer {
+  const bytes = Buffer.alloc(U64_BYTES);
+  bytes.writeBigUInt64BE(BigInt(value));
+  return bytes;
 }
 
 function lengthPrefixed(text: string): Buffer {

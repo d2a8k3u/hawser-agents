@@ -253,6 +253,12 @@ export class JournalTampered extends JournalError {
   }
 }
 
+export class JournalSealCap extends JournalError {
+  static {
+    this.prototype.name = "JournalSealCap";
+  }
+}
+
 export class AmbiguousApproval extends HawserAgentsError {
   static {
     this.prototype.name = "AmbiguousApproval";

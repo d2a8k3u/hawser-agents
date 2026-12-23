@@ -7,6 +7,7 @@ export const MAX_PURGE_BATCH = 1000;
 
 const SMALLEST_TENANT_RUN_CAP = 1;
 const LARGEST_JOURNAL_VERSION = 32767;
+const FIRST_APPENDED_SEQ = 1;
 const SMALLEST_RUN_PAGE = 1;
 const SMALLEST_PURGE_BATCH = 1;
 const RUN_STATES: ReadonlySet<string> = new Set(["open", "closed", "all"]);
@@ -135,6 +136,14 @@ export function purgeBatch(candidatesByKey: readonly PurgeCandidate[], limit: nu
 export function requireEntries(operation: "create" | "append", runId: string, entries: readonly string[]): void {
   if (entries.length === 0) {
     throw new RangeError(`${operation} of run ${runId} needs at least one entry`);
+  }
+}
+
+export function requireAppendedSeq(runId: string, firstSeq: number): void {
+  if (firstSeq < FIRST_APPENDED_SEQ) {
+    throw new RangeError(
+      `an append to run ${runId} starts at entry ${FIRST_APPENDED_SEQ} or later, got entry ${firstSeq}`,
+    );
   }
 }
 

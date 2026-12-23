@@ -341,6 +341,19 @@ function storeContract(connections: () => StoreConnections): void {
     assert.deepEqual(await store.load(TENANT, runId), openJournal(["zero", "one"], 1));
   });
 
+  test("append at seq 0 is a defect before any write", async () => {
+    const [store] = connections();
+    const runId = randomUUID();
+    await store.create(TENANT, runId, ["start"], JOURNAL_VERSION, false, ROOT);
+
+    await assert.rejects(store.append(TENANT, runId, 1, 0, [ENTRY_MARKER], false), {
+      name: "RangeError",
+      message: `an append to run ${runId} starts at entry 1 or later, got entry 0`,
+    });
+
+    assert.deepEqual(await store.load(TENANT, runId), openJournal(["start"], 1));
+  });
+
   test("claim fences previous epoch", async () => {
     const [previousOwner, claimer] = connections();
     const runId = randomUUID();
@@ -584,6 +597,7 @@ test("sdk errors are named after their class", () => {
     JournalIncompatible: new errors.JournalIncompatible("message"),
     JournalKeyMissing: new errors.JournalKeyMissing("message"),
     JournalTampered: new errors.JournalTampered("message"),
+    JournalSealCap: new errors.JournalSealCap("message"),
     MemoryExtensionMissing: new errors.MemoryExtensionMissing("CREATE EXTENSION vector", "0.8.0"),
     MemoryDimensionMismatch: new errors.MemoryDimensionMismatch("notes", 4, 3),
     MemoryIdExists: new errors.MemoryIdExists(["tea"]),
@@ -1426,7 +1440,7 @@ describe("postgres", needsPostgres, () => {
         connect: () => Promise.reject(driverFailure),
       };
       const runId = randomUUID();
-      const appended = new PostgresStore(failingPool).append(TENANT, runId, 1, 0, [ENTRY_MARKER], false);
+      const appended = new PostgresStore(failingPool).append(TENANT, runId, 1, 1, [ENTRY_MARKER], false);
 
       if (transient) {
         await assert.rejects(appended, failure(StoreUnavailable, runId, "append"), code);
