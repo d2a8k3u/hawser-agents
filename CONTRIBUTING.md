@@ -18,6 +18,8 @@ scripts/pg-test.sh up
 export HAWSER_AGENTS_PG_DSN=postgresql://postgres@127.0.0.1:55432/postgres
 ```
 
+`pg-test.sh up` starts Postgres 17. Set `HAWSER_AGENTS_PG_MAJOR` to 15, 16, 17, 18 or 19 to test against another version; `up` then replaces a test server of a different version. CI runs 15, 17 and 19, and `pg-test.sh bench-up` always starts 17.
+
 `scripts/pg-test.sh down` stops it. Tests that need Postgres fail while `HAWSER_AGENTS_PG_DSN` is unset. To run everything else without Docker, set `HAWSER_AGENTS_SKIP_POSTGRES=1`; the Postgres tests are then skipped.
 
 ## Run the checks
@@ -91,7 +93,7 @@ cargo run -p hawser-agents-host-rust --bin bless
 
 A golden that is in the lock never changes. Replay compares a resumed run with its journal byte for byte, so a changed golden means that unfinished runs of earlier releases stop resuming. `bless` refuses such a change and writes nothing. When the change is intended, delete the golden's line from `golden-lock.txt`, run `bless` again, and start the changelog entry with the step that keeps users' runs working.
 
-`conformance/encryption/vectors.json` never changes either: rows that earlier releases sealed must keep opening. A change to the sealed format is a new envelope version that the SDKs read next to the old one.
+`conformance/encryption/vectors.json` only grows: rows that earlier releases sealed must keep opening. A change to the sealed format is a new envelope version that the SDKs read next to the old one. The two newer-envelope cases are the exception: they use the first tag that no release reads (`hae3`), so a new envelope version moves them to the next tag.
 
 A drift scenario checks that a run recorded by an earlier release still resumes. It adds `recorded_runtime` to the scenario: the runtime settings (such as retry backoff and the context window) that produced the early journal entries, while `start.agent.runtime` is what the golden pins in `run_started`. `bless` runs the scenario with `recorded_runtime` and splices the pinned `run_started` into the golden. The SDKs and the Rust host only resume a drift golden from every prefix and never drive it fresh. `conformance/drift/tamper.json` lists journal edits that resume must reject, each with the error kind and sequence number it must report.
 

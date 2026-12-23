@@ -21,7 +21,7 @@ Every error derives from `HawserAgentsError`. Python raises them; TypeScript rej
 | `TenantRunCap` | The tenant already holds as many unfinished runs as its cap allows. | Finish or close some runs, or raise the cap. Nothing was written. |
 | `AgentMismatch` | The run used tools or MCP servers this agent does not have. | Resume with an agent that has every tool and server the run used. |
 | `StoreUnavailable` | A store call failed three times. | Restore the store, then `resume`. |
-| `StoreMisconfigured` | Postgres has `synchronous_commit` set to `off`, or a default isolation other than `read committed`. A `StoreUnavailable`, raised at once without retrying. | Fix the database settings (see [Postgres settings](stores.md#postgres-settings)). Nothing was written. |
+| `StoreMisconfigured` | Postgres has a default isolation of `repeatable read` or `serializable`. A `StoreUnavailable`, raised at once without retrying. | Fix the database settings (see [Postgres settings](stores.md#postgres-settings)). Nothing was written. |
 | `StoreSchemaOutdated` | The store schema, the memory tables or the vector index are missing or out of date; `command` holds what to run. | Run `hawser-agents-migrate` (see [Migrate the store schema](stores.md#migrate-the-store-schema)). |
 | `StoreSchemaNewer` | The store was migrated by a newer release. | Upgrade the SDK. |
 | `MemoryExtensionMissing` | The Postgres `vector` extension is missing or older than 0.8.0; `command` holds what to run. | Have your database administrator run it (see [Memory](memory.md#set-up-postgresmemory)). |
@@ -31,7 +31,8 @@ Every error derives from `HawserAgentsError`. Python raises them; TypeScript rej
 | `JournalError` | The journal is invalid or replay disagrees with it: the inputs or the journal entries changed, a release changed permission verdicts, tool or hand-off limits, child admission or workflow logic, a recorded decision is outside the limits the run started with, or the journal comes from a newer release. | Do not retry. Keep the journal for diagnosis. See [Upgrade the SDK](stores.md#upgrade-the-sdk). |
 | `JournalIncompatible` | `resume`, `approve`, `deny` or `close_run` on an unfinished run with journal version 0, which no store of this release writes. Also any read of a run with an entry sealed in a journal encryption format newer than this release knows. A `JournalError`. | For version 0, start a new run; `get` still reads the old one. For a newer format, upgrade the SDK. |
 | `JournalKeyMissing` | A run holds an entry sealed with a key that is not in the store's key list, or the store has no key and reads a sealed entry. The message names the run and entry. A `JournalError`. | Add the key to the list, on every instance. Nothing was written. See [Roll it out](stores.md#roll-it-out). |
-| `JournalTampered` | An entry of a store with journal encryption is moved, edited, malformed, or plaintext where sealed entries are required. A `JournalError`. | Do not retry. Keep the database for diagnosis. See [Encrypt the journal](stores.md#encrypt-the-journal). |
+| `JournalTampered` | An entry of a store with journal encryption is moved, edited, malformed, or plaintext where sealed entries are required, or the run's parent link, journal version or closed flag was edited. A `JournalError`. | Do not retry. Keep the database for diagnosis. See [Encryption at rest](journal.md#encryption-at-rest). |
+| `JournalSealCap` | A write goes past 2^30 (1073741824) entries of one run in a store with journal encryption. A `JournalError`. | Start a new run. Nothing was written and the call is not retried. |
 | `CoreDefect` | The native core panicked or returned data the SDK cannot read. | Report a bug. The run stays in the store. |
 
 ## Invalid arguments

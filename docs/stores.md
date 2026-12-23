@@ -8,7 +8,7 @@ A store keeps the journal of each run: every step is written before its effects 
 | --- | --- | --- |
 | `InMemoryStore()` | `new InMemoryStore()` | Tests and scripts. Runs end with the process. This is the default. |
 | `SQLiteStore(path)` | `new SqliteStore(path)` | One machine. Call `await store.close()` when done. |
-| `PostgresStore(pool)` | `new PostgresStore(pool)` | Several processes. Takes an `asyncpg.Pool` in Python and a `pg` pool in TypeScript. |
+| `PostgresStore(pool)` | `new PostgresStore(pool)` | Several processes. Takes an `asyncpg.Pool` in Python and a `pg` pool in TypeScript. Supports Postgres 15 to 19. |
 
 The `Store` protocol and its values `Journal` and `Parent` are exported for type annotations (in Python from `hawser_agents.stores`); only the three stores above are supported.
 
@@ -117,9 +117,9 @@ Postgres appends are single statements. Each store call is limited to 5 s and tr
 
 ### Postgres settings
 
-Before its first call, `PostgresStore` reads `synchronous_commit` and `default_transaction_isolation` once. If `synchronous_commit` is `off`, or the default isolation is `repeatable read` or `serializable`, it raises `StoreMisconfigured` (a `StoreUnavailable`) at once, without retrying, and writes nothing.
+Before its first call, `PostgresStore` reads `default_transaction_isolation` once, on one session from your pool. If it is `repeatable read` or `serializable`, the store raises `StoreMisconfigured` (a `StoreUnavailable`) at once, without retrying, and writes nothing. Keep the default isolation at `read committed` for every session that touches these tables.
 
-The check runs on one session from your pool. A `synchronous_commit = off` set per session, per role or per transaction elsewhere is not detected and makes commits non-durable. Keep the setting at anything but `off` for every session, role and transaction that touches these tables, and keep the default isolation at `read committed`.
+Every `PostgresStore` write waits for at least the local WAL flush before its commit returns. Where `synchronous_commit` is `off`, whether the server, the database, the role, the connection options or the session set it, the store sets it to `on` for its own transaction only, so these writes wait even if you turned the setting off on purpose. `local`, `remote_write` and `remote_apply` are kept. A trigger or function on these tables that sets `synchronous_commit` after the store has set it is not covered.
 
 ## Resume and approve runs
 
@@ -164,6 +164,8 @@ After a crash, call `resume(run_id)` on an `Agent` that has the same tools and t
 ### Upgrade the SDK
 
 Unfinished runs of an earlier release resume on a newer one. Replay still compares every entry with the journal byte for byte, but for model calls the journal decides: a retry, its delay, a fallback to the next model, a history trim and a context-too-large stop that the journal records are repeated as recorded, within the retry policy and model chain the run started with (they are stored in the journal). A release that encodes requests differently, and so measures their size differently, still resumes the run, because the trims and context stops come from the journal. Budget stops are worked out again from the budgets the run started with and the usage the journal records. Decisions the journal does not hold yet, because the run was interrupted before them, are made by the release that resumes it.
+
+With [journal encryption](#encrypt-the-journal) on, upgrade every process that shares the store before any of them resumes or starts a run. See [Roll it out](#roll-it-out).
 
 These still stop a resume with `JournalError`:
 
@@ -210,7 +212,7 @@ Close only runs whose process is gone. `close_run` takes ownership of the run, a
 - `root_only` (`rootOnly`) is true by default and lists only runs that no run started. Pass false to list child runs too. A child whose parent row is gone, an orphan, is listed with its parent id.
 - `limit` is 1 to 1000 and defaults to 100.
 
-Pages follow the order of the run ids. This sample closes every open run that is more than a day old:
+Pages follow the order of the run ids: `InMemoryStore` and `SQLiteStore` (`SqliteStore`) compare them by character code, so `B` comes before `a`, and `PostgresStore` uses the collation of the database. This sample closes every open run that is more than a day old:
 
 ```python
 from datetime import datetime, timedelta, timezone

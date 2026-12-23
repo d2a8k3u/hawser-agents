@@ -83,15 +83,22 @@ If you lose every key that sealed a row, you lose the runs in those rows. The SD
 
 Entries written with a key are sealed before they reach the database. The database files, dumps, backups, replicas, the SQLite `-wal` file and the Postgres WAL hold only ciphertext of every entry: the input, the instructions, model replies with their reasoning, tool arguments and results, denial reasons and the output. While `allow_plaintext_rows` (`allowPlaintextRows`) is off, moving or editing a sealed entry raises `JournalTampered` when the run is read. While it is on, see [Existing plaintext rows](stores.md#existing-plaintext-rows).
 
+Each sealed entry is bound to its tenant, run id and position. The first entry of a run is also bound to the run's journal version and parent link, and the last entry of a closed run is sealed as final. So reading a run raises `JournalTampered` when its parent link or journal version was changed, when its closed flag and its last entry disagree, or when an entry follows the final one.
+
 What it does not protect:
 
 - Ids, tenants, timestamps, the number of entries of a run and the size of each entry. These are stored in the clear.
 - Memory. `PostgresMemory` tables are not encrypted (see [Memory](memory.md)).
 - Spans with `capture_content` on, and your logs (see [Observability](observability.md)).
 - The memory of the process that runs the agent.
-- Rows written before you set a key. They stay plaintext until you purge those runs, also in older backups, in Postgres WAL archives and, until `VACUUM` removes them, in dead tuples.
-- Replay. Someone who can write to your database can put back sealed entries copied from a deleted run that you re-created with the same tenant and run id, or copied from another database that uses the same key, and they open as valid. They can also roll a whole run back to a backup, or drop its last entries together with the run's counter.
-- The run record. A sealed entry is bound to its tenant, run id and position, but the run's parent link, closed state and epoch are not authenticated. Someone who can write to your database can change them, for example re-parent a run so that the approval lookup treats it as a descendant of another run.
+- Rows written before you set a key. They stay plaintext until you purge those runs, also in older backups, in Postgres WAL archives and, until `VACUUM` removes them, in dead tuples. Nothing is bound to them, so a run whose first entry is plaintext has no check on its parent link or journal version.
+- Replay. Someone who can write to your database can put back sealed entries copied from a deleted run that you re-created with the same tenant and run id, or copied from another database that uses the same key, and they open as valid.
+- Rollback. They can also roll a whole run back to a backup, drop the last entries of an open run together with the run's counter, or remove the closing entry of a closed run together with its closed flag.
+- The run's epoch, the number that decides which process may write to the run.
+
+Without a key, none of these bindings exist and nothing is checked.
+
+A run holds at most 2^30 (1073741824) sealed entries. A write past that raises `JournalSealCap`, writes nothing and is not retried. The run stays open at its last entry and keeps its slot under the tenant's run cap, so start a new run. A run that you delete and create again with the same id uses the same run key. The cap counts the entries of each of these runs from zero, so their entries add up on that key.
 
 ### Rotate keys
 
