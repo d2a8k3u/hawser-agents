@@ -156,7 +156,6 @@ class Workflow(TreeRuns):
             definition["permissions"] = permissions_doc(permissions)
         self._wiring = Wiring(
             store=store if store is not None else InMemoryStore(),
-            providers=Providers(),
             store_sleep=SYSTEM_CLOCK.sleep,
             mcp=McpServers(mcp),
             tools=host_tools,

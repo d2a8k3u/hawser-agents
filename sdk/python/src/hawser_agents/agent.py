@@ -17,7 +17,7 @@ from hawser_agents.memory import Memory
 from hawser_agents.providers import Providers
 from hawser_agents.result import RunResult
 from hawser_agents.run.start import StartRequest, refuse_tenantless_start, start_run
-from hawser_agents.run.tree import Tree, TreeAgent, Wiring
+from hawser_agents.run.tree import AgentWiring, Tree, TreeAgent, Wiring
 from hawser_agents.runs import TreeRuns
 from hawser_agents.stores import InMemoryStore
 from hawser_agents.stores.contract import DEFAULT_TENANT, Store
@@ -160,7 +160,7 @@ class Agent(TreeRuns):
             self._agent_doc["max_hops"] = max_hops
         agent_providers = providers if providers is not None else Providers()
         self._owned_providers = () if providers is not None else (agent_providers,)
-        self._wiring = Wiring(
+        self._wiring: AgentWiring = AgentWiring(
             store=store if store is not None else InMemoryStore(),
             providers=agent_providers,
             store_sleep=agent_providers.clock.sleep,

@@ -2,7 +2,7 @@ import concurrent.futures
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from hawser_agents.errors import StartError
+from hawser_agents.errors import CoreDefect, StartError
 from hawser_agents.mcp import Bearers, McpServers
 from hawser_agents.memory import Memory
 from hawser_agents.providers import Providers
@@ -17,7 +17,6 @@ SECRET_CONFLICT = "secret_conflict"
 @dataclass(frozen=True)
 class Wiring:
     store: Store
-    providers: Providers
     mcp: McpServers
     tools: Mapping[str, Tool]
     tool_timeout_s: float
@@ -31,12 +30,30 @@ class Wiring:
     def store_calls(self, tenant: str) -> StoreCalls:
         return StoreCalls(self.store, self.store_sleep, tenant)
 
+    def check_providers(self, announced: Sequence[str]) -> None:
+        if announced:
+            raise CoreDefect("core announced providers for a workflow run")
+
+    def model_providers(self) -> Providers:
+        raise CoreDefect("core called a model in a workflow run")
+
+
+@dataclass(frozen=True, kw_only=True)
+class AgentWiring(Wiring):
+    providers: Providers
+
+    def check_providers(self, announced: Sequence[str]) -> None:
+        self.providers.check(announced)
+
+    def model_providers(self) -> Providers:
+        return self.providers
+
 
 @dataclass(frozen=True)
 class TreeAgent:
     name: str
     doc: Mapping[str, object]
-    wiring: Wiring
+    wiring: AgentWiring
 
 
 @dataclass(frozen=True)

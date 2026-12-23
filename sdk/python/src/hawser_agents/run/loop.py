@@ -201,7 +201,7 @@ class RunLoop:
         return outcome_of(doc, self.run_id, self._journal_version, self._pending)
 
     async def _claim(self, replayed: Doc) -> None:
-        self._wiring.providers.check(replayed.providers)
+        self._wiring.check_providers(replayed.providers)
         await self._fence_other_owners()
 
     async def _fence_other_owners(self) -> None:
@@ -282,7 +282,7 @@ class RunLoop:
                     call_model(
                         seq,
                         effect,
-                        self._wiring.providers,
+                        self._wiring.model_providers(),
                         self._wiring.model_timeouts_s,
                         self.tracing,
                         self._stream,

@@ -1,5 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
@@ -31,7 +33,9 @@ import type { FakeProvider } from "./fake-provider.ts";
 import { entriesOfType, fake, journal, openaiAt, openaiReply, requestBody } from "./agent-helpers.ts";
 import { FakeMcpHttp, textTool } from "./fake-mcp.ts";
 import { ExactMemory } from "./memory-port.ts";
+import { clearProxyEnv } from "./proxy-env.ts";
 import { logCapture, spanCapture } from "./telemetry.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
 
 const DRAFT = "a draft";
 const RUN_ID = "wf-run";
@@ -44,6 +48,19 @@ const FAILING_ITEM = 2;
 const SLOW_ITEM_MS = 200;
 const SECRET = "wf-secret-93ab";
 const ABORTED_ITEMS = 3;
+const SOCKS_PROXY = "socks5://127.0.0.1:9";
+const UNSUPPORTED_HTTPS_PROXY = "HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://";
+const TOOL_ONLY_WORKFLOW_FILE = [
+  "schema_version: 2",
+  "workflows:",
+  "  flow:",
+  "    steps:",
+  "      - kind: tool",
+  "        id: loud",
+  "        tool: shout",
+  "        input: /input",
+  "",
+].join("\n");
 
 async function drafting(t: TestContext, drafts = 1): Promise<FakeProvider> {
   return fake(t, { replies: Array.from({ length: drafts }, () => openaiReply({ text: DRAFT })) });
@@ -98,6 +115,48 @@ test("sequence passes outputs", async (t) => {
   assert.equal(result.status, "completed");
   assert.equal(parsed(result.output), DRAFT.toUpperCase());
 });
+
+function underSocksProxy(t: TestContext): void {
+  clearProxyEnv();
+  process.env.HTTPS_PROXY = SOCKS_PROXY;
+  t.after(clearProxyEnv);
+}
+
+test("tool-only workflow runs under an unsupported env proxy", async (t) => {
+  underSocksProxy(t);
+
+  const flow = new Workflow({ name: "flow", steps: [toolStep("loud", shout, { input: "/input" })] });
+  const result = await flow.run({ text: "rust" }, { runId: RUN_ID });
+
+  assert.equal(result.status, "completed");
+  assert.equal(parsed(result.output), "RUST");
+});
+
+const PROVIDER_BUILDING_WORKFLOWS: readonly (readonly [string, (t: TestContext) => Workflow])[] = [
+  [
+    "agent step",
+    () => new Workflow({ name: "flow", steps: [agentStep("draft", new Agent({ name: "writer", model: "gpt-5.5" }))] }),
+  ],
+  [
+    "fromFile",
+    (t) => {
+      const path = join(temporaryDirectory(t), "agents.yaml");
+      writeFileSync(path, TOOL_ONLY_WORKFLOW_FILE);
+      return Workflow.fromFile(path, { workflow: "flow", tools: [shout] });
+    },
+  ],
+];
+
+for (const [name, build] of PROVIDER_BUILDING_WORKFLOWS) {
+  test(`workflow with ${name} refuses an unsupported env proxy`, (t) => {
+    underSocksProxy(t);
+
+    assert.throws(
+      () => build(t),
+      (error: unknown) => error instanceof StartError && error.message === UNSUPPORTED_HTTPS_PROXY,
+    );
+  });
+}
 
 test("workflow secret masked in the journal", async () => {
   const store = new InMemoryStore();

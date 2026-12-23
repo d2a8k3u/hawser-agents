@@ -57,7 +57,7 @@ async def start_run(
     doc = started.doc
     wiring = tree.root.wiring
     tracing.run_started(doc.entries[0])
-    wiring.providers.check(doc.providers)
+    wiring.check_providers(doc.providers)
     store = wiring.store_calls(tenant)
     epoch = await store.create(
         request.run_id,
