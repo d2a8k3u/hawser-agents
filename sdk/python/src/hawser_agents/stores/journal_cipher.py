@@ -10,7 +10,12 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from hawser_agents.stores.contract import Journal, Parent, require_appended_seq
+from hawser_agents.stores.contract import (
+    Journal,
+    Parent,
+    is_whole_number,
+    require_appended_seq,
+)
 from hawser_agents.stores.encryption import (
     ENVELOPE_TAG,
     JournalEncryption,
@@ -294,7 +299,7 @@ def _u64(value: int) -> bytes:
 
 
 def _is_u64(value: int) -> bool:
-    return 0 <= value < U64_VALUES
+    return is_whole_number(value) and 0 <= value < U64_VALUES
 
 
 def _is_encodable(binding: RunBinding) -> bool:

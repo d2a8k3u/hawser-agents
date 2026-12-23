@@ -365,12 +365,14 @@ def parent_columns(parent: Parent | None) -> tuple[str | None, int | None]:
 
 
 def parent_from_columns(
-    run_id: str, parent_run_id: str | None, parent_effect: int | None
+    run_id: str, parent_run_id: object, parent_effect: int | None
 ) -> Parent | None:
     if parent_run_id is None and parent_effect is None:
         return None
     if parent_run_id is None or parent_effect is None:
         raise JournalError(f"run {run_id!r} has half a parent link")
+    if not isinstance(parent_run_id, str):
+        raise JournalError(f"run {run_id!r} has a parent run id that is not text")
     return Parent(parent_run_id, parent_effect)
 
 
@@ -404,13 +406,17 @@ def migration_report(
 
 
 def entries_from_rows(
-    run_id: str, next_seq: int, rows: Iterable[tuple[int, str]]
+    run_id: str, next_seq: int, rows: Iterable[tuple[int, object]]
 ) -> tuple[str, ...]:
     entries: list[str] = []
     for expected_seq, (seq, entry) in enumerate(rows):
         if seq != expected_seq:
             raise JournalError(
                 f"journal of run {run_id!r} has seq {seq} where seq {expected_seq} belongs"
+            )
+        if not isinstance(entry, str):
+            raise JournalError(
+                f"journal of run {run_id!r} has an entry at seq {seq} that is not text"
             )
         entries.append(entry)
     if len(entries) != next_seq:

@@ -51,6 +51,7 @@ from tracing_harness import instant
 from hawser_agents import (
     Agent,
     JournalEncryption,
+    JournalError,
     JournalKeyMissing,
     JournalSealCap,
     JournalTampered,
@@ -451,6 +452,74 @@ def test_entry_after_final_is_tampered(durable: DurableBackend, run_id: str) -> 
     assert asyncio.run(scenario()) == (
         f"run {run_id!r} entry {len(ENTRIES) - 1} failed authentication"
     )
+
+
+SQLITE_BOUND_VALUE_EDITS = {
+    "journal version as text": "journal_version = 'two'",
+    "journal version as real": "journal_version = 2.5",
+    "journal version as blob": "journal_version = x'02'",
+    "parent effect as text": "parent_effect = 'four'",
+    "parent effect as real": "parent_effect = 4.5",
+    "parent effect as blob": "parent_effect = x'04'",
+}
+
+
+async def load_edited_sqlite_child_run(
+    sqlite_path: Path, run_id: str, statement: str
+) -> None:
+    sqlite = DurableBackend(StoreLocation("sqlite", str(sqlite_path)))
+    async with open_keyed_store(sqlite.location, sealing(K1)) as store:
+        await store.create(
+            DEFAULT_TENANT,
+            run_id,
+            ENTRIES,
+            JOURNAL_VERSION,
+            closes=False,
+            parent=PARENT,
+        )
+    await edit_run(sqlite, run_id, statement)
+    async with open_keyed_store(sqlite.location, sealing(K1)) as store:
+        await store.load(DEFAULT_TENANT, run_id)
+
+
+@pytest.mark.parametrize("edit", SQLITE_BOUND_VALUE_EDITS)
+def test_sqlite_bound_value_of_another_type_is_tampered(
+    sqlite_path: Path, run_id: str, edit: str
+) -> None:
+    statement = f"{UPDATE_RUN} {SQLITE_BOUND_VALUE_EDITS[edit]} {OF_RUN}"
+
+    with pytest.raises(JournalTampered) as raised:
+        asyncio.run(load_edited_sqlite_child_run(sqlite_path, run_id, statement))
+
+    assert str(raised.value) == (
+        f"run {run_id!r} entry 0 has a run row parent or journal version "
+        "that cannot be authenticated"
+    )
+
+
+SQLITE_NON_TEXT_EDITS = {
+    "parent run id as blob": (
+        f"{UPDATE_RUN} parent_run_id = x'00' {OF_RUN}",
+        "run {run_id!r} has a parent run id that is not text",
+    ),
+    "entry as blob": (
+        f"UPDATE hawser_agents_entries SET entry = x'00' {OF_RUN} AND seq = 1",
+        "journal of run {run_id!r} has an entry at seq 1 that is not text",
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", SQLITE_NON_TEXT_EDITS)
+def test_sqlite_non_text_parent_run_id_or_entry_is_a_journal_error(
+    sqlite_path: Path, run_id: str, edit: str
+) -> None:
+    statement, message = SQLITE_NON_TEXT_EDITS[edit]
+
+    with pytest.raises(JournalError) as raised:
+        asyncio.run(load_edited_sqlite_child_run(sqlite_path, run_id, statement))
+
+    assert type(raised.value) is JournalError
+    assert str(raised.value) == message.format(run_id=run_id)
 
 
 def hae1_rows(run_id: str, entries: Sequence[str]) -> list[str]:

@@ -859,6 +859,42 @@ test("postgres row effect above 2^53 is tampered", needsPostgres, async (t) => {
   });
 });
 
+const SQLITE_BOUND_VALUE_EDITS: Readonly<Record<string, string>> = {
+  "journal version as text": "journal_version = 'two'",
+  "journal version as real": "journal_version = 2.5",
+  "journal version as blob": "journal_version = x'02'",
+  "parent effect as text": "parent_effect = 'four'",
+  "parent effect as real": "parent_effect = 4.5",
+  "parent effect as blob": "parent_effect = x'05'",
+};
+
+for (const [name, assignment] of Object.entries(SQLITE_BOUND_VALUE_EDITS)) {
+  test(`sqlite bound value of another type is tampered: ${name}`, async (t) => {
+    const backend = await SQLITE.open(t, WITH_K1);
+    await backend.store.create(DEFAULT_TENANT, RUN_A, ENTRIES, JOURNAL_VERSION, false, PARENT);
+
+    await backend.execute(`${UPDATE_RUN} ${assignment} ${OF_RUN_A}`);
+
+    await assert.rejects(backend.store.load(DEFAULT_TENANT, RUN_A), rejectedWith("JournalTampered", 0));
+  });
+}
+
+const SQLITE_NON_TEXT_EDITS: Readonly<Record<string, string>> = {
+  "parent run id as blob": `${UPDATE_RUN} parent_run_id = x'00' ${OF_RUN_A}`,
+  "entry as blob": `UPDATE hawser_agents_entries SET entry = x'00' ${OF_RUN_A} AND seq = 1`,
+};
+
+for (const [name, statement] of Object.entries(SQLITE_NON_TEXT_EDITS)) {
+  test(`sqlite non-text value is a journal error: ${name}`, async (t) => {
+    const backend = await SQLITE.open(t, WITH_K1);
+    await backend.store.create(DEFAULT_TENANT, RUN_A, ENTRIES, JOURNAL_VERSION, false, PARENT);
+
+    await backend.execute(statement);
+
+    await assert.rejects(backend.store.load(DEFAULT_TENANT, RUN_A), { name: "JournalError" });
+  });
+}
+
 test("key adds no query (postgres)", needsPostgres, async (t) => {
   const { pool } = await postgresStore(t);
   const queryTexts = async (options: StoreOptions, runId: string): Promise<string[]> => {
