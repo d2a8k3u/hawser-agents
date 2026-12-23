@@ -441,7 +441,9 @@ class PostgresStore:
     ) -> int:
         require_entries("create", run_id, entries)
         require_whole_parent(run_id, parent)
-        sealed = self._entries.seal(tenant, run_id, 0, entries)
+        sealed = self._entries.seal_new_run(
+            tenant, run_id, entries, journal_version, parent, closes
+        )
         action = run_action("create", run_id)
         seqs = list(range(len(sealed)))
         new_run = (
@@ -566,7 +568,7 @@ class PostgresStore:
         closes: bool,
     ) -> None:
         require_entries("append", run_id, entries)
-        sealed = self._entries.seal(tenant, run_id, seq, entries)
+        sealed = self._entries.seal_append(tenant, run_id, seq, entries, closes)
         action = run_action("append", run_id)
         next_seq = seq + len(sealed)
         seqs = list(range(seq, next_seq))

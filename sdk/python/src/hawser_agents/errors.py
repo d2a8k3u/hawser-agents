@@ -162,5 +162,9 @@ class JournalTampered(JournalError):
     pass
 
 
+class JournalSealCap(JournalError):
+    pass
+
+
 class CoreDefect(HawserAgentsError):
     pass

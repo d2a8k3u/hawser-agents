@@ -19,6 +19,7 @@ from hawser_agents.stores.contract import (
     host_now_ms,
     migration_report,
     purge_batch,
+    require_appended_seq,
     require_entries,
     require_whole_parent,
     run_summary,
@@ -218,6 +219,7 @@ class InMemoryStore:
         closes: bool,
     ) -> None:
         require_entries("append", run_id, entries)
+        require_appended_seq(run_id, seq)
         run = self._run_at("append", tenant, run_id, epoch, seq)
         if run.closed:
             raise conflict("append", run_id)

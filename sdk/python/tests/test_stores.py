@@ -565,9 +565,32 @@ def test_writes_to_missing_run_conflict(open_stores: OpenStores, run_id: str) ->
                 await store.claim(DEFAULT_TENANT, run_id, 1, 0)
             with pytest.raises(RunConflict):
                 await store.append(
-                    DEFAULT_TENANT, run_id, 1, 0, (NEXT_ENTRY,), closes=False
+                    DEFAULT_TENANT, run_id, 1, 1, (NEXT_ENTRY,), closes=False
                 )
             assert await store.load(DEFAULT_TENANT, run_id) is None
+
+    asyncio.run(scenario())
+
+
+def test_append_at_seq_0_is_a_defect(open_stores: OpenStores, run_id: str) -> None:
+    async def scenario() -> None:
+        async with open_stores() as (store, _):
+            await store.create(
+                DEFAULT_TENANT,
+                run_id,
+                ENTRIES,
+                JOURNAL_VERSION,
+                closes=False,
+                parent=None,
+            )
+            with pytest.raises(ValueError) as raised:
+                await store.append(
+                    DEFAULT_TENANT, run_id, 1, 0, (NEXT_ENTRY,), closes=False
+                )
+            assert str(raised.value) == (
+                f"an append to run {run_id!r} starts at entry 1 or later, got entry 0"
+            )
+            assert await store.load(DEFAULT_TENANT, run_id) == open_journal(ENTRIES, 1)
 
     asyncio.run(scenario())
 

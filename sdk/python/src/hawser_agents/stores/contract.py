@@ -16,6 +16,7 @@ from hawser_agents.errors import (
 
 DEFAULT_TENANT = "default"
 INITIAL_EPOCH = 1
+FIRST_APPENDED_SEQ = 1
 SCHEMA_VERSION = 2
 UPGRADABLE_SCHEMA_VERSION = 1
 EMPTY_STORE_VERSION = 0
@@ -296,6 +297,14 @@ def run_action(operation: str, run_id: str) -> str:
 def require_entries(operation: str, run_id: str, entries: Sequence[str]) -> None:
     if not entries:
         raise ValueError(f"{run_action(operation, run_id)} needs at least one entry")
+
+
+def require_appended_seq(run_id: str, first_seq: int) -> None:
+    if first_seq < FIRST_APPENDED_SEQ:
+        raise ValueError(
+            f"an append to run {run_id!r} starts at entry {FIRST_APPENDED_SEQ} "
+            f"or later, got entry {first_seq}"
+        )
 
 
 def conflict(operation: str, run_id: str) -> RunConflict:
