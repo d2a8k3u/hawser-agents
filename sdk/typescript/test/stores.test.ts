@@ -26,7 +26,9 @@ import { StoreCalls } from "../src/store-calls.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
 import {
   BEGIN_READ_COMMITTED,
+  FORCE_DURABLE_COMMIT,
   PostgresStore,
+  SELECT_SESSION_SETTINGS,
   inTransaction,
   isTransientDriverFailure,
   type PostgresPool,
@@ -84,6 +86,29 @@ const SCHEMA_RACE_ROUNDS = 10;
 const CREATE_SCHEMA_CHILD = fileURLToPath(new URL("./create-schema-child.ts", import.meta.url));
 const POOL_ACQUIRE_TIMEOUT_MS = 100;
 const CLOSED_PORT_DSN = `postgresql://postgres:${DSN_MARKER}@127.0.0.1:1/postgres`;
+const NON_DURABLE_COMMIT = "off";
+const DURABLE_COMMIT = "on";
+const LOCAL_FLUSH_COMMIT = "local";
+const TEST_ROLE_PREFIX = "hawser_agents_ts_role_";
+const TEST_ROLE_SUFFIX_BYTES = 8;
+const FAR_FUTURE_CUTOFF_MS = Date.UTC(9999, 0, 1);
+const PURGE_PAGE = 100;
+const OBSERVE_SETTING_AT_COMMIT = `
+CREATE TABLE durability_seen (setting text NOT NULL);
+GRANT INSERT ON durability_seen TO PUBLIC;
+CREATE FUNCTION record_setting_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO durability_seen VALUES (current_setting('synchronous_commit'));
+  RETURN NULL;
+END
+$$;
+CREATE CONSTRAINT TRIGGER setting_at_commit
+AFTER INSERT OR UPDATE OR DELETE ON hawser_agents_runs
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+EXECUTE FUNCTION record_setting_at_commit()`;
+const FORGET_SETTINGS_SEEN_AT_COMMIT = "TRUNCATE durability_seen";
+const SETTINGS_SEEN_AT_COMMIT = "SELECT DISTINCT setting FROM durability_seen ORDER BY setting";
+const TOUCH_RUN_OUTSIDE_STORE = "UPDATE hawser_agents_runs SET epoch = epoch WHERE run_id = $1";
 
 const HOLD_WRITE_LOCK_SCRIPT = `
 const { DatabaseSync } = require("node:sqlite");
@@ -131,6 +156,70 @@ function schemaNewer(error: unknown): true {
   assert.deepEqual([error.found, error.expected], [NEWER_SCHEMA_VERSION, SCHEMA_VERSION], error.message);
   return true;
 }
+
+type OwnDatabase = {
+  readonly connectionString: string;
+  readonly superuser: pg.Pool;
+  openPool(config?: pg.PoolConfig): pg.Pool;
+  afterTest(cleanup: () => Promise<unknown>): void;
+};
+
+async function inOwnDatabase(work: (own: OwnDatabase) => Promise<void>): Promise<void> {
+  const database = await createTestDatabase();
+  const cleanups: (() => Promise<unknown>)[] = [() => database.drop()];
+  const afterTest = (cleanup: () => Promise<unknown>): void => {
+    cleanups.push(cleanup);
+  };
+  const openPool = (config: pg.PoolConfig = {}): pg.Pool => {
+    const pool = new pg.Pool({ connectionString: database.connectionString, ...config });
+    afterTest(() => pool.end());
+    return pool;
+  };
+  try {
+    await work({ connectionString: database.connectionString, superuser: openPool(), openPool, afterTest });
+  } finally {
+    for (const cleanup of cleanups.reverse()) {
+      await cleanup();
+    }
+  }
+}
+
+async function settingsSeenAtCommit(superuser: pg.Pool): Promise<string[]> {
+  return (await superuser.query(SETTINGS_SEEN_AT_COMMIT)).rows.map((row) => String(row.setting));
+}
+
+async function settingsSeenCommitting(superuser: pg.Pool, write: () => Promise<unknown>): Promise<string[]> {
+  await superuser.query(FORGET_SETTINGS_SEEN_AT_COMMIT);
+  await write();
+  return settingsSeenAtCommit(superuser);
+}
+
+type NonDurableSource = (own: OwnDatabase) => Promise<pg.Pool>;
+
+const NON_DURABLE_SOURCES: Readonly<Record<string, NonDurableSource>> = {
+  role: async (own) => {
+    const role = `${TEST_ROLE_PREFIX}${randomBytes(TEST_ROLE_SUFFIX_BYTES).toString("hex")}`;
+    await own.superuser.query(`CREATE ROLE ${role} LOGIN`);
+    own.afterTest(() => own.superuser.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`));
+    await own.superuser.query(
+      `GRANT ALL ON SCHEMA public TO ${role}; ALTER ROLE ${role} SET synchronous_commit = ${NON_DURABLE_COMMIT}`,
+    );
+    const asRole = new URL(own.connectionString);
+    asRole.username = role;
+    return own.openPool({ connectionString: asRole.href });
+  },
+  database: async (own) => {
+    const database = new URL(own.connectionString).pathname.slice(1);
+    await own.superuser.query(`ALTER DATABASE ${database} SET synchronous_commit = ${NON_DURABLE_COMMIT}`);
+    return own.openPool();
+  },
+  startup: async (own) => own.openPool({ options: `-c synchronous_commit=${NON_DURABLE_COMMIT}` }),
+  session: async (own) => {
+    const pool = own.openPool({ max: 1, idleTimeoutMillis: 0 });
+    await pool.query(`SET synchronous_commit = ${NON_DURABLE_COMMIT}`);
+    return pool;
+  },
+};
 
 const JOURNAL_TABLES = ["hawser_agents_runs", "hawser_agents_entries", "hawser_agents_tenants"] as const;
 
@@ -994,22 +1083,54 @@ describe("postgres", needsPostgres, () => {
     assert.equal((await store.load(TENANT, runId))?.closed, false);
   });
 
-  test("synchronous_commit policy", async () => {
-    const [durable] = stores;
-    const nonDurablePool = openPool({ options: "-c synchronous_commit=off" });
-    const runId = randomUUID();
+  for (const [source, openNonDurablePool] of Object.entries(NON_DURABLE_SOURCES)) {
+    test(`durable commit is forced whatever the source: ${source}`, () =>
+      inOwnDatabase(async (own) => {
+        const pool = await openNonDurablePool(own);
+        const store = new PostgresStore(pool);
+        await store.createSchema();
+        await own.superuser.query(OBSERVE_SETTING_AT_COMMIT);
+        const seenCommitting = (write: () => Promise<unknown>): Promise<string[]> =>
+          settingsSeenCommitting(own.superuser, write);
+        const [runA, runB] = ["run-a", "run-b"];
 
-    await assert.rejects(new PostgresStore(nonDurablePool).createSchema(), failure(StoreUnavailable, "synchronous_commit"));
-    await assert.rejects(
-      new PostgresStore(nonDurablePool).create(TENANT, runId, [ENTRY_MARKER], JOURNAL_VERSION, false, ROOT),
-      failure(StoreUnavailable, "synchronous_commit"),
+        const seen = {
+          create: await seenCommitting(() => store.create(TENANT, runA, ["start"], JOURNAL_VERSION, false, ROOT)),
+          control: await seenCommitting(() => pool.query(TOUCH_RUN_OUTSIDE_STORE, [runA])),
+          claim: await seenCommitting(() => store.claim(TENANT, runA, 1, 1)),
+          append: await seenCommitting(() => store.append(TENANT, runA, 2, 1, ["next"], false)),
+          closingAppend: await seenCommitting(() => store.append(TENANT, runA, 2, 2, ["end"], true)),
+          deleteTree: await seenCommitting(() => store.deleteTree(TENANT, runA)),
+          closedCreate: await seenCommitting(() => store.create(TENANT, runB, ["start"], JOURNAL_VERSION, true, ROOT)),
+          purgeClosed: await seenCommitting(() => store.purgeClosed(TENANT, FAR_FUTURE_CUTOFF_MS, undefined, PURGE_PAGE)),
+        };
+
+        assert.deepEqual(seen, {
+          create: [DURABLE_COMMIT],
+          control: [NON_DURABLE_COMMIT],
+          claim: [DURABLE_COMMIT],
+          append: [DURABLE_COMMIT],
+          closingAppend: [DURABLE_COMMIT],
+          deleteTree: [DURABLE_COMMIT],
+          closedCreate: [DURABLE_COMMIT],
+          purgeClosed: [DURABLE_COMMIT],
+        });
+      }),
     );
-    assert.equal(await durable.load(TENANT, runId), undefined);
+  }
 
-    const localFlush = new PostgresStore(openPool({ options: "-c synchronous_commit=local" }));
-    await localFlush.createSchema();
-    assert.equal(await localFlush.create(TENANT, runId, ["start"], JOURNAL_VERSION, false, ROOT), 1);
-  });
+  test("synchronous_commit local is kept", () =>
+    inOwnDatabase(async (own) => {
+      const store = new PostgresStore(own.openPool({ options: `-c synchronous_commit=${LOCAL_FLUSH_COMMIT}` }));
+      await store.createSchema();
+      await own.superuser.query(OBSERVE_SETTING_AT_COMMIT);
+      const runId = randomUUID();
+
+      await store.create(TENANT, runId, ["start"], JOURNAL_VERSION, false, ROOT);
+      await store.append(TENANT, runId, 1, 1, ["next"], false);
+
+      assert.deepEqual(await settingsSeenAtCommit(own.superuser), [LOCAL_FLUSH_COMMIT]);
+    }));
 
   test("a connection lost between statements of a transaction fails it without an unhandled error event", async () => {
     const pool = openPool();
@@ -1029,26 +1150,27 @@ describe("postgres", needsPostgres, () => {
     assert.deepEqual(poolErrors, []);
   });
 
-  test("a store misconfiguration is reported once instead of retried", async () => {
-    const nonDurablePool = openPool({ options: "-c synchronous_commit=off" });
-    const settingProbes: string[] = [];
-    const recording: PostgresPool = {
-      query: (text, values) => {
-        if (text.includes("current_setting")) {
-          settingProbes.push(text);
-        }
-        return nonDurablePool.query(text, values);
-      },
-      connect: () => nonDurablePool.connect(),
-    };
+  test("a store misconfiguration is reported once instead of retried", () =>
+    inOwnDatabase(async (own) => {
+      const serializablePool = own.openPool({ options: "-c default_transaction_isolation=serializable" });
+      const settingProbes: string[] = [];
+      const recording: PostgresPool = {
+        query: (text, values) => {
+          if (text === SELECT_SESSION_SETTINGS) {
+            settingProbes.push(text);
+          }
+          return serializablePool.query(text, values);
+        },
+        connect: () => serializablePool.connect(),
+      };
 
-    await assert.rejects(
-      new StoreCalls(new PostgresStore(recording)).load(TENANT, STORED_RUN),
-      failure(StoreMisconfigured, "synchronous_commit"),
-    );
+      await assert.rejects(
+        new StoreCalls(new PostgresStore(recording)).load(TENANT, STORED_RUN),
+        failure(StoreMisconfigured, "default_transaction_isolation"),
+      );
 
-    assert.equal(settingProbes.length, 1);
-  });
+      assert.equal(settingProbes.length, 1);
+    }));
 
   test("createSchema idempotent and text column", async () => {
     const [first, second] = stores;
@@ -1227,34 +1349,47 @@ describe("postgres", needsPostgres, () => {
     assert.equal(await durable.load(TENANT, runId), undefined);
   });
 
-  test("create and append are one statement each", async () => {
-    const pool = openPool();
-    const statements: string[] = [];
-    const counted = <T>(text: string, sent: Promise<T>): Promise<T> => {
-      statements.push(text.trimStart().split(/\s/, 1)[0]);
-      return sent;
-    };
-    const store = new PostgresStore({
-      query: (text, values) => counted(text, pool.query(text, values)),
-      connect: async () => {
-        const client = await pool.connect();
-        return {
-          query: (text, values) => counted(text, client.query(text, values)),
-          release: (destroy) => client.release(destroy),
-          on: (event, listener) => client.on(event, listener),
-          removeListener: (event, listener) => client.removeListener(event, listener),
-        };
-      },
-    });
-    const runId = randomUUID();
-    await store.load(TENANT, runId);
-    statements.length = 0;
+  test("hot writes add no query", () =>
+    inOwnDatabase(async (own) => {
+      const pool = own.openPool();
+      const statements: string[] = [];
+      const counted = <T>(text: string, sent: Promise<T>): Promise<T> => {
+        statements.push(text);
+        return sent;
+      };
+      const store = new PostgresStore({
+        query: (text, values) => counted(text, pool.query(text, values)),
+        connect: async () => {
+          const client = await pool.connect();
+          return {
+            query: (text, values) => counted(text, client.query(text, values)),
+            release: (destroy) => client.release(destroy),
+            on: (event, listener) => client.on(event, listener),
+            removeListener: (event, listener) => client.removeListener(event, listener),
+          };
+        },
+      });
+      await store.createSchema();
+      const runId = randomUUID();
+      await store.load(TENANT, runId);
+      const statementsOf = async (write: () => Promise<unknown>): Promise<string[]> => {
+        const start = statements.length;
+        await write();
+        return statements.slice(start);
+      };
+      const leadingKeywords = (sent: readonly string[]): string[] =>
+        sent.map((text) => text.trimStart().split(/\s/, 1)[0] ?? "");
 
-    await store.create(TENANT, runId, ["start"], JOURNAL_VERSION, false, ROOT);
-    await store.append(TENANT, runId, 1, 1, ["end"], true);
+      const creating = await statementsOf(() => store.create(TENANT, runId, ["start"], JOURNAL_VERSION, false, ROOT));
+      const claiming = await statementsOf(() => store.claim(TENANT, runId, 1, 1));
+      const appending = await statementsOf(() => store.append(TENANT, runId, 2, 1, ["end"], true));
+      const deleting = await statementsOf(() => store.deleteTree(TENANT, runId));
+      const purging = await statementsOf(() => store.purgeClosed(TENANT, FAR_FUTURE_CUTOFF_MS, undefined, PURGE_PAGE));
 
-    assert.deepEqual(statements, ["WITH", "WITH"]);
-  });
+      assert.deepEqual(leadingKeywords([...creating, ...claiming, ...appending]), ["WITH", "UPDATE", "WITH"]);
+      assert.deepEqual(deleting.slice(0, 2), [BEGIN_READ_COMMITTED, FORCE_DURABLE_COMMIT]);
+      assert.deepEqual(purging.slice(0, 2), [BEGIN_READ_COMMITTED, FORCE_DURABLE_COMMIT]);
+    }));
 
   test("unreachable server is store unavailable", async () => {
     const runId = randomUUID();

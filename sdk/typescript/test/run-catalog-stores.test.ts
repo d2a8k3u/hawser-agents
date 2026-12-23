@@ -12,7 +12,12 @@ import pg from "pg";
 
 import { RunNotDeletable } from "../src/errors.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
-import { BEGIN_READ_COMMITTED, PostgresStore, type PostgresPool } from "../src/stores/postgres.ts";
+import {
+  BEGIN_READ_COMMITTED,
+  FORCE_DURABLE_COMMIT,
+  PostgresStore,
+  type PostgresPool,
+} from "../src/stores/postgres.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
 import { SqliteJournal } from "../src/stores/sqlite-journal.ts";
 import { isReplyEnvelope, isRequestEnvelope, type Reply, type Request } from "../src/stores/sqlite-protocol.ts";
@@ -116,7 +121,7 @@ type ShapeIndexes = readonly [primaryKey: string, roots: string, open: string];
 
 type PlanNode = Readonly<Record<string, unknown>>;
 
-const TRANSACTION_CONTROL: ReadonlySet<string> = new Set([BEGIN_READ_COMMITTED, "COMMIT"]);
+const TRANSACTION_CONTROL: ReadonlySet<string> = new Set([BEGIN_READ_COMMITTED, FORCE_DURABLE_COMMIT, "COMMIT"]);
 
 const hostClock: Clock = async () => Date.now();
 

@@ -107,20 +107,26 @@ const ADD_RUN_TIMES_STEPS = [
 const SELECT_SCHEMA_TABLES = "SELECT to_regclass('hawser_agents_schema') IS NOT NULL AS marked";
 const SELECT_SCHEMA_VERSION = "SELECT version FROM hawser_agents_schema";
 
+const NON_DURABLE_SYNCHRONOUS_COMMIT = "off";
+const DURABLE_SYNCHRONOUS_COMMIT = "on";
+const COMMIT_DURABILITY = `CASE WHEN current_setting('synchronous_commit') = '${NON_DURABLE_SYNCHRONOUS_COMMIT}' THEN set_config('synchronous_commit', '${DURABLE_SYNCHRONOUS_COMMIT}', true) ELSE current_setting('synchronous_commit') END`;
+const DURABLE_COMMIT = `(${COMMIT_DURABILITY}) <> '${NON_DURABLE_SYNCHRONOUS_COMMIT}'`;
+export const FORCE_DURABLE_COMMIT = `SELECT ${COMMIT_DURABILITY}`;
+
 const CREATE_RUN = `
 WITH existing AS (
   SELECT 1 FROM hawser_agents_runs WHERE tenant = $1 AND run_id = $2
 ), slot AS (
   INSERT INTO hawser_agents_tenants (tenant, open_runs)
   SELECT $1, 1
-  WHERE NOT EXISTS (SELECT 1 FROM existing) AND NOT $9::boolean
+  WHERE NOT EXISTS (SELECT 1 FROM existing) AND NOT $9::boolean AND ${DURABLE_COMMIT}
   ON CONFLICT (tenant) DO UPDATE SET open_runs = hawser_agents_tenants.open_runs + 1
   WHERE $7::bigint IS NULL OR hawser_agents_tenants.open_runs < $7::bigint
   RETURNING 1
 ), run AS (
   INSERT INTO hawser_agents_runs (tenant, run_id, next_seq, epoch, journal_version, closed, parent_run_id, parent_effect, created_at, closed_at)
   SELECT $1, $2, $3::bigint, $4::bigint, $8::smallint, $9::boolean, $10::text, $11::bigint, ${NOW_MS}, CASE WHEN $9::boolean THEN ${NOW_MS} END
-  WHERE NOT EXISTS (SELECT 1 FROM existing) AND ($9::boolean OR EXISTS (SELECT 1 FROM slot))
+  WHERE NOT EXISTS (SELECT 1 FROM existing) AND ($9::boolean OR EXISTS (SELECT 1 FROM slot)) AND ${DURABLE_COMMIT}
   RETURNING 1
 ), entries AS (
   INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
@@ -136,6 +142,7 @@ WITH tenant_lock AS (
   WHERE tenant = $1 AND run_id = $2 AND next_seq = $3 AND epoch = $5
     AND NOT closed
     AND (NOT $8 OR EXISTS (SELECT 1 FROM tenant_lock))
+    AND ${DURABLE_COMMIT}
   RETURNING 1
 ), slot AS (
   UPDATE hawser_agents_tenants SET open_runs = open_runs - 1
@@ -144,8 +151,7 @@ WITH tenant_lock AS (
 INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
 SELECT $1, $2, s, e FROM unnest($6::integer[], $7::text[]) AS t(s, e)
 WHERE EXISTS (SELECT 1 FROM bump)`;
-const CLAIM_RUN =
-  "UPDATE hawser_agents_runs SET epoch=epoch+1 WHERE tenant=$1 AND run_id=$2 AND epoch=$3 AND next_seq=$4 RETURNING epoch";
+const CLAIM_RUN = `UPDATE hawser_agents_runs SET epoch=epoch+1 WHERE tenant=$1 AND run_id=$2 AND epoch=$3 AND next_seq=$4 AND ${DURABLE_COMMIT} RETURNING epoch`;
 export const BEGIN_READ_COMMITTED = "BEGIN ISOLATION LEVEL READ COMMITTED";
 const BEGIN_SNAPSHOT = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 const SELECT_RUN =
@@ -181,10 +187,9 @@ function selectPurgeTrees(cursorTerm: string): string {
 
 const SELECT_PURGE_TREES_FROM_START = selectPurgeTrees(NO_CURSOR_TERM);
 const SELECT_PURGE_TREES_AFTER_CURSOR = selectPurgeTrees(AFTER_CURSOR_TERM);
-const SELECT_SESSION_SETTINGS =
-  "SELECT current_setting('synchronous_commit') AS synchronous_commit, current_setting('default_transaction_isolation') AS default_transaction_isolation";
+export const SELECT_SESSION_SETTINGS =
+  "SELECT current_setting('default_transaction_isolation') AS default_transaction_isolation";
 
-const NON_DURABLE_SYNCHRONOUS_COMMIT = "off";
 const STATEMENT_SNAPSHOT_ISOLATIONS: ReadonlySet<unknown> = new Set(["repeatable read", "serializable"]);
 const UNIQUE_VIOLATION_SQLSTATE = "23505";
 const RUNS_TABLE = "hawser_agents_runs";
@@ -278,6 +283,22 @@ export async function inTransaction<T>(
   return result;
 }
 
+export function inDurableTransaction<T>(
+  pool: PostgresPool,
+  work: (client: Queryable) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  return inTransaction(
+    pool,
+    BEGIN_READ_COMMITTED,
+    async (client) => {
+      await client.query(FORCE_DURABLE_COMMIT);
+      return work(client);
+    },
+    signal,
+  );
+}
+
 function memberIdsOf(tree: Row): string[] {
   const memberIds = tree["member_ids"];
   if (!Array.isArray(memberIds)) {
@@ -342,7 +363,7 @@ export class PostgresStore implements Store, RunCatalog {
   async createSchema(): Promise<void> {
     await unavailableWhenTransient("createSchema", async () => {
       await this.#requireSessionSettings();
-      await inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+      await inDurableTransaction(this.#pool, async (client) => {
         const found = await lockedSchemaVersion(client);
         if (found === EMPTY_STORE_SCHEMA_VERSION) {
           await applySteps(client, CREATE_SCHEMA_STEPS);
@@ -359,7 +380,7 @@ export class PostgresStore implements Store, RunCatalog {
         const found = await storedSchemaVersion(this.#pool);
         return migrationReport(found, migrationStepsFrom(found), false);
       }
-      return inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+      return inDurableTransaction(this.#pool, async (client) => {
         const found = await lockedSchemaVersion(client);
         const steps = migrationStepsFrom(found);
         if (steps.length > 0) {
@@ -487,7 +508,7 @@ export class PostgresStore implements Store, RunCatalog {
 
   async deleteTree(tenant: string, runId: string): Promise<boolean> {
     return this.#onRun("deleteTree", runId, () =>
-      inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+      inDurableTransaction(this.#pool, async (client) => {
         const run = (await client.query(LOCK_RUN, [tenant, runId])).rows.at(0);
         if (run === undefined) {
           return false;
@@ -520,7 +541,7 @@ export class PostgresStore implements Store, RunCatalog {
     const values = [tenant, closedBeforeMs, limit, ...(after === undefined ? [] : [after.closedAtMs, after.runId])];
     return unavailableWhenTransient("purgeClosed", async () => {
       await this.#requireReady();
-      return inTransaction(this.#pool, BEGIN_READ_COMMITTED, async (client) => {
+      return inDurableTransaction(this.#pool, async (client) => {
         const trees = (await client.query(selectTrees, values)).rows;
         const purgedRunIds = trees.filter((tree) => isStoredTrue(tree["purgeable"])).flatMap(memberIdsOf);
         if (purgedRunIds.length > 0) {
@@ -550,9 +571,6 @@ export class PostgresStore implements Store, RunCatalog {
       return;
     }
     const settings = (await this.#pool.query(SELECT_SESSION_SETTINGS)).rows.at(0);
-    if (settings?.["synchronous_commit"] === NON_DURABLE_SYNCHRONOUS_COMMIT) {
-      throw new StoreMisconfigured("postgres synchronous_commit is off: journal commits would not be durable");
-    }
     const isolation = settings?.["default_transaction_isolation"];
     if (STATEMENT_SNAPSHOT_ISOLATIONS.has(isolation)) {
       throw new StoreMisconfigured(
