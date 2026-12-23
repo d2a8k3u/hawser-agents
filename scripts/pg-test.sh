@@ -3,7 +3,9 @@ set -euo pipefail
 
 readonly DEFAULT_NAME="hawser-agents-pg"
 readonly DEFAULT_PORT="55432"
-readonly IMAGE="pgvector/pgvector:1.0.0-pg17"
+readonly IMAGE_PREFIX="pgvector/pgvector:1.0.0-pg"
+readonly DEFAULT_PG_MAJOR="17"
+readonly BENCH_IMAGE="${IMAGE_PREFIX}17"
 readonly READY_TIMEOUT_S=60
 readonly HOST_ADDRESS="127.0.0.1"
 readonly CONTAINER_PORT="5432/tcp"
@@ -30,12 +32,23 @@ container_port_bindings() {
         "$1" 2>/dev/null || true
 }
 
+selected_image() {
+    local major="${HAWSER_AGENTS_PG_MAJOR:-$DEFAULT_PG_MAJOR}"
+    case "$major" in
+        15 | 16 | 17 | 18 | 19) printf '%s%s\n' "$IMAGE_PREFIX" "$major" ;;
+        *)
+            printf "HAWSER_AGENTS_PG_MAJOR must be one of 15 16 17 18 19, got '%s'\n" "$major" >&2
+            exit 2
+            ;;
+    esac
+}
+
 remove_if_stale() {
-    local name="$1" port="$2"
+    local name="$1" port="$2" wanted_image="$3"
     local image
     image="$(container_image "$name")"
     [[ -n "$image" ]] || return 0
-    if [[ "$image" != "$IMAGE" || "$(container_port_bindings "$name")" != "$HOST_ADDRESS:$port " ]]; then
+    if [[ "$image" != "$wanted_image" || "$(container_port_bindings "$name")" != "$HOST_ADDRESS:$port " ]]; then
         docker rm -f "$name" >/dev/null
     fi
 }
@@ -59,13 +72,15 @@ print_dsn() {
 up() {
     local name="${1:-$DEFAULT_NAME}"
     local port="${2:-$DEFAULT_PORT}"
-    remove_if_stale "$name" "$port"
+    local image
+    image="$(selected_image)"
+    remove_if_stale "$name" "$port" "$image"
     case "$(container_state "$name")" in
         true) ;;
         false) docker start "$name" >/dev/null ;;
         *)
             docker run -d --name "$name" -p "$HOST_ADDRESS:$port:$CONTAINER_PORT" \
-                -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE" >/dev/null
+                -e POSTGRES_HOST_AUTH_METHOD=trust "$image" >/dev/null
             ;;
     esac
     wait_until_ready "$name"
@@ -75,7 +90,7 @@ up() {
 bench_up() {
     down "$BENCH_NAME"
     docker run -d --name "$BENCH_NAME" -p "$HOST_ADDRESS:$BENCH_PORT:$CONTAINER_PORT" \
-        --tmpfs "$DATA_DIR" -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE" \
+        --tmpfs "$DATA_DIR" -e POSTGRES_HOST_AUTH_METHOD=trust "$BENCH_IMAGE" \
         postgres -c fsync=off >/dev/null
     wait_until_ready "$BENCH_NAME"
     print_dsn "$BENCH_PORT"
