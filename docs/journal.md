@@ -56,6 +56,15 @@ const agent = new Agent({
 
 `secrets` maps a name to a value. Each occurrence of the value becomes `[REDACTED:name]` in the input, the instructions, tool descriptions, tool results and errors, approval reasons, actors and the model's replies, including streamed text and tool-call arguments. The API keys the SDK resolves for the providers and the bearer tokens of MCP servers are registered automatically as `providers.NAME.api_key` and `mcp.SERVER.bearer`.
 
+These encoded forms of a value are replaced too:
+
+- base64 and URL-safe base64, with or without padding, also inside a longer base64 string such as a `Basic` authorization header. Inside a longer string, up to 4 bits of the secret stay in the character at each end.
+- Hex in lower or upper case.
+- Percent-encoding with uppercase hex that leaves only letters, digits and `-._~` unencoded, or those and `!*'()`, as `encodeURIComponent` does.
+- JSON string escapes.
+
+Streamed tool-call arguments may show `[REDACTED:]` without a name. A run holds the forms in memory: up to 45 times the length of a secret plus 2 KB for each secret, and about 9 times the length for a plain ASCII key. Redaction applies when an entry is written and does not rewrite stored entries.
+
 A name is 1 to 64 characters of `A-Za-z0-9_-`. A value is 8 to 8,192 bytes, and a run can register at most 128 values, counting the provider keys and bearer tokens. A value outside these bounds fails the start with a `StartError` that names the source and never shows the value, so leave out dummy keys, for example for a local model on loopback.
 
 ## Redact tool output
@@ -75,7 +84,9 @@ OpenAI models on the [Responses API](providers.md#choose-a-model) return reasoni
 ## What redaction does not cover
 
 - Anything you did not register or mark stays in plaintext, in the store and in the model request.
-- Only the literal value is matched. Derived forms such as base64, URL encoding, a hash or a value split across fields are not detected.
+- Encodings other than the [listed forms](#secrets) are not detected. Among them are base64 wrapped into lines (as coreutils `base64` and Python `base64.encodebytes` write long values), an encoding of an encoding, a hash and a value split across fields.
+- Percent-encoding with lowercase hex, with `+` for a space, or that leaves other characters unencoded, such as `/` with Python's `urllib.parse.quote`, is not detected.
+- JSON escapes written as uppercase `\u00E9`, as `\u003c` or as `\/` are detected only in streamed tool-call arguments.
 - Opaque model reasoning that contains a registered secret is redacted too, so the provider may reject the altered block. The run then suspends with `provider_rejected`.
 - Text and tool-call arguments streamed to you can be held back briefly while its end could still be the start of a registered secret.
 

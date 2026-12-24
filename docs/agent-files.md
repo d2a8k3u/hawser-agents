@@ -53,7 +53,7 @@ const docs = McpHttp({ name: "docs", url: "https://docs.example.com/mcp" });
 const agent = Agent.fromFile("support-agent.json", { tools: [lookupOrder, searchDocs], mcp: [docs] });
 ```
 
-`Agent.from_file(path, ...)` (`Agent.fromFile(path, { ... })`) also takes `memories`, `store`, `providers`, `secrets`, `tracer`, `capture_content` and `tool_timeout_s`, plus `sync_tool_threads` in Python. Every name in `tools` must match a tool you pass, every name in `mcp_servers` the name of a server you pass, and every `memory` name the name of a `Memory` you pass. Servers you pass but the file does not name are not attached.
+`Agent.from_file(path, ...)` (`Agent.fromFile(path, { ... })`) also takes `memories`, `store`, `providers`, `secrets`, `tracer`, `capture_content`, `approval_authorizer` and `tool_timeout_s`, plus `sync_tool_threads` in Python. Every name in `tools` must match a tool you pass, every name in `mcp_servers` the name of a server you pass, and every `memory` name the name of a `Memory` you pass. Servers you pass but the file does not name are not attached.
 
 The format follows the suffix: `.json`, `.yaml` or `.yml`. The file may be at most 1 MiB.
 

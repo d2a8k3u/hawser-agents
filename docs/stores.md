@@ -159,7 +159,77 @@ if (result.status === "suspended" && result.pendingApprovals.length > 0) {
 
 After a crash, call `resume(run_id)` on an `Agent` that has the same tools and the same store. Resume replays the journal, claims the run, and sends again the model call or tool call that was in flight. On a finished run, `resume` returns its result.
 
-`approve` and `deny` can come from another process than the one that started the run. There is no access control on approvals: anyone who can reach the store can approve. `actor` records who decided, for your audit trail.
+`approve` and `deny` can come from another process than the one that started the run. The SDK authenticates no one, and `actor` is a string you pass that records who decided, for your audit trail. Unless you set an [approval authorizer](#who-may-approve), anyone who can reach the store can approve.
+
+### Who may approve
+
+Pass `approval_authorizer` (`approvalAuthorizer`) to `Agent`, `Workflow` or their `from_file` (`fromFile`) to decide who may approve or deny. It is an async function that gets an `ApprovalAttempt` and must return `True` (`true` in TypeScript).
+
+| `ApprovalAttempt` field | Meaning |
+| --- | --- |
+| `tenant` | The tenant of the call. |
+| `run_id` (`runId`) | The run id you passed to `approve` or `deny`. |
+| `holder_run_id` (`holderRunId`) | The id of the run that holds the request. It differs from `run_id` when a child run or a handoff target is waiting. |
+| `request` | The pending approval: `call_id` (`callId`), `tool` and `arguments`. |
+| `approved` | `True` for `approve`, `False` for `deny`. |
+| `actor` | The `actor` you passed, or `None` (`undefined`). |
+
+```python
+from hawser_agents import Agent, ApprovalAttempt, SQLiteStore, tool
+
+APPROVERS = {"refund": {"ops-7"}}
+
+
+@tool(requires_approval=True)
+def refund(order_id: str) -> str:
+    """Refund an order."""
+    return f"refunded {order_id}"
+
+
+async def may_decide(attempt: ApprovalAttempt) -> bool:
+    return attempt.actor in APPROVERS.get(attempt.request.tool, set())
+
+
+agent = Agent(
+    "Support Agent",
+    "gpt-5.5",
+    tools=[refund],
+    store=SQLiteStore("agent.db"),
+    approval_authorizer=may_decide,
+)
+```
+
+```ts
+import { Agent, SqliteStore, tool, type ApprovalAttempt } from "hawser-agents";
+
+const approvers = new Map([["refund", new Set(["ops-7"])]]);
+
+const refund = tool({
+  name: "refund",
+  description: "Refund an order",
+  requiresApproval: true,
+  execute: async () => "refunded",
+});
+
+const mayDecide = async ({ actor, request }: ApprovalAttempt): Promise<boolean> =>
+  actor !== undefined && (approvers.get(request.tool)?.has(actor) ?? false);
+
+const agent = new Agent({
+  name: "Support Agent",
+  model: "gpt-5.5",
+  tools: [refund],
+  store: new SqliteStore("agent.db"),
+  approvalAuthorizer: mayDecide,
+});
+```
+
+- Any other return value raises `ApprovalUnauthorized` (`run_id`, `call_id`) and logs `approval_unauthorized`. An error the authorizer raises reaches you unchanged. In both cases nothing is written and the approval stays pending.
+- `actor` reaches the authorizer as you passed it. Take it from the identity your code has authenticated, never from input the caller controls.
+- It covers `approve` and `deny`, not `close_run`.
+- It protects calls through your object only. Anyone with direct access to the store can still approve.
+- A call id that is not pending raises `ApprovalNotPending` before the authorizer runs. A caller who already has the tenant, run id and call id can tell an approval that is not pending from one they may not decide.
+- TypeScript passes the call's `signal` as the second argument. Aborting it while the authorizer runs rejects with `RunCancelled`.
+- In a tree of agents, the authorizer of the object you call `approve` on decides. See [Approvals in a tree](composition.md#approvals-in-a-tree).
 
 ### Upgrade the SDK
 

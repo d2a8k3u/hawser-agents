@@ -85,7 +85,7 @@ Each run lists the tools of the servers it uses and offers them to the model as 
 
 MCP tools are never granted by default: without an allow rule (see [Permissions](agents.md#permissions)) the model is not offered them and a call is refused. A server's own hints, such as a read-only annotation, never grant anything.
 
-`tools` settings are keyed by the tool's name on the server: `requires_approval` suspends the run before the call, `redact` marks fields of the result (see [Journal](journal.md#redact-tool-output)), and `idempotent` allows more [retries](#retries). A key that names no tool the server lists fails the start with `StartError`, so a typo never turns approval or redaction off.
+`tools` settings are keyed by the tool's name on the server: `requires_approval` suspends the run before the call, `redact` marks fields of the result (see [Journal](journal.md#redact-tool-output)), `idempotent` allows more [retries](#retries), and `at_most_once` (`atMostOnce`) keeps a call from [running again after a crash](agents.md#run-a-tool-at-most-once). `idempotent` and `at_most_once` exclude each other. An `at_most_once` call that never reached the server is still sent again within the run. A key that names no tool the server lists fails the start with `StartError`, so a typo never turns approval or redaction off.
 
 ### Tool listing
 

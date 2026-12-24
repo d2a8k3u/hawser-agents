@@ -78,6 +78,8 @@ A conversation can be handed over 8 times. An agent with `max_hops` (`maxHops`, 
 
 A child that suspends because a tool waits for approval or its provider failed leaves the root suspended, with the child listed in `children`. The calls waiting in a child are in that child's `approvals`, not in the root's pending approvals. Call `approve` or `deny` with the root run id or the child's run id and the call id; the result is always the root's. If two children wait on the same call id, `AmbiguousApproval` lists their run ids, and you approve on the child you mean. After a provider failure in a child, the root result has no `failure`: call `get` with the child's run id from `children` to read its status and code, then `resume` the root. Any process can resume any run of the tree.
 
+With an [approval authorizer](stores.md#who-may-approve), the one of the object you call `approve` or `deny` on decides for the whole tree, also when a nested agent has another one. A nested agent with an authorizer inside an agent or workflow without one is refused when you construct it (`ValueError` in Python, `TypeError` in TypeScript).
+
 ## Limits and shared state
 
 | Limit | Value |
@@ -148,7 +150,7 @@ const report = new Workflow({
 const result = await report.run({ pages: [{ url: "a" }, { url: "b" }] }, { tenant: "acme" });
 ```
 
-`Workflow` takes `name`, `steps`, `max_concurrency` (default 8), `on_failure` (default `"fail_fast"`), `output`, `budgets`, `permissions`, `store`, `tracer`, `capture_content`, `mcp`, `secrets` and `tool_timeout_s`, plus `sync_tool_threads` in Python. It has no providers: each agent step uses the providers of its own agent. `run` takes any JSON value as input, and `resume`, `approve`, `deny`, `get`, `close_run`, `tree_run_ids`, `list_runs`, `delete_tree`, `purge_runs` and `aclose` (`close`) work as on `Agent`.
+`Workflow` takes `name`, `steps`, `max_concurrency` (default 8), `on_failure` (default `"fail_fast"`), `output`, `budgets`, `permissions`, `store`, `tracer`, `capture_content`, `mcp`, `secrets`, `approval_authorizer` and `tool_timeout_s`, plus `sync_tool_threads` in Python. It has no providers: each agent step uses the providers of its own agent. `run` takes any JSON value as input, and `resume`, `approve`, `deny`, `get`, `close_run`, `tree_run_ids`, `list_runs`, `delete_tree`, `purge_runs` and `aclose` (`close`) work as on `Agent`.
 
 ### Steps
 

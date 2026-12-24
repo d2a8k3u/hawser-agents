@@ -47,6 +47,9 @@
 - Python `@tool(name=...)` sets the tool name instead of the function name.
 - A TypeScript object literal typed `RunResult`, such as a test double, needs a `failure` property. It can be `undefined`.
 - Working on the Python SDK needs uv 0.12.22 or newer.
+- `Agent` and `Workflow`, also through `from_file` (`fromFile`), take an `approval_authorizer` (`approvalAuthorizer`) that decides who may approve. When it returns anything but `True`, `approve` and `deny` raise `ApprovalUnauthorized` and write nothing. Without one, anyone who can reach the store can still approve. See [Who may approve](docs/stores.md#who-may-approve).
+- Registered secrets are also redacted when they are written in base64, hex, percent-encoding or JSON escapes, so text that showed such a form now shows `[REDACTED:name]`. A run uses more memory for this, up to 45 times the length of a secret plus 2 KB for each secret. Entries journaled by earlier releases are not rewritten. See [Secrets](docs/journal.md#secrets).
+- A tool marked with `at_most_once` (`atMostOnce`), in code or in the MCP tool settings, is not run again after a crash; the model is told the call was interrupted. Runs that offer such a tool cannot be resumed by releases before 1.0.0. See [Run a tool at most once](docs/agents.md#run-a-tool-at-most-once).
 
 Once the store is migrated, unfinished runs resume on this version as described in the first entry.
 

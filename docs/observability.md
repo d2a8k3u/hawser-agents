@@ -35,7 +35,7 @@ sdk_error run_id=refund-1234 tenant=acme class=RunNotFound
 
 A value that is empty or holds a space, `"`, `=`, `\`, a control character or a non-ASCII character is written as a JSON string. The same fields are attributes on the record, and `record.event` holds the event name. Filter on `record.event`, not on the message text.
 
-Every event carries `tenant`, except the `mcp_*` events, which concern a server that all tenants share. The tenant appears in the message, so use tenant ids that are not personal data unless your log sink may hold that data.
+Every event carries `tenant`, except the `mcp_*` events, which concern a server that all tenants share, and `approval_unauthorized` and `tool_interrupted`. The tenant appears in the message, so use tenant ids that are not personal data unless your log sink may hold that data.
 
 TypeScript publishes each event on the `diagnostics_channel` named `hawser-agents.log`:
 
@@ -47,7 +47,7 @@ subscribe("hawser-agents.log", (message) => console.log(message));
 
 Each message is an object with `event`, `level` (`"debug"`, `"info"` or `"warn"`) and the fields that apply.
 
-The fields are `tenant`, `run_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `method`, `problem`, `exit_code`, `rule`, `pointer`, `child_run_id`, `namespace` and `step`.
+The fields are `tenant`, `run_id`, `call_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `method`, `problem`, `exit_code`, `rule`, `pointer`, `child_run_id`, `namespace` and `step`.
 
 The levels below are Python's; the TypeScript `level` of a `warning` event is `"warn"`.
 
@@ -64,6 +64,8 @@ The levels below are Python's; the TypeScript `level` of a `warning` event is `"
 | `memory_search_fallback` | debug | A memory search fell back to an exact scan; see [Search behaviour](memory.md#search-behaviour). |
 | `run_closed` | info | `close_run` stopped an unfinished run. The actor is never logged. |
 | `tool_denied` | warning | A call was refused by `permissions`. |
+| `tool_interrupted` | warning | An [`at_most_once`](agents.md#run-a-tool-at-most-once) call had no journaled result when the run continued, and was not run again; `run_id`, `call_id` and `tool` say which. |
+| `approval_unauthorized` | warning | The [approval authorizer](stores.md#who-may-approve) refused an `approve` or `deny`; `run_id` and `call_id` say which. |
 | `redaction_failed` | warning | A marked tool output could not be redacted; `tool` and `pointer` say where. |
 | `mcp_tool_dropped` | warning | A listed MCP tool was left out; `server`, `tool` and the problem say which. |
 | `mcp_server_restarted` | warning | A stdio server exited and is started again. |

@@ -65,6 +65,7 @@ Python takes `name`, `model`, `instructions` and `tools` by position and everyth
 | `tracer`, `capture_content` (`captureContent`) | no tracer, `False` | [Observability](observability.md) |
 | `permissions` | every code tool, no MCP tool | [Permissions](#permissions) |
 | `secrets` | none | [Journal](journal.md) |
+| `approval_authorizer` (`approvalAuthorizer`) | none, anyone who can reach the store can approve | [Who may approve](stores.md#who-may-approve) |
 | `mcp` | none | [MCP](mcp.md) |
 | `handoffs`, `max_children` (`maxChildren`), `max_hops` (`maxHops`) | none, no limit, 8 hops | [Composition](composition.md) |
 | `memory` | none | [Memory](memory.md) |
@@ -95,7 +96,7 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 
 `tenant` defaults to `"default"`, except when the agent or one of its child agents has `memory`: then you must pass it. It must be 1 to 128 characters of `A-Z a-z 0-9 . _ -`, else the call raises `InvalidTenant` before it touches the store. See [Tenancy](mcp.md#tenancy).
 
-`actor` (1 to 256 characters, no control characters) is written to the journal and never logged. An invalid one is rejected before anything is written.
+`actor` (1 to 256 characters, no control characters) is written to the journal and never logged. An invalid one is rejected before anything is written. The SDK does not check who the actor is: see [Who may approve](stores.md#who-may-approve).
 
 In TypeScript, `signal` takes an `AbortSignal` that cancels the call. Python cancels with asyncio. See [Streaming and cancellation](streaming.md).
 
@@ -234,9 +235,41 @@ A tool marked `requires_approval` (`requiresApproval`) suspends the run before i
 
 ### Tools run at least once
 
-A run that crashes between starting a tool and journaling its result runs that tool again on `resume`. Make tools idempotent and pass the idempotency key from `ToolContext` to the system they change. The key is stable for a given call: `{tenant}/{run_id}/{seq}`, so two tenants that use the same run id never share a key.
+A run that crashes between starting a tool and journaling its result runs that tool again on `resume`, unless the tool is marked to [run at most once](#run-a-tool-at-most-once). Make tools idempotent and pass the idempotency key from `ToolContext` to the system they change. The key is stable for a given call: `{tenant}/{run_id}/{seq}`, so two tenants that use the same run id never share a key.
 
 Resuming a run that is still alive in another process can also run a tool twice. The newer `resume` takes ownership and the older process stops with `RunConflict` at its next journal write, but a tool call it already started still finishes.
+
+### Run a tool at most once
+
+Mark a tool whose effect must not happen twice and that has no idempotency key to pass on. Use `at_most_once` on `@tool`, `atMostOnce` on `tool`, or the same setting on an [MCP tool](mcp.md#mcp-tools).
+
+```python
+from hawser_agents import tool
+
+
+@tool(at_most_once=True)
+def send_payout(account_id: str, cents: int) -> str:
+    """Pay out to an account."""
+    return f"paid {cents} cents to {account_id}"
+```
+
+```ts
+import { tool } from "hawser-agents";
+
+const sendPayout = tool({
+  name: "send_payout",
+  description: "Pay out to an account",
+  atMostOnce: true,
+  execute: async () => "paid",
+});
+```
+
+After a crash between the start of a call and its journaled result, the tool is not run again. The model gets an error that the call was interrupted and may or may not have taken effect, and the SDK logs `tool_interrupted` at WARNING. A workflow tool step fails, and `on_failure` decides what happens next.
+
+- The effect can be lost, also when the process stopped just before the tool began. Check the target system before you repeat the action yourself.
+- The limit is per call. The model can ask for the same action again in a new call, so add `requires_approval` (`requiresApproval`) if a person should look first.
+- The setting is read from the journal, so it applies to runs started with it.
+- Agents used as tools, handoffs and memory tools cannot be marked.
 
 ### Tool timeouts
 
