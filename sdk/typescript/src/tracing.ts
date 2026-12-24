@@ -33,7 +33,7 @@ const NAME_ATTRIBUTES: Readonly<Record<Operation, string>> = {
 
 type ToolSpan = { readonly span: Span; timedOut: boolean };
 
-type JournaledAgent = { readonly instructions: string; readonly tools: readonly unknown[] };
+type JournaledAgent = { readonly instructions: string };
 
 const TOOL_ERROR = "tool_error";
 const TOOL_TIMEOUT = "timeout";
@@ -51,9 +51,6 @@ const HANDOFF_LIMIT = "handoff_limit";
 const STEP_FAILED = "step_failed";
 const CALL_ID_ATTRIBUTE = "gen_ai.tool.call.id";
 const WORKFLOW_STEP_ATTRIBUTE = "hawser_agents.workflow.step";
-const ENCRYPTED_CONTENT = "encrypted_content";
-const ENCRYPTED_CONTENT_MEMBER = `"${ENCRYPTED_CONTENT}"`;
-const ENCRYPTED_PLACEHOLDER = "[encrypted]";
 
 function recordUsage(span: Span, usage: Usage | undefined): void {
   if (usage !== undefined) {
@@ -85,38 +82,25 @@ function markError(span: Span, errorType: string): void {
 function journaledAgent(runStarted: string): JournaledAgent {
   const agent = (JSON.parse(runStarted) as { readonly agent?: Partial<Record<keyof JournaledAgent, unknown>> }).agent;
   const instructions = agent?.instructions;
-  const tools = agent?.tools ?? [];
-  if (typeof instructions !== "string" || !Array.isArray(tools)) {
-    throw new CoreDefect("core journaled a run_started entry without agent instructions and tools");
+  if (typeof instructions !== "string") {
+    throw new CoreDefect("core journaled a run_started entry without agent instructions");
   }
-  return { instructions, tools };
+  return { instructions };
 }
 
-function maskedCiphertext(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(maskedCiphertext);
+function captureArray(span: Span, attribute: string, member: unknown, at: string): void {
+  if (member === undefined) {
+    return;
   }
-  if (typeof value !== "object" || value === null) {
-    return value;
+  if (!Array.isArray(member)) {
+    throw new CoreDefect(`core sent ${at} that is not an array`);
   }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, member]) => [
-      key,
-      key === ENCRYPTED_CONTENT && typeof member === "string" ? ENCRYPTED_PLACEHOLDER : maskedCiphertext(member),
-    ]),
-  );
-}
-
-function withoutReasoningCiphertext(text: string): string {
-  if (!text.includes(ENCRYPTED_CONTENT_MEMBER)) {
-    return text;
-  }
-  return JSON.stringify(maskedCiphertext(JSON.parse(text)));
+  span.setAttribute(attribute, member);
 }
 
 function captureToolResult(span: Span, event: CoreEvent): void {
-  if ("output" in event) {
-    span.setAttribute("gen_ai.tool.call.result", JSON.stringify(event.output));
+  if (event.output !== undefined && event.output !== null) {
+    span.setAttribute("gen_ai.tool.call.result", event.output);
   }
 }
 
@@ -233,11 +217,8 @@ export class RunTracing {
     if (this.#tracesWorkflow || !this.#captures(this.#span)) {
       return;
     }
-    const { instructions, tools } = journaledAgent(entry);
-    this.#span.setAttributes({
-      "gen_ai.system_instructions": instructions,
-      "gen_ai.tool.definitions": JSON.stringify(tools),
-    });
+    const { instructions } = journaledAgent(entry);
+    this.#span.setAttribute("gen_ai.system_instructions", [{ type: "text", content: instructions }]);
   }
 
   modelCalled(effect: ModelCall): void {
@@ -254,13 +235,14 @@ export class RunTracing {
       },
       this.#children,
     );
-    if (this.#captures(span)) {
-      span.setAttribute("gen_ai.input.messages", withoutReasoningCiphertext(effect.request));
-    }
+    this.#models.set(effect.seq, span);
     if (effect.http.stream === true) {
       span.setAttribute(STREAM_ATTRIBUTE, true);
     }
-    this.#models.set(effect.seq, span);
+    if (this.#captures(span)) {
+      captureArray(span, "gen_ai.input.messages", effect.gen_ai_input, "model_call.gen_ai_input");
+      captureArray(span, "gen_ai.tool.definitions", effect.gen_ai_tools, "model_call.gen_ai_tools");
+    }
   }
 
   toolCalled(effect: ToolCall): void {
@@ -272,7 +254,7 @@ export class RunTracing {
       span.setAttribute(MEMORY_NAMESPACE_ATTRIBUTE, effect.memory.namespace);
     }
     if (this.#captures(span)) {
-      span.setAttribute("gen_ai.tool.call.arguments", JSON.stringify(effect.arguments));
+      span.setAttribute("gen_ai.tool.call.arguments", effect.arguments);
     }
     this.#tools.set(effect.seq, { span, timedOut: false });
   }
@@ -432,8 +414,8 @@ export class RunTracing {
     recordUsage(span, event.usage);
     if (failureClass !== undefined) {
       markError(span, failureClass);
-    } else if (this.#captures(span) && "content" in event) {
-      span.setAttribute("gen_ai.output.messages", withoutReasoningCiphertext(JSON.stringify(event.content)));
+    } else if (this.#captures(span)) {
+      captureArray(span, "gen_ai.output.messages", event.gen_ai_output, "model_responded.gen_ai_output");
     }
     span.end();
   }

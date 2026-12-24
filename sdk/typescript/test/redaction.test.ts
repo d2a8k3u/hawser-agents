@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { inspect } from "node:util";
 
 import type { Attributes } from "@opentelemetry/api";
-import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 
 import { Agent, type AgentOptions } from "../src/agent.ts";
 import type { JsonObject } from "../src/core.ts";
@@ -34,7 +34,15 @@ import { logCapture, spanCapture, spanText } from "./telemetry.ts";
 const MODEL = "gpt-5.5";
 const RESPONSES_MODEL = "gpt-6.2-sol";
 const REASONING_CIPHER = "enc-cipher-7f2a";
-const ENCRYPTED_VALUE = '"[encrypted]"';
+const ENCRYPTED_PLACEHOLDER = "[encrypted]";
+const CONTENT_ATTRIBUTES: readonly string[] = [
+  "gen_ai.system_instructions",
+  "gen_ai.tool.definitions",
+  "gen_ai.input.messages",
+  "gen_ai.output.messages",
+  "gen_ai.tool.call.arguments",
+  "gen_ai.tool.call.result",
+];
 const SECRET_NAME = "canary";
 const SECRET = 'cnry"qx7z\\kwvt';
 const SECRET_FRAGMENTS = ["cnry", "qx7z", "kwvt"];
@@ -330,7 +338,7 @@ test("capture content redacted", async (t) => {
   const [execution] = spans.filter((span) => span.name.startsWith("execute_tool"));
   const carriers = [
     ["gen_ai.system_instructions", invoke],
-    ["gen_ai.tool.definitions", invoke],
+    ["gen_ai.tool.definitions", chats[0]],
     ["gen_ai.input.messages", chats[0]],
     ["gen_ai.output.messages", chats.at(-1)],
     ["gen_ai.tool.call.arguments", execution],
@@ -338,7 +346,10 @@ test("capture content redacted", async (t) => {
   ] as const;
   assert.equal(result.status, "completed");
   assert.deepEqual(
-    carriers.map(([attribute, span]) => [attribute, String(span?.attributes[attribute]).includes(PLACEHOLDER)]),
+    carriers.map(([attribute, span]) => [
+      attribute,
+      JSON.stringify(span?.attributes[attribute] ?? null).includes(PLACEHOLDER),
+    ]),
     carriers.map(([attribute]) => [attribute, true]),
   );
   assert.deepEqual(
@@ -425,52 +436,34 @@ function chatAttributes(run: TracedRun): Attributes[] {
   return run.spans.filter((span) => span.name.startsWith("chat")).map((span) => span.attributes);
 }
 
-test("capture masks reasoning ciphertext", async (t) => {
+test("reasoning ciphertext absent from spans", async (t) => {
   const run = await tracedRun(t, RESPONSES_MODEL, REASONING_TOOL_TASK, true);
 
   const [firstChat, secondChat] = chatAttributes(run);
   assert.deepEqual(
-    run.spans.filter((span) => spanText(span).includes(REASONING_CIPHER)).map((span) => span.name),
-    [],
+    [firstChat, secondChat].map((chat) => ["gen_ai.output.messages", "gen_ai.input.messages"].map((name) => name in chat)),
+    [
+      [true, true],
+      [true, true],
+    ],
   );
   assert.deepEqual(
-    [firstChat["gen_ai.output.messages"], secondChat["gen_ai.input.messages"]].map((text) =>
-      String(text).includes(ENCRYPTED_VALUE),
-    ),
-    [true, true],
+    run.spans
+      .filter((span) => spanText(span).includes(REASONING_CIPHER) || spanText(span).includes(ENCRYPTED_PLACEHOLDER))
+      .map((span) => span.name),
+    [],
   );
   assert.ok(run.requestBodies[1].includes(REASONING_CIPHER));
 });
 
-test("capture without reasoning unchanged", async (t) => {
-  const run = await tracedRun(
-    t,
-    MODEL,
-    [
-      openaiReply({ calls: [{ name: "lookup_orders", arguments: { customer: "c-1" } }] }),
-      openaiReply({ text: "Two." }),
-    ],
-    true,
-  );
-
-  const replies = ofType(run.entries, "model_responded");
-  assert.deepEqual(
-    chatAttributes(run).map((chat) => [chat["gen_ai.input.messages"], chat["gen_ai.output.messages"]]),
-    run.requestBodies.map((body, index) => [
-      body,
-      JSON.stringify((replies[index].response as JsonObject).content),
-    ]),
-  );
-});
-
-test("capture off records no reasoning", async (t) => {
+test("capture off records no content", async (t) => {
   const run = await tracedRun(t, RESPONSES_MODEL, REASONING_TOOL_TASK, false);
 
   assert.deepEqual(
-    chatAttributes(run).map((chat) =>
-      ["gen_ai.input.messages", "gen_ai.output.messages"].filter((attribute) => attribute in chat),
-    ),
-    [[], []],
+    run.spans
+      .filter((span) => CONTENT_ATTRIBUTES.some((attribute) => attribute in span.attributes))
+      .map((span) => span.name),
+    [],
   );
 });
 

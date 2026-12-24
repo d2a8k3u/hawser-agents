@@ -13,6 +13,8 @@ export type ModelCall = {
   readonly request: string;
   readonly attempt: number;
   readonly delay_ms?: number;
+  readonly gen_ai_input?: unknown;
+  readonly gen_ai_tools?: unknown;
   readonly http: { readonly headers: Readonly<Record<string, string>>; readonly path: string; readonly stream?: boolean };
   readonly model: string;
   readonly provider: ProviderName;
@@ -103,6 +105,7 @@ export type CoreEvent = {
   readonly delay_ms?: number;
   readonly effect?: number;
   readonly error?: boolean;
+  readonly gen_ai_output?: unknown;
   readonly model?: string;
   readonly pointer?: string;
   readonly reason?: string;
