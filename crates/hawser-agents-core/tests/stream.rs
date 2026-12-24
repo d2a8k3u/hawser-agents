@@ -718,6 +718,23 @@ fn responses_calls(indices: impl Iterator<Item = u64> + Clone) -> Vec<(String, S
     events
 }
 
+fn gemini_calls(indices: impl Iterator<Item = u64>) -> Vec<(String, String)> {
+    let mut events: Vec<(&str, Value)> = indices
+        .map(|index| {
+            let call = json!({"functionCall": {"id": format!("fc_{index}"), "name": "get_weather", "args": {}}});
+            (
+                SSE_MESSAGE,
+                json!({"candidates": [{"content": {"parts": [call], "role": "model"}}]}),
+            )
+        })
+        .collect();
+    events.push((
+        SSE_MESSAGE,
+        json!({"candidates": [{"content": {"parts": [], "role": "model"}, "finishReason": "STOP"}]}),
+    ));
+    sse(&events)
+}
+
 #[test]
 fn index_bounds() {
     for index in [
@@ -746,6 +763,7 @@ fn index_bounds() {
     let distinct_calls = [
         (CHAT, openai_calls(0..MAX_INDEXED_PARTS)),
         (RESPONSES, responses_calls(0..MAX_INDEXED_PARTS)),
+        (GEMINI, gemini_calls(0..MAX_INDEXED_PARTS)),
     ];
     for (codec, events) in distinct_calls {
         let (items, distinct_1024) = decode_items(&codec_entry(codec), &events);
@@ -765,6 +783,7 @@ fn index_bounds() {
     let distinct_1025 = [
         (CHAT, openai_calls(0..=MAX_INDEXED_PARTS)),
         (RESPONSES, responses_calls(0..=MAX_INDEXED_PARTS)),
+        (GEMINI, gemini_calls(0..=MAX_INDEXED_PARTS)),
     ];
     for (codec, events) in distinct_1025 {
         assert_eq!(
@@ -1144,6 +1163,14 @@ fn lifecycle_breaks_drop_the_reply() {
                     chat_started(),
                     chat_finish(),
                     chat_call(0, None, None, Some("{}")),
+                ],
+            ),
+            (
+                "start after end",
+                vec![
+                    chat_started(),
+                    chat_finish(),
+                    chat_call(1, Some("call_b"), Some("get_weather"), Some("")),
                 ],
             ),
         ]
