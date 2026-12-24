@@ -258,24 +258,63 @@ fn http(effect: u64, body: &str) -> Value {
     })
 }
 
+fn failure(effect: u64, class: &str) -> Value {
+    json!({"type": "model_result", "effect": effect, "failure": class, "random": 0})
+}
+
+fn stream_item(item: &Value) -> StreamItem {
+    let index = || u32::try_from(item["index"].as_u64().unwrap()).unwrap();
+    let text = |key: &str| item[key].as_str().unwrap().to_owned();
+    match item["type"].as_str().unwrap() {
+        "text_delta" => StreamItem::Text(text("text")),
+        "tool_call_start" => StreamItem::ToolCallStart {
+            index: index(),
+            call_id: text("call_id"),
+            name: text("name"),
+        },
+        "tool_call_delta" => StreamItem::ToolCallDelta {
+            index: index(),
+            arguments: text("arguments"),
+        },
+        "tool_call_end" => StreamItem::ToolCallEnd { index: index() },
+        other => panic!("unknown stream item type {other}: {item}"),
+    }
+}
+
+fn doc_items(ok: &Value) -> Vec<StreamItem> {
+    assert!(ok.get("delta").is_none(), "{ok}");
+    let Some(items) = ok.get("stream") else {
+        return Vec::new();
+    };
+    let items = items.as_array().unwrap();
+    assert!(!items.is_empty(), "{ok}");
+    items.iter().map(stream_item).collect()
+}
+
 struct Streamed {
     journal: Vec<String>,
-    deltas: Vec<String>,
+    docs: Vec<Vec<StreamItem>>,
     last: Value,
 }
 
+impl Streamed {
+    fn items(&self) -> Vec<StreamItem> {
+        self.docs.concat()
+    }
+}
+
 fn stream_reply(run: &mut Run, effect: u64, batches: &[&[(String, String)]]) -> Streamed {
-    let mut deltas = Vec::new();
+    let mut docs = Vec::new();
     for batch in batches {
         let ok = send(run, &model_stream(effect, batch));
         assert_eq!(entry_texts(&ok), Vec::<String>::new(), "{ok}");
-        deltas.push(ok["delta"].as_str().unwrap().to_owned());
+        docs.push(doc_items(&ok));
     }
     let last = send(run, &stream_end(effect, OK));
-    deltas.push(last["delta"].as_str().unwrap().to_owned());
+    docs.push(doc_items(&last));
     Streamed {
         journal: entry_texts(&last),
-        deltas,
+        docs,
         last,
     }
 }
@@ -360,34 +399,68 @@ fn json_value(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
+type CallView = (String, String, Value);
+
+fn reply_calls(decoded: &Decoded) -> Vec<CallView> {
+    let Decoded::Reply(reply) = decoded else {
+        panic!("expected a reply, got {decoded:?}");
+    };
+    reply
+        .parts
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Some((id.clone(), name.clone(), json_value(arguments.as_str()))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ended_calls(items: &[StreamItem]) -> Vec<CallView> {
+    let calls = streamed_calls(items);
+    assert!(calls.iter().all(|call| call.ended), "{items:?}");
+    calls
+        .into_iter()
+        .map(|call| (call.call_id, call.name, json_value(&call.arguments)))
+        .collect()
+}
+
 #[test]
 fn stream_items_per_codec() {
     for (codec, name) in TOOL_CALL_STREAMS {
         let fixture = fixture(name);
         let (items, decoded) = decode_items(&codec_entry(codec), &fixture.events);
-        let Decoded::Reply(reply) = &decoded else {
-            panic!("{name}: expected a reply, got {decoded:?}");
-        };
-        let expected: Vec<(String, String, Value)> = reply
-            .parts
-            .iter()
-            .filter_map(|piece| match piece {
-                Piece::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                } => Some((id.clone(), name.clone(), json_value(arguments.as_str()))),
-                _ => None,
-            })
-            .collect();
-        let calls = streamed_calls(&items);
-        assert!(calls.iter().all(|call| call.ended), "{name}: {items:?}");
-        let streamed: Vec<(String, String, Value)> = calls
-            .into_iter()
-            .map(|call| (call.call_id, call.name, json_value(&call.arguments)))
-            .collect();
+        let expected = reply_calls(&decoded);
         assert_eq!(expected.len(), 2, "{name}");
-        assert_eq!(streamed, expected, "{name}");
+        assert_eq!(ended_calls(&items), expected, "{name}");
+        assert_eq!(joined_text(&items), reply_text(&decoded), "{name}");
+    }
+}
+
+#[test]
+fn run_streams_tool_call_items() {
+    let streams = [
+        (CHAT, OPENAI_MODEL, "openai-stream-tool-calls"),
+        (
+            RESPONSES,
+            RESPONSES_MODEL,
+            "openai-responses-stream-tool-calls",
+        ),
+    ];
+    for (codec, model, name) in streams {
+        let fixture = fixture(name);
+        let entry = codec_entry(codec);
+        let decoded = codec::decode(&entry, OK, &BTreeMap::new(), &fixture.twin, NOW_MS);
+        let mut run = Run::new();
+        let effect = model_seq(&send(&mut run, &streamed(model)));
+        let batches: Vec<&[(String, String)]> = fixture.events.chunks(2).collect();
+        let items = stream_reply(&mut run, effect, &batches).items();
+        let expected = reply_calls(&decoded);
+        assert_eq!(expected.len(), 2, "{name}");
+        assert_eq!(ended_calls(&items), expected, "{name}");
         assert_eq!(joined_text(&items), reply_text(&decoded), "{name}");
     }
 }
@@ -905,13 +978,14 @@ fn split_canary_two_events() {
         (SSE_MESSAGE.to_owned(), openai_finish("stop").to_string()),
     ];
     let reply = stream_reply(&mut run, effect, &[&first, &second]);
-    for delta in &reply.deltas {
-        assert!(!delta.contains(CANARY), "{delta}");
+    for doc in &reply.docs {
+        let text = joined_text(doc);
+        assert!(!text.contains(CANARY), "{text}");
     }
     assert!(reply.journal.iter().all(|entry| !entry.contains(CANARY)));
     let output = reply.last["result"]["output"].as_str().unwrap();
     assert_eq!(output, "say [REDACTED:plain] and canary");
-    assert_eq!(reply.deltas.concat(), output);
+    assert_eq!(joined_text(&reply.items()), output);
 }
 
 #[test]
@@ -925,11 +999,11 @@ fn drop_discards_partial() {
         openai_text_chunk("draft"),
     ];
     let streamed_partial = send(&mut run, &model_stream(first_call, &partial));
-    assert_eq!(streamed_partial["delta"], "Partial draft");
-    let dropped = send(
-        &mut run,
-        &json!({"type": "model_result", "effect": first_call, "failure": "connection", "random": 0}),
+    assert_eq!(
+        doc_items(&streamed_partial),
+        vec![StreamItem::Text("Partial draft".to_owned())]
     );
+    let dropped = send(&mut run, &failure(first_call, "connection"));
     let retry = model_effect(&dropped);
     assert_eq!(retry["attempt"], 1, "{dropped}");
     let text = fixture("openai-stream-text");
@@ -1422,4 +1496,229 @@ fn responses_reasoning_and_unknown_events_emit_nothing() {
         ),
         "{reply:?}"
     );
+}
+
+const SLASHED_SECRET: &str = "tok/7f3a9c-call";
+const QUOTED_SECRET: &str = "can\"ary\\esc\n51b";
+const SLASHED_PLACEHOLDER: &str = "[REDACTED:slashed]";
+const ARGUMENT_PLACEHOLDER: &str = "[REDACTED:]";
+
+fn secret_session() -> Value {
+    json!({
+        "secrets": {"user": {"slashed": SLASHED_SECRET, "quoted": QUOTED_SECRET}},
+        "stream": true,
+    })
+}
+
+fn start_with_secrets(run: &mut Run) -> u64 {
+    model_seq(&send(run, &start(OPENAI_MODEL, secret_session())))
+}
+
+fn held_call(index: u64, call_id: &str) -> (String, String) {
+    chat_call(
+        index,
+        Some(call_id),
+        Some("get_weather"),
+        Some(r#"{"k":"tok/7f"#),
+    )
+}
+
+#[test]
+fn streamed_call_parts_are_redacted() {
+    let events = [
+        chat_call(0, Some("tok/7f"), Some("get_tok/7"), None),
+        chat_call(0, Some("3a9c-call"), Some("f3a9c-call"), None),
+        chat_call(0, None, None, Some(r#"{"plain":"tok/7f"#)),
+        chat_call(0, None, None, Some(r#"3a9c-call","solidus":"tok\/7f"#)),
+        chat_call(0, None, None, Some(r#"3a9c-call","unicode":"\u00"#)),
+        chat_call(
+            0,
+            None,
+            None,
+            Some(r#"74ok/7f3a9c-call","quoted":"can\"ar"#),
+        ),
+        chat_call(0, None, None, Some(r#"y\\esc\n51b"}"#)),
+        chat_finish(),
+    ];
+    let mut run = Run::new();
+    let effect = start_with_secrets(&mut run);
+    let batches: Vec<&[(String, String)]> = events.chunks(1).collect();
+    let items = stream_reply(&mut run, effect, &batches).items();
+    assert_eq!(
+        ended_calls(&items),
+        vec![(
+            SLASHED_PLACEHOLDER.to_owned(),
+            format!("get_{SLASHED_PLACEHOLDER}"),
+            json!({
+                "plain": ARGUMENT_PLACEHOLDER,
+                "solidus": ARGUMENT_PLACEHOLDER,
+                "unicode": ARGUMENT_PLACEHOLDER,
+                "quoted": ARGUMENT_PLACEHOLDER,
+            }),
+        )]
+    );
+}
+
+#[test]
+fn stream_end_tail_closes_open_calls() {
+    let mut run = Run::new();
+    let effect = start_with_secrets(&mut run);
+    let batch = [
+        openai_text_chunk("say tok/7"),
+        held_call(0, "call_a"),
+        held_call(1, "call_b"),
+    ];
+    let streamed = send(&mut run, &model_stream(effect, &batch));
+    assert_eq!(
+        streamed["stream"],
+        json!([
+            {"type": "text_delta", "text": "say "},
+            {"type": "tool_call_start", "index": 0, "call_id": "call_a", "name": "get_weather"},
+            {"type": "tool_call_delta", "index": 0, "arguments": r#"{"k":""#},
+            {"type": "tool_call_start", "index": 1, "call_id": "call_b", "name": "get_weather"},
+            {"type": "tool_call_delta", "index": 1, "arguments": r#"{"k":""#},
+        ]),
+        "{streamed}"
+    );
+    let ended = send(&mut run, &stream_end(effect, OK));
+    assert_eq!(
+        ended["stream"],
+        json!([
+            {"type": "text_delta", "text": "tok/7"},
+            {"type": "tool_call_delta", "index": 0, "arguments": "tok/7f"},
+            {"type": "tool_call_end", "index": 0},
+            {"type": "tool_call_delta", "index": 1, "arguments": "tok/7f"},
+            {"type": "tool_call_end", "index": 1},
+        ]),
+        "{ended}"
+    );
+}
+
+#[test]
+fn failure_mid_stream_closes_open_calls() {
+    type Ending = fn(u64) -> Value;
+    let endings: [(&str, Ending); 2] = [
+        ("timeout", |effect| failure(effect, "timeout")),
+        ("close", |_| json!({"type": "close"})),
+    ];
+    for (label, ending) in endings {
+        let mut run = Run::new();
+        let effect = start_with_secrets(&mut run);
+        send(&mut run, &model_stream(effect, &[held_call(0, "call_a")]));
+        let ended = send(&mut run, &ending(effect));
+        assert_eq!(
+            ended["stream"],
+            json!([
+                {"type": "tool_call_delta", "index": 0, "arguments": "tok/7f"},
+                {"type": "tool_call_end", "index": 0},
+            ]),
+            "{label}: {ended}"
+        );
+    }
+}
+
+#[test]
+fn lifecycle_break_mid_stream_fails_without_panic() {
+    let mut run = Run::new();
+    let effect = model_seq(&send(&mut run, &streamed(OPENAI_MODEL)));
+    let start_twice = [
+        chat_call(0, Some("call_a"), Some("get_weather"), Some("")),
+        chat_call(0, Some("call_b"), None, None),
+    ];
+    send(&mut run, &model_stream(effect, &start_twice));
+    let failed = send(&mut run, &stream_end(effect, OK));
+    let entry: Value = serde_json::from_str(&entry_texts(&failed)[0]).unwrap();
+    assert_eq!(
+        (&entry["type"], &entry["class"]),
+        (&json!("model_failed"), &json!("invalid_response")),
+        "{failed}"
+    );
+    assert_eq!(
+        doc_items(&failed),
+        vec![StreamItem::ToolCallEnd { index: 0 }]
+    );
+    let continued = send(&mut run, &json!({"type": "continue"}));
+    let text = fixture("openai-stream-text");
+    let reply = stream_reply(&mut run, model_seq(&continued), &[&text.events]);
+    assert_eq!(reply.last["result"]["output"], "Hello! How can I help?");
+}
+
+#[test]
+fn retry_attempt_starts_with_no_open_calls() {
+    let mut run = Run::new();
+    let effect = model_seq(&send(&mut run, &streamed(OPENAI_MODEL)));
+    let opened = [chat_call(0, Some("call_a"), Some("get_weather"), Some("{"))];
+    send(&mut run, &model_stream(effect, &opened));
+    let retried = send(&mut run, &failure(effect, "connection"));
+    let retry_call = [
+        chat_call(0, Some("call_b"), Some("get_weather"), Some("{}")),
+        chat_finish(),
+    ];
+    let reply = stream_reply(&mut run, model_seq(&retried), &[&retry_call]);
+    assert_eq!(
+        reply.docs[0].first(),
+        Some(&StreamItem::ToolCallStart {
+            index: 0,
+            call_id: "call_b".to_owned(),
+            name: "get_weather".to_owned(),
+        })
+    );
+    assert_eq!(
+        ended_calls(&reply.items()),
+        vec![("call_b".to_owned(), "get_weather".to_owned(), json!({}))]
+    );
+}
+
+#[test]
+fn one_doc_per_sse_batch() {
+    const CALLS: u64 = 4;
+    const ARGUMENT_LETTERS: usize = 28;
+    const TEXT_CHUNK: &str = "word ";
+    let mut calls = Vec::new();
+    for index in 0..CALLS {
+        let call_id = format!("call_{index}");
+        calls.push(chat_call(
+            index,
+            Some(&call_id),
+            Some("get_weather"),
+            Some(r#"{"city":""#),
+        ));
+        calls.extend((0..ARGUMENT_LETTERS).map(|_| chat_call(index, None, None, Some("o"))));
+        calls.push(chat_call(index, None, None, Some(r#""}"#)));
+    }
+    let text_chunks = MAX_BATCH_EVENTS - calls.len() - 1;
+    let mut batch: Vec<(String, String)> =
+        std::iter::repeat_n(openai_text_chunk(TEXT_CHUNK), text_chunks).collect();
+    batch.extend(calls);
+    batch.push(chat_finish());
+    assert_eq!(batch.len(), MAX_BATCH_EVENTS);
+
+    let mut run = Run::new();
+    let effect = model_seq(&send(&mut run, &streamed(OPENAI_MODEL)));
+    let items = doc_items(&send(&mut run, &model_stream(effect, &batch)));
+
+    assert!(
+        items.len() <= batch.len() + 2 * CALLS as usize,
+        "{}",
+        items.len()
+    );
+    assert_eq!(items[0], StreamItem::Text(TEXT_CHUNK.repeat(text_chunks)));
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| matches!(item, StreamItem::Text(_)))
+            .count(),
+        1
+    );
+    let city = "o".repeat(ARGUMENT_LETTERS);
+    let expected: Vec<CallView> = (0..CALLS)
+        .map(|index| {
+            (
+                format!("call_{index}"),
+                "get_weather".to_owned(),
+                json!({"city": city}),
+            )
+        })
+        .collect();
+    assert_eq!(ended_calls(&items), expected);
 }

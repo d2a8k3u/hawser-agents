@@ -20,10 +20,10 @@ use crate::protocol::{
     self, Agent, AgentStart, Approval, ChildOutcome, ChildResult, ChildStatus, Close, CoreError,
     ErrorKind, Input, JOURNAL_V1, MemoryOp, Mode, ModelFailure, ModelHttp, ModelResult,
     ModelStream, ModelStreamEnd, Path, RedactionFailed, Route, SeedTurn, Session, Spent, Start,
-    StartBody, ToolOutcome, ToolResult, ToolSpec, input_type, invalid_input, not_outstanding,
-    require_v1, unexpected,
+    StartBody, StreamEvent, ToolOutcome, ToolResult, ToolSpec, input_type, invalid_input,
+    not_outstanding, require_v1, unexpected,
 };
-use crate::redact::{self, Pointer, Secrets, StreamRedactor};
+use crate::redact::{self, JsonStreamRedactor, Pointer, Secrets, StreamRedactor};
 use crate::runtime::{ChainEntry, Runtime, check_depth};
 use crate::step::{CHILD_RUN, Step, StepBuilder, ToolEffect, effect_key};
 use crate::tool_check::{INVALID_TOOL_ARGUMENTS, ToolCheck, Verdict, tool_verdict};
@@ -164,7 +164,92 @@ impl FailureReport {
 
 struct Streaming {
     decoder: StreamDecoder,
-    redactor: StreamRedactor,
+    text: StreamRedactor,
+    calls: BTreeMap<u32, JsonStreamRedactor>,
+}
+
+impl Streaming {
+    fn new(entry: &ChainEntry) -> Streaming {
+        Streaming {
+            decoder: StreamDecoder::new(entry),
+            text: StreamRedactor::default(),
+            calls: BTreeMap::new(),
+        }
+    }
+
+    fn push(&mut self, secrets: &Secrets, events: &[StreamEvent]) -> Vec<StreamItem> {
+        let mut items = Vec::new();
+        for event in events {
+            for item in self.decoder.push(&event.event, &event.data) {
+                self.redact(secrets, item, &mut items);
+            }
+        }
+        items
+    }
+
+    fn redact(&mut self, secrets: &Secrets, item: StreamItem, items: &mut Vec<StreamItem>) {
+        match item {
+            StreamItem::Text(text) => push_text(items, self.text.push(secrets, &text)),
+            StreamItem::ToolCallStart {
+                index,
+                call_id,
+                name,
+            } => {
+                let already_open = self.calls.insert(index, JsonStreamRedactor::default());
+                assert!(
+                    already_open.is_none(),
+                    "stream item tool_call_start for call {index} that is already open"
+                );
+                items.push(StreamItem::ToolCallStart {
+                    index,
+                    call_id: redact::redact_string(secrets, call_id),
+                    name: redact::redact_string(secrets, name),
+                });
+            }
+            StreamItem::ToolCallDelta { index, arguments } => {
+                let call = self.calls.get_mut(&index).unwrap_or_else(|| {
+                    panic!("stream item tool_call_delta for call {index} without an open call")
+                });
+                push_arguments(items, index, call.push(secrets, &arguments));
+            }
+            StreamItem::ToolCallEnd { index } => {
+                let call = self.calls.remove(&index).unwrap_or_else(|| {
+                    panic!("stream item tool_call_end for call {index} without an open call")
+                });
+                close_call(items, index, call.finish(secrets));
+            }
+        }
+    }
+
+    fn tail(self, secrets: &Secrets) -> Vec<StreamItem> {
+        let mut items = Vec::new();
+        push_text(&mut items, self.text.finish(secrets));
+        for (index, call) in self.calls {
+            close_call(&mut items, index, call.finish(secrets));
+        }
+        items
+    }
+}
+
+fn push_text(items: &mut Vec<StreamItem>, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    match items.last_mut() {
+        Some(StreamItem::Text(merged)) => merged.push_str(&text),
+        _ => items.push(StreamItem::Text(text)),
+    }
+}
+
+fn push_arguments(items: &mut Vec<StreamItem>, index: u32, arguments: String) {
+    if !arguments.is_empty() {
+        items.push(StreamItem::ToolCallDelta { index, arguments });
+    }
+}
+
+fn close_call(items: &mut Vec<StreamItem>, index: u32, held_arguments: String) {
+    push_arguments(items, index, held_arguments);
+    items.push(StreamItem::ToolCallEnd { index });
 }
 
 struct Slot {
@@ -202,7 +287,6 @@ pub enum Accepted {
         text: Option<String>,
     },
     Streamed(ModelStream),
-    StreamEnded(Box<Accepted>),
     Continue,
     Close(Close),
     ToolResult {
@@ -329,8 +413,7 @@ pub fn validate(state: &State, input: Input) -> Result<Accepted, CoreError> {
         Input::ModelStreamEnd(end) => {
             let managed = run.expect_streamed_call(end.effect, "stream_end")?;
             let decoded = run.stream_decoded(managed, &end);
-            let accepted = managed.accept(end.effect, end.random, decoded, &run.secrets);
-            Ok(Accepted::StreamEnded(Box::new(accepted)))
+            Ok(managed.accept(end.effect, end.random, decoded, &run.secrets))
         }
         Input::ModelFailure(failed) => {
             run.managed("failure")?;
@@ -411,17 +494,17 @@ pub fn apply(state: &mut State, accepted: Accepted, recorded: Decisions<'_>) -> 
             *state = *resumed;
             step
         }
-        Accepted::Responded(reply) => state.started_mut().respond(reply, recorded),
-        Accepted::Failed { failed, text } => state.started_mut().fail(failed, text, recorded),
+        Accepted::Responded(reply) => state
+            .started_mut()
+            .end_model_call(|run| run.respond(reply, recorded)),
+        Accepted::Failed { failed, text } => state
+            .started_mut()
+            .end_model_call(|run| run.fail(failed, text, recorded)),
         Accepted::Streamed(stream) => state.started_mut().stream(&stream),
-        Accepted::StreamEnded(accepted) => {
-            let tail = state.started_mut().take_stream_tail();
-            let mut step = apply(state, *accepted, recorded);
-            step.delta = Some(tail);
-            step
-        }
         Accepted::Continue => state.started_mut().continue_from_chain_head(recorded),
-        Accepted::Close(close) => state.started_mut().close(close, recorded),
+        Accepted::Close(close) => state
+            .started_mut()
+            .end_model_call(|run| run.close(close, recorded)),
         Accepted::ToolResult { slot, result } => state
             .started_mut()
             .record_tool_result(slot, result, recorded),
@@ -659,7 +742,7 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
         entries,
         events,
         effects,
-        delta: None,
+        stream: Vec::new(),
     };
     Ok((state, step))
 }
@@ -917,35 +1000,30 @@ impl Started {
         };
         let streaming = stream.get_or_insert_with(|| {
             let managed = self.managed.as_deref().expect(RUNTIME_MEMBERS_ONLY);
-            Box::new(Streaming {
-                decoder: StreamDecoder::new(managed.entry()),
-                redactor: StreamRedactor::default(),
-            })
+            Box::new(Streaming::new(managed.entry()))
         });
-        let text: String = input
-            .events
-            .iter()
-            .flat_map(|event| streaming.decoder.push(&event.event, &event.data))
-            .filter_map(|item| match item {
-                StreamItem::Text(text) => Some(text),
-                _ => None,
-            })
-            .collect();
         Step {
             entries: Vec::new(),
             events: Vec::new(),
             effects: Vec::new(),
-            delta: Some(streaming.redactor.push(&self.secrets, &text)),
+            stream: streaming.push(&self.secrets, &input.events),
         }
     }
 
-    fn take_stream_tail(&mut self) -> String {
+    fn end_model_call(&mut self, end: impl FnOnce(&mut Started) -> Step) -> Step {
+        let tail = self.take_stream_tail();
+        let mut step = end(self);
+        step.stream = tail;
+        step
+    }
+
+    fn take_stream_tail(&mut self) -> Vec<StreamItem> {
         let Phase::AwaitingModel { stream, .. } = &mut self.phase else {
-            unreachable!("validate accepts stream_end only while its model call is outstanding");
+            return Vec::new();
         };
-        stream.take().map_or_else(String::new, |streaming| {
-            streaming.redactor.finish(&self.secrets)
-        })
+        stream
+            .take()
+            .map_or_else(Vec::new, |streaming| streaming.tail(&self.secrets))
     }
 
     fn neutral_request(&self) -> String {

@@ -23,6 +23,7 @@ pub mod workflow;
 pub mod yaml;
 
 use canonical::Canonical;
+use codec::stream::StreamItem;
 use journal::Decisions;
 use protocol::{Call, CoreError, Input};
 use run::State;
@@ -118,17 +119,48 @@ fn ok_doc(state: &State, step: &Step, announces_providers: bool) -> String {
     let providers = (managed && announces_providers).then(|| run::providers(state));
     let result = managed.then(|| run::result(state));
     let status = canonical::string(run::status(state).wire_name());
-    let delta = step.delta.as_deref().map(canonical::string);
+    let stream = (!step.stream.is_empty()).then(|| {
+        let items: Vec<Canonical> = step.stream.iter().map(stream_item_json).collect();
+        canonical::array_of(&items)
+    });
     let ok = canonical::sparse_object(&[
-        ("delta", delta.as_ref().map(Canonical::as_str)),
         ("effects", Some(canonical::array_of(&effects).as_str())),
         ("entries", Some(canonical::array_of(&entries).as_str())),
         ("events", events.as_ref().map(Canonical::as_str)),
         ("providers", providers.as_ref().map(Canonical::as_str)),
         ("result", result.as_ref().map(Canonical::as_str)),
         ("status", Some(status.as_str())),
+        ("stream", stream.as_ref().map(Canonical::as_str)),
     ]);
     canonical::object(&[("ok", ok.as_str())]).into()
+}
+
+fn stream_item_json(item: &StreamItem) -> Canonical {
+    match item {
+        StreamItem::Text(text) => canonical::object(&[
+            ("text", canonical::string(text).as_str()),
+            ("type", canonical::string("text_delta").as_str()),
+        ]),
+        StreamItem::ToolCallStart {
+            index,
+            call_id,
+            name,
+        } => canonical::object(&[
+            ("call_id", canonical::string(call_id).as_str()),
+            ("index", &index.to_string()),
+            ("name", canonical::string(name).as_str()),
+            ("type", canonical::string("tool_call_start").as_str()),
+        ]),
+        StreamItem::ToolCallDelta { index, arguments } => canonical::object(&[
+            ("arguments", canonical::string(arguments).as_str()),
+            ("index", &index.to_string()),
+            ("type", canonical::string("tool_call_delta").as_str()),
+        ]),
+        StreamItem::ToolCallEnd { index } => canonical::object(&[
+            ("index", &index.to_string()),
+            ("type", canonical::string("tool_call_end").as_str()),
+        ]),
+    }
 }
 
 #[cfg(test)]
