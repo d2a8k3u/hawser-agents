@@ -97,6 +97,8 @@ export type PostRequest = {
   readonly connectTimeoutMs: number;
 };
 
+export type HttpMethod = "POST" | "DELETE";
+
 type ConnectedEvent = "connect" | "secureConnect";
 
 function replyOrConnectionLost(
@@ -156,11 +158,15 @@ export class HttpPool {
     this.#https = proxiedHttpsAgent(maxSockets, proxyEnv);
   }
 
-  async post(url: URL, request: PostRequest): Promise<IncomingMessage> {
+  post(url: URL, request: PostRequest): Promise<IncomingMessage> {
+    return this.send("POST", url, request);
+  }
+
+  async send(method: HttpMethod, url: URL, request: PostRequest): Promise<IncomingMessage> {
     request.signal.throwIfAborted();
     const encrypted = url.protocol === ENCRYPTED_PROTOCOL;
     const outgoing = (encrypted ? httpsRequest : httpRequest)(url, {
-      method: "POST",
+      method,
       agent: encrypted ? this.#https : this.#http,
       headers: { ...request.headers, "content-length": String(Buffer.byteLength(request.body)) },
       signal: request.signal,

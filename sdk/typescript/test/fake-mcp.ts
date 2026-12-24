@@ -35,7 +35,13 @@ export type Fault =
 
 export type Rejection = { readonly status: number; readonly body: "empty" | "text" | number };
 
+export type ClientPost = "cancel_notice" | "reply" | "session_end";
+
 export type Script = {
+  readonly holdMs?: Readonly<Partial<Record<ClientPost, number>>>;
+  readonly replyStatus?: number;
+  readonly sessionEndStatus?: number;
+  readonly everySecondRefusalDelayMs?: number;
   tools: Message[];
   readonly faults?: Readonly<Record<string, Fault>>;
   readonly dropFirstListing?: boolean;
@@ -63,7 +69,8 @@ export type FakeRecord = {
   readonly result?: unknown;
   readonly error?: unknown;
   readonly headers?: IncomingHttpHeaders;
-  readonly event?: "started" | "closed";
+  readonly verb?: "DELETE";
+  readonly event?: "started" | "closed" | "acknowledged";
   readonly pid?: number;
   readonly env?: readonly string[];
 };
@@ -78,8 +85,13 @@ const TOOLS_LIST = "tools/list";
 const DISCOVER = "server/discover";
 const INITIALIZE = "initialize";
 const INITIALIZED = "notifications/initialized";
+const CANCELLED = "notifications/cancelled";
 export const LEGACY_PROTOCOL_VERSION = "2025-11-25";
 export const SESSION_ID = "fake-session-7d2e";
+const SESSION_HEADER = "mcp-session-id";
+const SESSION_GONE_STATUS = 404;
+const SESSION_ENDED_STATUS = 204;
+const CLIENT_POST_ACCEPTED_STATUS = 202;
 const LEGACY_REJECTION: Rejection = { status: 400, body: -32000 };
 const METHOD_NOT_FOUND = -32601;
 const INTERNAL_ERROR = -32603;
@@ -92,7 +104,7 @@ const DEEP_NESTING_LEVELS = 200;
 const FINITE_SCORE = '"score":0';
 const OVERFLOWING_SCORE = '"score":1e400';
 const TEXT_WITH_LONE_SURROGATE = "a\ud800b";
-const HANG_MS = 30_000;
+export const HANG_MS = 30_000;
 const LOOPBACK_HOST = "127.0.0.1";
 const SILENT_FAULTS: ReadonlySet<Fault> = new Set(["drop", "drop_once", "exit", "hang"]);
 const FIRST_ARRIVAL_FAULTS: ReadonlySet<Fault> = new Set(["drop_once", "header_mismatch_once"]);
@@ -349,10 +361,18 @@ function sendGzipped(response: ServerResponse, message: Message): void {
   response.end(payload);
 }
 
-function sendEventStream(response: ServerResponse, reply: Message): void {
+function clientPostOf(message: Message): ClientPost | undefined {
+  if (message.method === CANCELLED) {
+    return "cancel_notice";
+  }
+  return message.method === undefined && ("result" in message || "error" in message) ? "reply" : undefined;
+}
+
+function sendEventStream(response: ServerResponse, reply: Message, serverRequests: readonly Message[]): void {
   const progress = { jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } };
   const events = Buffer.from(
-    `event: message\r\ndata: ${JSON.stringify(progress)}\r\n\r\n` +
+    serverRequests.map((request) => `event: message\ndata: ${JSON.stringify(request)}\n\n`).join("") +
+      `event: message\r\ndata: ${JSON.stringify(progress)}\r\n\r\n` +
       ": keep-alive\r\n\r\n" +
       `event: message\ndata: ${JSON.stringify(reply)}\n\n`,
   );
@@ -387,6 +407,11 @@ export class FakeMcpHttp {
   readonly records: FakeRecord[] = [];
   readonly #server: Server;
   readonly #isFirstArrival = firstArrivals([]);
+  readonly #liveSessions = new Set<string>();
+  #openedSessions = 0;
+  #refusesRequests = false;
+  #refusals = 0;
+  #held = 0;
   #inFlight = 0;
   #maxConcurrency = 0;
 
@@ -420,6 +445,18 @@ export class FakeMcpHttp {
     return this.#maxConcurrency;
   }
 
+  get held(): number {
+    return this.#held;
+  }
+
+  expireSessions(): void {
+    this.#liveSessions.clear();
+  }
+
+  refuseSessionRequests(): void {
+    this.#refusesRequests = true;
+  }
+
   async close(): Promise<void> {
     if (!this.#server.listening) {
       return;
@@ -429,8 +466,13 @@ export class FakeMcpHttp {
   }
 
   async #serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const message = JSON.parse(await readBody(request)) as Message;
     const headers = request.headers;
+    if (request.method === "DELETE") {
+      this.records.push({ verb: "DELETE", headers });
+      await this.#endSession(response, headers[SESSION_HEADER]);
+      return;
+    }
+    const message = JSON.parse(await readBody(request)) as Message;
     const arrived = recorded(message);
     this.records.push({ ...arrived, headers });
     if (this.script.legacy === true) {
@@ -453,41 +495,85 @@ export class FakeMcpHttp {
         sendJson(response, 400, errorOf(message.id, HEADER_MISMATCH, "Header mismatch"));
         return;
       }
-    } else if (!this.#inSession(message, headers, this.script.legacyVersion)) {
-      send(response, 400, "text/plain", "Bad Request: no valid session");
+    } else {
+      const refusal = this.#sessionRefusal(message, headers, this.script.legacyVersion);
+      if (refusal !== undefined) {
+        this.#refusals += 1;
+        await sleep(this.#refusals % 2 === 0 ? (this.script.everySecondRefusalDelayMs ?? 0) : 0);
+        send(response, refusal, "text/plain", "No valid session");
+        return;
+      }
+    }
+    const clientPost = clientPostOf(message);
+    if (clientPost !== undefined) {
+      const replyStatus = this.script.replyStatus ?? CLIENT_POST_ACCEPTED_STATUS;
+      await this.#acknowledge(response, clientPost, clientPost === "reply" ? replyStatus : CLIENT_POST_ACCEPTED_STATUS);
       return;
     }
     const answered = answer(this.script, message, this.#isFirstArrival(arrived), headers.authorization ?? "");
     if (message.method === INITIALIZE && answered.reply !== undefined) {
-      sendJson(response, 200, answered.reply, this.script.stateless === true ? {} : { "mcp-session-id": this.#sessionId });
+      const stateless = this.script.stateless === true;
+      sendJson(response, 200, answered.reply, stateless ? undefined : { [SESSION_HEADER]: this.#openedSession() });
       return;
     }
     if (message.method !== TOOLS_CALL) {
-      await this.#reply(response, answered);
+      await this.#reply(response, answered, []);
       return;
     }
     this.#inFlight += 1;
     this.#maxConcurrency = Math.max(this.#maxConcurrency, this.#inFlight);
     try {
-      await this.#reply(response, answered);
+      await this.#reply(response, answered, this.script.serverRequests ?? []);
     } finally {
       this.#inFlight -= 1;
     }
   }
 
-  get #sessionId(): string {
-    return this.script.sessionId ?? SESSION_ID;
+  #openedSession(): string {
+    const first = this.script.sessionId ?? SESSION_ID;
+    this.#openedSessions += 1;
+    const sessionId = this.#openedSessions === 1 ? first : `${first}-${this.#openedSessions}`;
+    this.#liveSessions.add(sessionId);
+    return sessionId;
   }
 
-  #inSession(message: Message, headers: IncomingHttpHeaders, version: string): boolean {
+  #sessionRefusal(message: Message, headers: IncomingHttpHeaders, version: string): number | undefined {
     if (message.method === INITIALIZE) {
-      return true;
+      return undefined;
     }
-    const session = this.script.stateless === true ? undefined : this.#sessionId;
-    return headers["mcp-protocol-version"] === version && headers["mcp-session-id"] === session;
+    const sessionId = headers[SESSION_HEADER];
+    const stateless = this.script.stateless === true;
+    if (headers["mcp-protocol-version"] !== version || (typeof sessionId === "string") === stateless) {
+      return 400;
+    }
+    const refused = this.#refusesRequests && "id" in message;
+    const gone = typeof sessionId === "string" && (refused || !this.#liveSessions.has(sessionId));
+    return gone ? SESSION_GONE_STATUS : undefined;
   }
 
-  async #reply(response: ServerResponse, answered: Answer): Promise<void> {
+  async #endSession(response: ServerResponse, sessionId: string | string[] | undefined): Promise<void> {
+    const status = this.script.sessionEndStatus ?? SESSION_ENDED_STATUS;
+    if (status === SESSION_ENDED_STATUS && typeof sessionId === "string") {
+      this.#liveSessions.delete(sessionId);
+    }
+    await this.#acknowledge(response, "session_end", status);
+  }
+
+  async #acknowledge(response: ServerResponse, post: ClientPost, status: number): Promise<void> {
+    const holdMs = this.script.holdMs?.[post] ?? 0;
+    this.#held += 1;
+    try {
+      if (holdMs > 0 && !(await clientStays(response, holdMs))) {
+        return;
+      }
+    } finally {
+      this.#held -= 1;
+    }
+    this.records.push({ event: "acknowledged" });
+    send(response, status, "application/json", "");
+  }
+
+  async #reply(response: ServerResponse, answered: Answer, serverRequests: readonly Message[]): Promise<void> {
     if (answered.fault === "bad_request") {
       send(response, 400, "text/plain", "");
       return;
@@ -512,7 +598,7 @@ export class FakeMcpHttp {
     } else if (answered.fault === "non_finite") {
       send(response, 200, "application/json", JSON.stringify(answered.reply).replace(FINITE_SCORE, OVERFLOWING_SCORE));
     } else if (this.script.sse === true) {
-      sendEventStream(response, answered.reply);
+      sendEventStream(response, answered.reply, serverRequests);
     } else {
       sendJson(response, 200, answered.reply);
     }

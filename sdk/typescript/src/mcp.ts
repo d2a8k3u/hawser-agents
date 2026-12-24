@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { untilAborted } from "./cancel.ts";
 import { callJson, CoreRejected, type JsonObject, type McpRoute } from "./core.ts";
 import { CoreDefect, McpLegacyServer, McpServerUnavailable, StartError } from "./errors.ts";
-import { ConnectFailed, HttpPool, isSendableHeader } from "./http-pool.ts";
+import { ConnectFailed, ConnectionLost, HttpPool, isSendableHeader, type HttpMethod } from "./http-pool.ts";
 import { BodyTooLarge, UNENCODED_REPLY_HEADERS, cappedChunks, isContentEncoded } from "./http-reply.ts";
 import { logWarning, type LogMessage } from "./log.ts";
 import { baseUrlProblem, bearerAuthorization, requireMaxInFlight, requireTimeoutS } from "./providers.ts";
@@ -102,6 +102,10 @@ type EraVerdict = "modern" | "legacy" | typeof FALLBACK | undefined;
 
 type Received = { readonly status: number; readonly reply: Reply | undefined };
 
+type Session = { readonly id: string | undefined; readonly bearer: string | undefined; answered: boolean };
+
+type AnswerServerRequest = (reply: JsonObject) => void;
+
 type Transport = {
   request(
     method: string,
@@ -131,6 +135,16 @@ const SESSION_HEADER = "mcp-session-id";
 const PROTOCOL_VERSION_HEADER = "mcp-protocol-version";
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const BAD_REQUEST = 400;
+const SESSION_GONE_STATUS = 404;
+const SESSION_END_UNSUPPORTED_STATUS = 405;
+const HARMLESS_SESSION_END_STATUSES: ReadonlySet<number> = new Set([
+  SESSION_GONE_STATUS,
+  SESSION_END_UNSUPPORTED_STATUS,
+]);
+const NOTIFY_TIMEOUT_S = 2;
+const MAX_SERVER_REQUESTS_PER_STREAM = 16;
+const MCP_REPLY_FAILED = "mcp_reply_failed";
+const MCP_SESSION_END_FAILED = "mcp_session_end_failed";
 const FALLBACK = "fallback";
 const REQUEST_META: JsonObject = {
   "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
@@ -451,8 +465,27 @@ function legacyHeaders(sessionId: string | undefined): Readonly<Record<string, s
   return sessionId === undefined ? versioned : { ...versioned, [SESSION_HEADER]: sessionId };
 }
 
+function requestHeaders(
+  routeHeaders: Readonly<Record<string, string>>,
+  eraHeaders: Readonly<Record<string, string>>,
+  bearer: string | undefined,
+): Readonly<Record<string, string>> {
+  return {
+    ...routeHeaders,
+    "content-type": "application/json",
+    accept: ACCEPTED_MEDIA_TYPES,
+    ...UNENCODED_REPLY_HEADERS,
+    ...eraHeaders,
+    ...(bearer === undefined ? {} : { authorization: bearerAuthorization(bearer) }),
+  };
+}
+
 function isSuccess(status: number): boolean {
   return status >= FIRST_SUCCESS_STATUS && status < FIRST_STATUS_PAST_SUCCESS;
+}
+
+function endsSession(deleteStatus: number | undefined): boolean {
+  return deleteStatus !== undefined && (isSuccess(deleteStatus) || HARMLESS_SESSION_END_STATUSES.has(deleteStatus));
 }
 
 function isModernError(message: JsonObject): boolean {
@@ -739,7 +772,38 @@ function answersPost(message: JsonObject, id: number): boolean {
   return message.id === id || ((message.id ?? undefined) === undefined && "error" in message);
 }
 
-async function received(response: IncomingMessage, id: number, signal: AbortSignal): Promise<Received> {
+async function streamedReply(
+  response: IncomingMessage,
+  id: number,
+  signal: AbortSignal,
+  answerServerRequest: AnswerServerRequest | undefined,
+): Promise<Reply> {
+  let serverRequests = 0;
+  for await (const payload of eventStreamData(response, signal)) {
+    const parsed = parsedJson(payload);
+    const serverRequestAnswer = serverRequestReply(parsed);
+    if (answerServerRequest !== undefined && serverRequestAnswer !== undefined) {
+      serverRequests += 1;
+      if (serverRequests > MAX_SERVER_REQUESTS_PER_STREAM) {
+        throw new Fault(RESULT_INVALID);
+      }
+      answerServerRequest(serverRequestAnswer);
+      continue;
+    }
+    const message = responseOf(parsed);
+    if (message?.id === id) {
+      return { message, size: payload.byteLength };
+    }
+  }
+  throw new Fault(SERVER_UNAVAILABLE);
+}
+
+async function received(
+  response: IncomingMessage,
+  id: number,
+  signal: AbortSignal,
+  answerServerRequest: AnswerServerRequest | undefined,
+): Promise<Received> {
   const status = response.statusCode ?? 0;
   const succeeded = isSuccess(status);
   if (succeeded && isContentEncoded(response.headers["content-encoding"])) {
@@ -747,13 +811,7 @@ async function received(response: IncomingMessage, id: number, signal: AbortSign
   }
   const mediaType = (response.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
   if (succeeded && mediaType === EVENT_STREAM) {
-    for await (const payload of eventStreamData(response, signal)) {
-      const message = responseIn(payload);
-      if (message?.id === id) {
-        return { status, reply: { message, size: payload.byteLength } };
-      }
-    }
-    throw new Fault(SERVER_UNAVAILABLE);
+    return { status, reply: await streamedReply(response, id, signal, answerServerRequest) };
   }
   const body = await receivedBody(response, signal);
   const message = responseIn(body);
@@ -766,16 +824,19 @@ const MODERN_HEADERS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 export class HttpTransport implements Transport {
+  readonly #name: string;
   readonly #url: URL;
   readonly #pool: HttpPool;
   readonly #connectTimeoutMs: number;
   readonly #closed = new AbortController();
+  readonly #background = new Set<Promise<void>>();
   #era: Era = "unknown";
-  #sessionId: string | undefined;
-  #opening: Promise<void> | undefined;
+  #session: Session | undefined;
+  #opening: Promise<Session> | undefined;
   #nextId = 1;
 
   constructor(server: McpHttp) {
+    this.#name = server.name;
     this.#url = new URL(server.url);
     this.#pool = new HttpPool(server.maxInFlight + LISTING_CONNECTIONS, process.env);
     this.#connectTimeoutMs = Math.ceil(server.connectTimeoutS * MS_PER_S);
@@ -789,12 +850,13 @@ export class HttpTransport implements Transport {
     signal: AbortSignal,
   ): Promise<Reply> {
     signal.throwIfAborted();
+    const held = this.#session;
+    if (held !== undefined) {
+      return this.#requestedIn(await this.#sessionOf(held, bearer, signal), method, params, signal);
+    }
     const era = this.#era;
-    const modern = era !== "legacy";
     const id = this.#takenId();
-    const routeHeaders = modern ? headers : NO_HEADERS;
-    const eraHeaders = modern ? MODERN_HEADERS : legacyHeaders(this.#sessionId);
-    const response = await this.#posted(requestText(id, method, params, modern), routeHeaders, eraHeaders, bearer, signal);
+    const response = await this.#posted(requestText(id, method, params, true), headers, MODERN_HEADERS, bearer, signal);
     const answered = await this.#receivedFrom(response, id, signal);
     if (era === "unknown") {
       await this.#decided(eraVerdict(answered), bearer, signal);
@@ -806,7 +868,12 @@ export class HttpTransport implements Transport {
 
   async close(): Promise<void> {
     this.#closed.abort(new Fault(SERVER_UNAVAILABLE));
-    this.#pool.close();
+    await Promise.allSettled([this.#opening]);
+    try {
+      await Promise.all([...this.#background, this.#sessionEnded(this.#session)]);
+    } finally {
+      this.#pool.close();
+    }
   }
 
   #takenId(): number {
@@ -815,9 +882,14 @@ export class HttpTransport implements Transport {
     return id;
   }
 
-  async #receivedFrom(response: IncomingMessage, id: number, signal: AbortSignal): Promise<Received> {
+  async #receivedFrom(
+    response: IncomingMessage,
+    id: number,
+    signal: AbortSignal,
+    answerServerRequest?: AnswerServerRequest,
+  ): Promise<Received> {
     try {
-      return await received(response, id, signal);
+      return await received(response, id, signal, answerServerRequest);
     } finally {
       response.destroy();
     }
@@ -829,29 +901,129 @@ export class HttpTransport implements Transport {
     } else if (verdict === "legacy") {
       throw new Legacy();
     } else if (verdict === FALLBACK) {
-      await this.#legacyOpened(bearer, signal);
+      await this.#replaced(undefined, bearer, undefined, signal);
       throw new Unsent();
     }
   }
 
-  #legacyOpened(bearer: string | undefined, signal: AbortSignal): Promise<void> {
-    if (this.#era === "legacy") {
-      return Promise.resolve();
+  async #sessionOf(held: Session, bearer: string | undefined, signal: AbortSignal): Promise<Session> {
+    if (held.bearer === bearer) {
+      return held;
     }
-    this.#opening ??= this.#sessionOpened(bearer).finally(() => {
+    const rotated = await this.#replaced(held, bearer, held, signal);
+    if (rotated.bearer !== bearer) {
+      throw new Unsent();
+    }
+    return rotated;
+  }
+
+  async #requestedIn(session: Session, method: string, params: JsonObject, signal: AbortSignal): Promise<Reply> {
+    const id = this.#takenId();
+    const abandon = (): void => this.#inBackground(() => this.#cancelNotified(id, session));
+    signal.addEventListener("abort", abandon, { once: true });
+    const answered = await this.#answeredIn(session, id, requestText(id, method, params, false), signal).finally(() =>
+      signal.removeEventListener("abort", abandon),
+    );
+    if (answered.status === SESSION_GONE_STATUS && session.id !== undefined) {
+      await this.#reopenedAfter(session, signal);
+      throw new Unsent();
+    }
+    const reply = replyOf(answered);
+    session.answered = true;
+    return reply;
+  }
+
+  async #answeredIn(session: Session, id: number, request: string, signal: AbortSignal): Promise<Received> {
+    const response = await this.#posted(request, NO_HEADERS, legacyHeaders(session.id), session.bearer, signal);
+    return this.#receivedFrom(response, id, signal, (reply) =>
+      this.#inBackground(() => this.#serverRequestAnswered(reply, session)),
+    );
+  }
+
+  async #reopenedAfter(expired: Session, signal: AbortSignal): Promise<void> {
+    if (!expired.answered) {
+      throw new Fault(SERVER_UNAVAILABLE);
+    }
+    await this.#replaced(expired, expired.bearer, undefined, signal);
+  }
+
+  #replaced(
+    stale: Session | undefined,
+    bearer: string | undefined,
+    retired: Session | undefined,
+    signal: AbortSignal,
+  ): Promise<Session> {
+    const held = this.#session;
+    if (held !== undefined && held !== stale) {
+      return Promise.resolve(held);
+    }
+    this.#opening ??= this.#sessionOpened(bearer, retired).finally(() => {
       this.#opening = undefined;
     });
     return untilAborted(this.#opening, signal);
   }
 
-  async #sessionOpened(bearer: string | undefined): Promise<void> {
+  async #sessionOpened(bearer: string | undefined, retired: Session | undefined): Promise<Session> {
     const expiry = new Fault(SERVER_UNAVAILABLE);
-    this.#sessionId = await within(HANDSHAKE_TIMEOUT_MS, this.#closed.signal, expiry, async ({ signal }) => {
-      const sessionId = await this.#initialized(bearer, signal);
-      await this.#notified(INITIALIZED, legacyHeaders(sessionId), bearer, signal);
-      return sessionId;
+    const opened = await within(HANDSHAKE_TIMEOUT_MS, this.#closed.signal, expiry, async ({ signal }) => {
+      const id = await this.#initialized(bearer, signal);
+      await this.#notified(INITIALIZED, legacyHeaders(id), bearer, signal);
+      return { id, bearer, answered: false };
     });
+    this.#session = opened;
     this.#era = "legacy";
+    this.#track(this.#sessionEnded(retired));
+    return opened;
+  }
+
+  #inBackground(send: () => Promise<void>): void {
+    if (!this.#closed.signal.aborted) {
+      this.#track(send());
+    }
+  }
+
+  #track(sending: Promise<void>): void {
+    const tracked = sending.finally(() => this.#background.delete(tracked));
+    this.#background.add(tracked);
+  }
+
+  async #cancelNotified(id: number, session: Session): Promise<void> {
+    await this.#delivered("POST", cancellationText(id), session);
+  }
+
+  async #serverRequestAnswered(reply: JsonObject, session: Session): Promise<void> {
+    const status = await this.#delivered("POST", JSON.stringify(reply), session);
+    if (status === undefined || !isSuccess(status)) {
+      logWarning(MCP_REPLY_FAILED, { server: this.#name });
+    }
+  }
+
+  async #sessionEnded(session: Session | undefined): Promise<void> {
+    if (session?.id === undefined) {
+      return;
+    }
+    if (!endsSession(await this.#delivered("DELETE", "", session))) {
+      logWarning(MCP_SESSION_END_FAILED, { server: this.#name });
+    }
+  }
+
+  async #delivered(method: HttpMethod, body: string, session: Session): Promise<number | undefined> {
+    const limit = AbortSignal.timeout(NOTIFY_TIMEOUT_S * MS_PER_S);
+    try {
+      const response = await this.#pool.send(method, this.#url, {
+        headers: requestHeaders(NO_HEADERS, legacyHeaders(session.id), session.bearer),
+        body,
+        signal: limit,
+        connectTimeoutMs: this.#connectTimeoutMs,
+      });
+      response.destroy();
+      return response.statusCode;
+    } catch (error) {
+      if (limit.aborted || error instanceof ConnectionLost) {
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   async #initialized(bearer: string | undefined, signal: AbortSignal): Promise<string | undefined> {
@@ -883,14 +1055,7 @@ export class HttpTransport implements Transport {
   ): Promise<IncomingMessage> {
     try {
       return await this.#pool.post(this.#url, {
-        headers: {
-          ...routeHeaders,
-          "content-type": "application/json",
-          accept: ACCEPTED_MEDIA_TYPES,
-          ...UNENCODED_REPLY_HEADERS,
-          ...eraHeaders,
-          ...(bearer === undefined ? {} : { authorization: bearerAuthorization(bearer) }),
-        },
+        headers: requestHeaders(routeHeaders, eraHeaders, bearer),
         body,
         signal,
         connectTimeoutMs: this.#connectTimeoutMs,
