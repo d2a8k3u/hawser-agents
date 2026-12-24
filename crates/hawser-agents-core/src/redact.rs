@@ -32,7 +32,7 @@ const HEX_DIGIT_BITS: u32 = 4;
 #[derive(Default)]
 pub struct Secrets {
     decoded: Matcher,
-    json_encoded: Option<Matcher>,
+    in_json: Option<Matcher>,
 }
 
 #[derive(Default)]
@@ -61,13 +61,13 @@ struct Rewritten<'t> {
 
 impl Secrets {
     pub fn new(named_values: Vec<(String, String)>) -> Secrets {
-        let json_encoded = named_values
+        let in_json = named_values
             .iter()
             .any(|(_, value)| value.bytes().any(is_json_escaped))
-            .then(|| json_encoded_matcher(&named_values));
+            .then(|| in_json_matcher(&named_values));
         Secrets {
             decoded: Matcher::new(named_values),
-            json_encoded,
+            in_json,
         }
     }
 
@@ -81,7 +81,7 @@ impl Secrets {
     }
 
     fn json_matcher(&self) -> &Matcher {
-        self.json_encoded.as_ref().unwrap_or(&self.decoded)
+        self.in_json.as_ref().unwrap_or(&self.decoded)
     }
 }
 
@@ -89,12 +89,15 @@ fn is_json_escaped(byte: u8) -> bool {
     byte == b'"' || byte == b'\\' || byte < JSON_ESCAPED_BELOW
 }
 
-fn json_encoded_matcher(named_values: &[(String, String)]) -> Matcher {
+fn in_json_matcher(named_values: &[(String, String)]) -> Matcher {
     let unnamed_encoded = named_values
         .iter()
-        .map(|(_, value)| (String::new(), json_string_body(value)))
-        .collect();
-    Matcher::new(unnamed_encoded)
+        .map(|(_, value)| (String::new(), json_string_body(value)));
+    let named_unescaped = named_values
+        .iter()
+        .filter(|(_, value)| value.bytes().any(is_json_escaped))
+        .cloned();
+    Matcher::new(unnamed_encoded.chain(named_unescaped).collect())
 }
 
 fn json_string_body(text: &str) -> String {

@@ -903,11 +903,16 @@ const JSON_STREAM_UNICODE_ARGS: &str = r#"{"a":"\u0073\u006B-live-1234","b":"\u0
 const JSON_STREAM_SOLIDUS_ARGS: &str = r#"{"k":"a\/b-key-55"}"#;
 const JSON_STREAM_INVALID_ESCAPES: &str = r#"{"a":"\x41","b":"\u12G4","c":"\uD800","d":"\uD800\u0041","e":"\uDC00\uD83D","f":"\uD83D\u00","g":"\é"} \"#;
 const JSON_STREAM_INVALID_ESCAPES_NORMALIZED: &str = r#"{"a":"\x41","b":"\u12G4","c":"\uD800","d":"\uD800A","e":"\uDC00\uD83D","f":"\uD83D\u00","g":"\é"} \"#;
-const JSON_STREAM_TEXTS: [&str; 5] = [
+const JSON_STREAM_UNESCAPED_ARGS: &str = r#"{"k":"p"w\d-77"}"#;
+const JSON_STREAM_UNESCAPED_SECRETS: [&str; 3] =
+    ["ab\\cd-1234", JSON_STREAM_ESCAPED, "line-one\nline-two"];
+const JSON_STREAM_UNESCAPED_ONE_IN: usize = 4;
+const JSON_STREAM_TEXTS: [&str; 6] = [
     JSON_STREAM_PLAIN_ARGS,
     JSON_STREAM_ESCAPED_ARGS,
     JSON_STREAM_UNICODE_ARGS,
     JSON_STREAM_SOLIDUS_ARGS,
+    JSON_STREAM_UNESCAPED_ARGS,
     JSON_STREAM_INVALID_ESCAPES,
 ];
 const JSON_STREAM_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -1004,6 +1009,16 @@ fn json_stream_masks_solidus_escaped_secret() {
 }
 
 #[test]
+fn json_stream_masks_secret_written_without_json_escapes() {
+    let streamed = JSON_STREAM_UNESCAPED_SECRETS.map(|secret| {
+        let only_unescaped = secrets(&[("pw", secret)]);
+        json_streamed(&only_unescaped, &[&format!(r#"{{"k":"{secret}"}}"#)])
+    });
+
+    assert_eq!(streamed, [r#"{"k":"[REDACTED:pw]"}"#; 3]);
+}
+
+#[test]
 fn json_stream_passes_invalid_escapes_through() {
     assert_eq!(
         json_streamed(&json_stream_secrets(), &[JSON_STREAM_INVALID_ESCAPES]),
@@ -1094,6 +1109,9 @@ fn unicode_escaped(character: char, uppercase: bool) -> String {
 }
 
 fn written_by_model(secret: &str, random: &mut Lcg) -> String {
+    if random.below(JSON_STREAM_UNESCAPED_ONE_IN) == 0 {
+        return secret.to_owned();
+    }
     secret
         .chars()
         .map(|character| match (random.below(4), character) {
