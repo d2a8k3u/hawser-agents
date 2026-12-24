@@ -96,7 +96,7 @@ pub(super) fn decode_response(model: &str, status: u16, response: Value) -> Deco
                 }
             }
         }
-        STATUS_FAILED => return failed(status, response.error, usage),
+        STATUS_FAILED => return failed(status, response.error.as_ref(), usage),
         _ => return failure(Class::InvalidResponse, status, None, None, usage),
     };
     let Some(parts) = output_parts(model, response.output) else {
@@ -208,15 +208,15 @@ fn encode_tools(tools: &[&ToolSpec]) -> Canonical {
     canonical::array_of(&tools)
 }
 
-fn failed(status: u16, error: Option<WireError>, usage: Option<Usage>) -> Decoded {
-    let code = error.as_ref().and_then(|error| error.code.as_deref());
+pub(super) fn failed(status: u16, error: Option<&WireError>, usage: Option<Usage>) -> Decoded {
+    let code = error.and_then(|error| error.code.as_deref());
     let class = match code {
         Some(SERVER_ERROR_CODE) => Class::ServerError,
         Some(RATE_LIMIT_CODE) => Class::RateLimited,
         Some(code) if REFUSAL_CODES.contains(&code) => Class::Refused,
         _ => Class::Rejected,
     };
-    let text = error.as_ref().and_then(|error| error.message.clone());
+    let text = error.and_then(|error| error.message.clone());
     failure(class, status, code.and_then(sanitize_code), text, usage)
 }
 
@@ -287,7 +287,7 @@ struct WireUsage {
 }
 
 #[derive(Deserialize)]
-struct WireError {
+pub(super) struct WireError {
     code: Option<String>,
     message: Option<String>,
 }

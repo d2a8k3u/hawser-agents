@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use hawser_agents_core::Run;
 use hawser_agents_core::canonical::{self, Canonical};
+use hawser_agents_core::codec::stream::{StreamDecoder, StreamItem};
 use hawser_agents_core::codec::{
     Class, Decoded, Failure, Provider, Reply, RequestView, Stop, Usage, openai_responses,
 };
@@ -395,6 +396,35 @@ fn decode_status_table() {
     ];
     for (body, expected) in cases {
         assert_eq!(decode(OK, &body), expected, "{body}");
+    }
+}
+
+#[test]
+fn stream_error_maps_like_failed() {
+    let long_code = "c".repeat(65);
+    let codes = [
+        Some("server_error"),
+        Some("rate_limit_exceeded"),
+        Some("bio_policy"),
+        Some("misalignment_policy_violation"),
+        Some("invalid_prompt"),
+        Some(long_code.as_str()),
+        None,
+    ];
+    for code in codes {
+        let error = json!({"code": code, "message": "It failed."});
+        let failed = response("failed", json!([]), json!({"error": error, "usage": null}));
+        let event = json!({"type": "error", "code": code, "message": "It failed.", "param": null, "sequence_number": 3});
+        let mut decoder = StreamDecoder::new(&entry());
+        assert_eq!(
+            decoder.push("error", &event.to_string()),
+            Vec::<StreamItem>::new()
+        );
+        assert_eq!(
+            decoder.finish(OK, &BTreeMap::new(), NOW_MS),
+            decode(OK, &failed),
+            "{code:?}"
+        );
     }
 }
 

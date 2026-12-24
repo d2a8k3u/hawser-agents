@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use hawser_agents_core::Run;
-use hawser_agents_core::codec::stream::StreamDecoder;
-use hawser_agents_core::codec::{self, Class, Decoded, Failure, Provider, Reply, Usage};
+use hawser_agents_core::codec::stream::{StreamDecoder, StreamItem};
+use hawser_agents_core::codec::{self, Class, Decoded, Failure, Provider, Reply, Stop, Usage};
 use hawser_agents_core::history::Piece;
 use hawser_agents_core::runtime::{Api, ChainEntry};
 use serde_json::{Value, json};
@@ -20,26 +20,38 @@ const OPENAI_MODEL: &str = "gpt-5.5";
 const ANTHROPIC_MODEL: &str = "claude-haiku-4-5";
 const GEMINI_MODEL: &str = "gemini-3.5-flash";
 const LOCAL_MODEL: &str = "local:llama3";
+const RESPONSES_MODEL: &str = "gpt-6.2-sol";
 const DONE: &str = "[DONE]";
 const SSE_MESSAGE: &str = "message";
+const CHAT: (Provider, Api) = (Provider::OpenAi, Api::ProviderDefault);
+const LOCAL: (Provider, Api) = (Provider::Local, Api::ProviderDefault);
+const ANTHROPIC: (Provider, Api) = (Provider::Anthropic, Api::ProviderDefault);
+const GEMINI: (Provider, Api) = (Provider::Gemini, Api::ProviderDefault);
+const RESPONSES: (Provider, Api) = (Provider::OpenAi, Api::Responses);
 
-const EQUIVALENT_STREAMS: [(Provider, &str, &str); 8] = [
-    (Provider::OpenAi, OPENAI_MODEL, "openai-stream-text"),
-    (Provider::OpenAi, OPENAI_MODEL, "openai-stream-tool-calls"),
+const EQUIVALENT_STREAMS: [((Provider, Api), &str, &str); 10] = [
+    (CHAT, OPENAI_MODEL, "openai-stream-text"),
+    (CHAT, OPENAI_MODEL, "openai-stream-tool-calls"),
+    (ANTHROPIC, ANTHROPIC_MODEL, "anthropic-stream-text"),
+    (ANTHROPIC, ANTHROPIC_MODEL, "anthropic-stream-tool-calls"),
+    (GEMINI, GEMINI_MODEL, "gemini-stream-text"),
+    (GEMINI, GEMINI_MODEL, "gemini-stream-tool-calls"),
+    (LOCAL, LOCAL_MODEL, "local-stream-text"),
+    (LOCAL, LOCAL_MODEL, "local-stream-tool-calls"),
+    (RESPONSES, RESPONSES_MODEL, "openai-responses-stream-text"),
     (
-        Provider::Anthropic,
-        ANTHROPIC_MODEL,
-        "anthropic-stream-text",
+        RESPONSES,
+        RESPONSES_MODEL,
+        "openai-responses-stream-tool-calls",
     ),
-    (
-        Provider::Anthropic,
-        ANTHROPIC_MODEL,
-        "anthropic-stream-tool-calls",
-    ),
-    (Provider::Gemini, GEMINI_MODEL, "gemini-stream-text"),
-    (Provider::Gemini, GEMINI_MODEL, "gemini-stream-tool-calls"),
-    (Provider::Local, LOCAL_MODEL, "local-stream-text"),
-    (Provider::Local, LOCAL_MODEL, "local-stream-tool-calls"),
+];
+
+const TOOL_CALL_STREAMS: [((Provider, Api), &str); 5] = [
+    (CHAT, "openai-stream-tool-calls"),
+    (LOCAL, "local-stream-tool-calls"),
+    (ANTHROPIC, "anthropic-stream-tool-calls"),
+    (GEMINI, "gemini-stream-tool-calls"),
+    (RESPONSES, "openai-responses-stream-tool-calls"),
 ];
 
 struct Fixture {
@@ -71,23 +83,42 @@ fn fixture(name: &str) -> Fixture {
     }
 }
 
-fn entry(provider: Provider) -> ChainEntry {
+fn codec_entry((provider, api): (Provider, Api)) -> ChainEntry {
     ChainEntry {
         model: String::new(),
         provider,
         context_window: 200_000,
         max_output_tokens: 1024,
-        api: Api::ProviderDefault,
+        api,
     }
 }
 
-fn decode_stream(provider: Provider, events: &[(String, String)]) -> (String, Decoded) {
-    let mut decoder = StreamDecoder::new(&entry(provider));
-    let deltas = events
+fn entry(provider: Provider) -> ChainEntry {
+    codec_entry((provider, Api::ProviderDefault))
+}
+
+fn decode_items(entry: &ChainEntry, events: &[(String, String)]) -> (Vec<StreamItem>, Decoded) {
+    let mut decoder = StreamDecoder::new(entry);
+    let items = events
         .iter()
-        .map(|(event, data)| decoder.push(event, data))
+        .flat_map(|(event, data)| decoder.push(event, data))
         .collect();
-    (deltas, decoder.finish(OK, &BTreeMap::new(), NOW_MS))
+    (items, decoder.finish(OK, &BTreeMap::new(), NOW_MS))
+}
+
+fn joined_text(items: &[StreamItem]) -> String {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            StreamItem::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn decode_stream(provider: Provider, events: &[(String, String)]) -> (String, Decoded) {
+    let (items, decoded) = decode_items(&entry(provider), events);
+    (joined_text(&items), decoded)
 }
 
 fn sse(events: &[(&str, Value)]) -> Vec<(String, String)> {
@@ -266,26 +297,98 @@ fn http_journal(model: &str, body: &str) -> Vec<String> {
 
 #[test]
 fn stream_equals_non_stream() {
-    for (provider, model, name) in EQUIVALENT_STREAMS {
+    for (codec, model, name) in EQUIVALENT_STREAMS {
         let fixture = fixture(name);
-        let (deltas, decoded) = decode_stream(provider, &fixture.events);
+        let entry = codec_entry(codec);
+        let (items, decoded) = decode_items(&entry, &fixture.events);
         assert_eq!(
             decoded,
-            codec::decode(
-                &entry(provider),
-                OK,
-                &BTreeMap::new(),
-                &fixture.twin,
-                NOW_MS
-            ),
+            codec::decode(&entry, OK, &BTreeMap::new(), &fixture.twin, NOW_MS),
             "{name}"
         );
-        assert_eq!(deltas, reply_text(&decoded), "{name}");
+        assert_eq!(joined_text(&items), reply_text(&decoded), "{name}");
         assert_eq!(
             streamed_journal(model, &fixture.events),
             http_journal(model, &fixture.twin),
             "{name}"
         );
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct StreamedCall {
+    call_id: String,
+    name: String,
+    arguments: String,
+    ended: bool,
+}
+
+fn streamed_calls(items: &[StreamItem]) -> Vec<StreamedCall> {
+    let mut calls: Vec<StreamedCall> = Vec::new();
+    for item in items {
+        match item {
+            StreamItem::Text(_) => {}
+            StreamItem::ToolCallStart {
+                index,
+                call_id,
+                name,
+            } => {
+                assert_eq!(*index as usize, calls.len(), "{items:?}");
+                calls.push(StreamedCall {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments: String::new(),
+                    ended: false,
+                });
+            }
+            StreamItem::ToolCallDelta { index, arguments } => {
+                let call = &mut calls[*index as usize];
+                assert!(!call.ended, "{items:?}");
+                call.arguments.push_str(arguments);
+            }
+            StreamItem::ToolCallEnd { index } => {
+                let call = &mut calls[*index as usize];
+                assert!(!call.ended, "{items:?}");
+                call.ended = true;
+            }
+        }
+    }
+    calls
+}
+
+fn json_value(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+}
+
+#[test]
+fn stream_items_per_codec() {
+    for (codec, name) in TOOL_CALL_STREAMS {
+        let fixture = fixture(name);
+        let (items, decoded) = decode_items(&codec_entry(codec), &fixture.events);
+        let Decoded::Reply(reply) = &decoded else {
+            panic!("{name}: expected a reply, got {decoded:?}");
+        };
+        let expected: Vec<(String, String, Value)> = reply
+            .parts
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => Some((id.clone(), name.clone(), json_value(arguments.as_str()))),
+                _ => None,
+            })
+            .collect();
+        let calls = streamed_calls(&items);
+        assert!(calls.iter().all(|call| call.ended), "{name}: {items:?}");
+        let streamed: Vec<(String, String, Value)> = calls
+            .into_iter()
+            .map(|call| (call.call_id, call.name, json_value(&call.arguments)))
+            .collect();
+        assert_eq!(expected.len(), 2, "{name}");
+        assert_eq!(streamed, expected, "{name}");
+        assert_eq!(joined_text(&items), reply_text(&decoded), "{name}");
     }
 }
 
@@ -411,7 +514,7 @@ fn anthropic_stream_errors() {
             },
             None => Decoded::Reply(Reply {
                 parts: vec![Piece::Text("Hi".to_owned())],
-                stop: hawser_agents_core::codec::Stop::End,
+                stop: Stop::End,
                 usage: Some(Usage {
                     input_tokens: 9,
                     output_tokens: 2,
@@ -534,6 +637,87 @@ fn openai_calls(indices: impl Iterator<Item = u64>) -> Vec<(String, String)> {
     sse(&events)
 }
 
+fn responses_event(kind: &str, members: Value) -> (String, String) {
+    let mut data = json!({"type": kind, "sequence_number": 1});
+    data.as_object_mut()
+        .unwrap()
+        .extend(members.as_object().unwrap().clone());
+    (kind.to_owned(), data.to_string())
+}
+
+fn responses_function_call(index: u64) -> Value {
+    json!({
+        "arguments": "{}",
+        "call_id": format!("call_{index}"),
+        "id": format!("fc_{index}"),
+        "name": "get_weather",
+        "status": "completed",
+        "type": "function_call",
+    })
+}
+
+fn responses_call_added(index: u64) -> (String, String) {
+    responses_event(
+        "response.output_item.added",
+        json!({"output_index": index, "item": responses_function_call(index)}),
+    )
+}
+
+fn responses_call_delta(index: u64, arguments: &str) -> (String, String) {
+    responses_event(
+        "response.function_call_arguments.delta",
+        json!({"output_index": index, "item_id": format!("fc_{index}"), "delta": arguments}),
+    )
+}
+
+fn responses_call_done(index: u64) -> (String, String) {
+    responses_event(
+        "response.output_item.done",
+        json!({"output_index": index, "item": responses_function_call(index)}),
+    )
+}
+
+fn responses_text_delta(text: &str) -> (String, String) {
+    responses_event(
+        "response.output_text.delta",
+        json!({"output_index": 0, "content_index": 0, "item_id": "msg_1", "delta": text}),
+    )
+}
+
+fn responses_body(status: &str, output: Value, extra: Value) -> Value {
+    let mut response = json!({
+        "id": "resp_1",
+        "object": "response",
+        "status": status,
+        "output": output,
+        "usage": {"input_tokens": 40, "output_tokens": 12},
+    });
+    response
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    response
+}
+
+fn responses_terminal(kind: &str, response: Value) -> (String, String) {
+    responses_event(kind, json!({"response": response}))
+}
+
+fn responses_calls(indices: impl Iterator<Item = u64> + Clone) -> Vec<(String, String)> {
+    let mut events = Vec::new();
+    for index in indices.clone() {
+        events.push(responses_call_added(index));
+        events.push(responses_call_delta(index, "{}"));
+        events.push(responses_call_done(index));
+    }
+    let output: Vec<Value> = indices.map(responses_function_call).collect();
+    events.push(responses_terminal(
+        "response.completed",
+        responses_body("completed", json!(output), json!({})),
+    ));
+    events
+}
+
 #[test]
 fn index_bounds() {
     for index in [
@@ -559,13 +743,36 @@ fn index_bounds() {
         invalid_response()
     );
 
-    let (_, distinct_1024) = decode_stream(Provider::OpenAi, &openai_calls(0..MAX_INDEXED_PARTS));
-    let Decoded::Reply(reply) = &distinct_1024 else {
-        panic!("expected a reply, got {distinct_1024:?}");
-    };
-    assert_eq!(reply.parts.len(), 1024);
-    let (_, distinct_1025) = decode_stream(Provider::OpenAi, &openai_calls(0..=MAX_INDEXED_PARTS));
-    assert_eq!(distinct_1025, invalid_response());
+    let distinct_calls = [
+        (CHAT, openai_calls(0..MAX_INDEXED_PARTS)),
+        (RESPONSES, responses_calls(0..MAX_INDEXED_PARTS)),
+    ];
+    for (codec, events) in distinct_calls {
+        let (items, distinct_1024) = decode_items(&codec_entry(codec), &events);
+        let Decoded::Reply(reply) = &distinct_1024 else {
+            panic!("{codec:?}: expected a reply, got {distinct_1024:?}");
+        };
+        assert_eq!(reply.parts.len(), 1024, "{codec:?}");
+        let calls = streamed_calls(&items);
+        assert_eq!(calls.len(), 1024, "{codec:?}");
+        assert!(calls.iter().all(|call| call.ended), "{codec:?}");
+        assert!(
+            items.len() <= events.len() + 2 * calls.len(),
+            "{codec:?}: {} items",
+            items.len()
+        );
+    }
+    let distinct_1025 = [
+        (CHAT, openai_calls(0..=MAX_INDEXED_PARTS)),
+        (RESPONSES, responses_calls(0..=MAX_INDEXED_PARTS)),
+    ];
+    for (codec, events) in distinct_1025 {
+        assert_eq!(
+            decode_items(&codec_entry(codec), &events).1,
+            invalid_response(),
+            "{codec:?}"
+        );
+    }
 
     let finish = openai_finish("stop").to_string();
     let content_chunk = |content: &str| {
@@ -759,4 +966,433 @@ fn stream_flag_effect_and_body() {
         assert!(request.get("stream").is_none(), "{model}");
         assert!(request.get("stream_options").is_none(), "{model}");
     }
+}
+
+fn stream_failure(
+    class: Class,
+    code: Option<&str>,
+    text: Option<&str>,
+    usage: Option<Usage>,
+) -> Decoded {
+    Decoded::Failure {
+        failure: Failure {
+            class,
+            status: Some(OK),
+            code: code.map(str::to_owned),
+            retry_after_ms: None,
+            usage,
+        },
+        text: text.map(str::to_owned),
+    }
+}
+
+#[test]
+fn responses_stream_terminal_events() {
+    let text_output = json!([{
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "Hi", "annotations": []}],
+    }]);
+    let usage = Some(Usage {
+        input_tokens: 40,
+        output_tokens: 12,
+        estimated: false,
+    });
+    let reply = |stop| {
+        Decoded::Reply(Reply {
+            parts: vec![Piece::Text("Hi".to_owned())],
+            stop,
+            usage,
+        })
+    };
+    let rows = [
+        (
+            Some(responses_terminal(
+                "response.completed",
+                responses_body("completed", text_output.clone(), json!({})),
+            )),
+            reply(Stop::End),
+        ),
+        (
+            Some(responses_terminal(
+                "response.incomplete",
+                responses_body(
+                    "incomplete",
+                    text_output.clone(),
+                    json!({"incomplete_details": {"reason": "max_output_tokens"}}),
+                ),
+            )),
+            reply(Stop::Truncated),
+        ),
+        (
+            Some(responses_terminal(
+                "response.failed",
+                responses_body(
+                    "failed",
+                    json!([]),
+                    json!({"error": {"code": "server_error", "message": "Server broke."}}),
+                ),
+            )),
+            stream_failure(
+                Class::ServerError,
+                Some("server_error"),
+                Some("Server broke."),
+                usage,
+            ),
+        ),
+        (
+            Some(responses_event(
+                "error",
+                json!({"code": "rate_limit_exceeded", "message": "Slow down.", "param": null}),
+            )),
+            stream_failure(
+                Class::RateLimited,
+                Some("rate_limit_exceeded"),
+                Some("Slow down."),
+                None,
+            ),
+        ),
+        (None, stream_failure(Class::Connection, None, None, None)),
+    ];
+    for (terminal, expected) in rows {
+        let mut events = vec![responses_text_delta("Hi")];
+        events.extend(terminal);
+        let (items, decoded) = decode_items(&codec_entry(RESPONSES), &events);
+        assert_eq!(items, vec![StreamItem::Text("Hi".to_owned())], "{events:?}");
+        assert_eq!(decoded, expected, "{events:?}");
+    }
+}
+
+fn chat_call(
+    index: u64,
+    id: Option<&str>,
+    name: Option<&str>,
+    arguments: Option<&str>,
+) -> (String, String) {
+    let mut function = json!({});
+    if let Some(name) = name {
+        function["name"] = json!(name);
+    }
+    if let Some(arguments) = arguments {
+        function["arguments"] = json!(arguments);
+    }
+    let mut call = json!({"index": index, "function": function});
+    if let Some(id) = id {
+        call["id"] = json!(id);
+        call["type"] = json!("function");
+    }
+    let chunk =
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": null}]});
+    (SSE_MESSAGE.to_owned(), chunk.to_string())
+}
+
+fn chat_finish() -> (String, String) {
+    (
+        SSE_MESSAGE.to_owned(),
+        openai_finish("tool_calls").to_string(),
+    )
+}
+
+fn anthropic_event(kind: &str, members: Value) -> (String, String) {
+    let mut data = json!({"type": kind});
+    data.as_object_mut()
+        .unwrap()
+        .extend(members.as_object().unwrap().clone());
+    (kind.to_owned(), data.to_string())
+}
+
+fn anthropic_tool_start(index: u64) -> (String, String) {
+    anthropic_event(
+        "content_block_start",
+        json!({"index": index, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}}}),
+    )
+}
+
+fn anthropic_json_delta(index: u64) -> (String, String) {
+    anthropic_event(
+        "content_block_delta",
+        json!({"index": index, "delta": {"type": "input_json_delta", "partial_json": "{}"}}),
+    )
+}
+
+fn anthropic_stop(index: u64) -> (String, String) {
+    anthropic_event("content_block_stop", json!({"index": index}))
+}
+
+#[test]
+fn lifecycle_breaks_drop_the_reply() {
+    let chat_started = || chat_call(0, Some("call_a"), Some("get_weather"), Some(""));
+    let chat_breaks = || {
+        vec![
+            (
+                "start twice",
+                vec![chat_started(), chat_call(0, Some("call_b"), None, None)],
+            ),
+            (
+                "delta before start",
+                vec![chat_call(0, None, None, Some("{}"))],
+            ),
+            (
+                "end before start",
+                vec![chat_call(0, Some("call_a"), None, None), chat_finish()],
+            ),
+            (
+                "delta after end",
+                vec![
+                    chat_started(),
+                    chat_finish(),
+                    chat_call(0, None, None, Some("{}")),
+                ],
+            ),
+        ]
+    };
+    let chat_probe = vec![openai_text_chunk("after")];
+    let anthropic_breaks = vec![
+        (
+            "start twice",
+            vec![anthropic_tool_start(0), anthropic_tool_start(0)],
+        ),
+        ("delta before start", vec![anthropic_json_delta(0)]),
+        ("end before start", vec![anthropic_stop(0)]),
+        (
+            "delta after end",
+            vec![
+                anthropic_tool_start(0),
+                anthropic_stop(0),
+                anthropic_json_delta(0),
+            ],
+        ),
+        (
+            "end twice",
+            vec![
+                anthropic_tool_start(0),
+                anthropic_stop(0),
+                anthropic_stop(0),
+            ],
+        ),
+    ];
+    let anthropic_probe = vec![
+        anthropic_event(
+            "content_block_start",
+            json!({"index": 9, "content_block": {"type": "text", "text": ""}}),
+        ),
+        anthropic_event(
+            "content_block_delta",
+            json!({"index": 9, "delta": {"type": "text_delta", "text": "after"}}),
+        ),
+    ];
+    let responses_breaks = vec![
+        (
+            "start twice",
+            vec![responses_call_added(0), responses_call_added(0)],
+        ),
+        ("delta before start", vec![responses_call_delta(0, "{}")]),
+        ("end before start", vec![responses_call_done(0)]),
+        (
+            "delta after end",
+            vec![
+                responses_call_added(0),
+                responses_call_done(0),
+                responses_call_delta(0, "{}"),
+            ],
+        ),
+        (
+            "end twice",
+            vec![
+                responses_call_added(0),
+                responses_call_done(0),
+                responses_call_done(0),
+            ],
+        ),
+    ];
+    let responses_probe = vec![
+        responses_text_delta("after"),
+        responses_terminal(
+            "response.completed",
+            responses_body("completed", json!([]), json!({})),
+        ),
+    ];
+    let codecs = [
+        (CHAT, chat_breaks(), chat_probe.clone()),
+        (LOCAL, chat_breaks(), chat_probe),
+        (ANTHROPIC, anthropic_breaks, anthropic_probe),
+        (RESPONSES, responses_breaks, responses_probe),
+    ];
+    for (codec, breaks, probe) in codecs {
+        for (label, events) in breaks {
+            let mut decoder = StreamDecoder::new(&codec_entry(codec));
+            let (breaking, before) = events.split_last().unwrap();
+            for (event, data) in before {
+                decoder.push(event, data);
+            }
+            let after: Vec<StreamItem> = std::iter::once(breaking)
+                .chain(&probe)
+                .flat_map(|(event, data)| decoder.push(event, data))
+                .collect();
+            assert_eq!(after, Vec::new(), "{codec:?} {label}");
+            assert_eq!(
+                decoder.finish(OK, &BTreeMap::new(), NOW_MS),
+                invalid_response(),
+                "{codec:?} {label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chat_start_waits_for_complete_id_and_name() {
+    let oslo = r#"{"city":"Oslo"}"#;
+    let split = [
+        chat_call(0, Some("call_"), Some("get_"), None),
+        chat_call(0, Some("a"), Some("weather"), None),
+        chat_call(0, None, None, Some(oslo)),
+        chat_finish(),
+    ];
+    let (items, decoded) = decode_items(&codec_entry(CHAT), &split);
+    assert_eq!(
+        items,
+        vec![
+            StreamItem::ToolCallStart {
+                index: 0,
+                call_id: "call_a".to_owned(),
+                name: "get_weather".to_owned(),
+            },
+            StreamItem::ToolCallDelta {
+                index: 0,
+                arguments: oslo.to_owned(),
+            },
+            StreamItem::ToolCallEnd { index: 0 },
+        ]
+    );
+    assert!(matches!(decoded, Decoded::Reply(_)), "{decoded:?}");
+
+    let late_name = [
+        chat_call(0, Some("call_a"), Some("get_weather"), Some("")),
+        chat_call(0, None, Some("_v2"), None),
+        chat_finish(),
+    ];
+    assert_eq!(
+        decode_items(&codec_entry(CHAT), &late_name).1,
+        invalid_response()
+    );
+
+    let without_arguments = [
+        chat_call(0, Some("call_a"), Some("get_weather"), None),
+        chat_finish(),
+    ];
+    assert_eq!(
+        decode_items(&codec_entry(CHAT), &without_arguments).0,
+        vec![
+            StreamItem::ToolCallStart {
+                index: 0,
+                call_id: "call_a".to_owned(),
+                name: "get_weather".to_owned(),
+            },
+            StreamItem::ToolCallEnd { index: 0 },
+        ]
+    );
+}
+
+#[test]
+fn gemini_call_part_yields_start_delta_end() {
+    let chunk = |parts: Value| {
+        let chunk = json!({"candidates": [{"content": {"parts": parts, "role": "model"}, "finishReason": "STOP"}]});
+        (SSE_MESSAGE.to_owned(), chunk.to_string())
+    };
+    let two_calls = chunk(json!([
+        {"functionCall": {"id": "fc_oslo", "name": "get_weather", "args": {"city": "Oslo"}}},
+        {"functionCall": {"id": "fc_now", "name": "get_time"}},
+    ]));
+    let (items, _) = decode_items(&codec_entry(GEMINI), &[two_calls]);
+    assert_eq!(
+        items,
+        vec![
+            StreamItem::ToolCallStart {
+                index: 0,
+                call_id: "fc_oslo".to_owned(),
+                name: "get_weather".to_owned(),
+            },
+            StreamItem::ToolCallDelta {
+                index: 0,
+                arguments: r#"{"city":"Oslo"}"#.to_owned(),
+            },
+            StreamItem::ToolCallEnd { index: 0 },
+            StreamItem::ToolCallStart {
+                index: 1,
+                call_id: "fc_now".to_owned(),
+                name: "get_time".to_owned(),
+            },
+            StreamItem::ToolCallDelta {
+                index: 1,
+                arguments: "{}".to_owned(),
+            },
+            StreamItem::ToolCallEnd { index: 1 },
+        ]
+    );
+
+    let missing_id = chunk(json!([{"functionCall": {"name": "get_weather", "args": {}}}]));
+    assert_eq!(
+        decode_items(&codec_entry(GEMINI), &[missing_id]),
+        (Vec::new(), invalid_response())
+    );
+}
+
+#[test]
+fn responses_reasoning_and_unknown_events_emit_nothing() {
+    let reasoning =
+        json!({"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": "enc-rs_1"});
+    let summary = json!({"output_index": 0, "item_id": "rs_1", "summary_index": 0});
+    let with = |extra: Value| {
+        let mut members = summary.clone();
+        members
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        members
+    };
+    let events = vec![
+        responses_event(
+            "response.output_item.added",
+            json!({"output_index": 0, "item": reasoning}),
+        ),
+        responses_event(
+            "response.reasoning_summary_part.added",
+            with(json!({"part": {"type": "summary_text", "text": ""}})),
+        ),
+        responses_event(
+            "response.reasoning_summary_text.delta",
+            with(json!({"delta": "Thinking"})),
+        ),
+        responses_event(
+            "response.reasoning_summary_text.done",
+            with(json!({"text": "Thinking"})),
+        ),
+        responses_event(
+            "response.output_item.done",
+            json!({"output_index": 0, "item": reasoning}),
+        ),
+        responses_event("response.future_event", json!({"payload": {"index": 7}})),
+        (SSE_MESSAGE.to_owned(), DONE.to_owned()),
+        responses_terminal(
+            "response.completed",
+            responses_body("completed", json!([reasoning]), json!({})),
+        ),
+    ];
+    let (items, decoded) = decode_items(&codec_entry(RESPONSES), &events);
+    assert_eq!(items, Vec::new());
+    let Decoded::Reply(reply) = &decoded else {
+        panic!("expected a reply, got {decoded:?}");
+    };
+    assert!(
+        matches!(
+            reply.parts.as_slice(),
+            [Piece::Opaque {
+                provider: Provider::OpenAi,
+                ..
+            }]
+        ),
+        "{reply:?}"
+    );
 }

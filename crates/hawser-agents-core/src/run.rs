@@ -7,7 +7,7 @@ use crate::canonical::{self, Canonical};
 use crate::closing::{
     ALREADY_CLOSING, ALREADY_FINISHED, Closing, ClosingEffect, Stopping, Terminal,
 };
-use crate::codec::stream::StreamDecoder;
+use crate::codec::stream::{StreamDecoder, StreamItem};
 use crate::codec::{
     self, Class, Decoded, Failure, RequestView, Stop, Usage, neutral, sanitize_text,
 };
@@ -925,7 +925,11 @@ impl Started {
         let text: String = input
             .events
             .iter()
-            .map(|event| streaming.decoder.push(&event.event, &event.data))
+            .flat_map(|event| streaming.decoder.push(&event.event, &event.data))
+            .filter_map(|item| match item {
+                StreamItem::Text(text) => Some(text),
+                _ => None,
+            })
             .collect();
         Step {
             entries: Vec::new(),
