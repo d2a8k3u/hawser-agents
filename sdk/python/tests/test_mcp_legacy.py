@@ -998,6 +998,60 @@ def test_third_bearer_evicts_least_recently_used_session() -> None:
 
 
 @pytest.mark.usefixtures("quick_backoff")
+def test_third_bearer_evicts_session_whose_last_request_started_first() -> None:
+    with FakeMcpHttp(LEGACY) as fake:
+
+        async def call_as_third_bearer_after_opener_called_again(
+            servers: McpServers,
+        ) -> list[Record]:
+            await servers.tool_docs(OPENER)
+            await search_call_as(servers, ROTATED_BEARER)
+            await opener_search_call(servers)
+            await search_call_as(servers, THIRD_BEARER)
+            await until(lambda: deletes_of(fake.records))
+            return deletes_of(fake.records)
+
+        ended_before_close = on_servers(
+            McpHttp(SERVER, fake.url), call_as_third_bearer_after_opener_called_again
+        )
+
+    assert [session_and_bearer(delete) for delete in ended_before_close] == [
+        ROTATED_SESSION
+    ]
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_late_expiry_of_replaced_session_keeps_the_reopened_one() -> None:
+    script = replace(
+        LEGACY, tools=[SEARCH_TOOL, text_tool("slow")], faults={"slow": HELD}
+    )
+
+    with FakeMcpHttp(script) as fake:
+
+        async def call_after_held_call_expires_late(
+            servers: McpServers,
+        ) -> McpOutcome:
+            await servers.tool_docs(OPENER)
+            held = asyncio.ensure_future(
+                servers.call(route_to("slow"), ARGUMENTS, TENANT, OPENER)
+            )
+            await until(lambda: requests_of(fake.records, TOOLS_CALL))
+            fake.expire_sessions()
+            await opener_search_call(servers)
+            fake.release_held()
+            await held
+            return await opener_search_call(servers)
+
+        outcome = on_servers(
+            McpHttp(SERVER, fake.url), call_after_held_call_expires_late
+        )
+        opened = requests_of(fake.records, INITIALIZE)
+
+    assert outcome == ECHOED_ARGUMENTS
+    assert len(opened) == 2
+
+
+@pytest.mark.usefixtures("quick_backoff")
 def test_open_for_one_bearer_does_not_block_another() -> None:
     with FakeMcpHttp(replace(LEGACY)) as fake:
 

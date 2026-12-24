@@ -560,6 +560,11 @@ class FakeMcpHttp:
                 answered = answer(
                     fake.script, message, headers.get("authorization", ""), first
                 )
+                if answered.fault == HELD:
+                    fake._held_released.wait(HANG_S)
+                    if fake._is_expired(headers):
+                        self._send(404, "text/plain", b"Not Found")
+                        return
                 self._answer(message, answered)
 
             def _answer(self, message: Message, answered: Answer) -> None:
@@ -605,8 +610,6 @@ class FakeMcpHttp:
                 if answered.fault in HTTP_REJECTIONS and answered.reply is not None:
                     self._send_json(400, answered.reply)
                     return
-                if answered.fault == HELD:
-                    fake._held_released.wait(HANG_S)
                 waited_s = HANG_S if answered.fault == HANG else fake.script.delay_s
                 if not self._client_stays(waited_s):
                     fake._record({"event": "closed"})
