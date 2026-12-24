@@ -193,7 +193,9 @@ def executed_keys(executions: Path) -> list[str]:
     return executions.read_text().splitlines()
 
 
-def recorded_tools(executions: Path, park: Park | None = None) -> tuple[Tool, ...]:
+def recorded_tools(
+    executions: Path, park: Park | None = None, *, at_most_once: bool = False
+) -> tuple[Tool, ...]:
     started = itertools.count()
 
     async def record(context: ToolContext) -> None:
@@ -202,17 +204,17 @@ def recorded_tools(executions: Path, park: Park | None = None) -> tuple[Tool, ..
         if park == Park("tool", next(started)):
             await park_until_released()
 
-    @tool
+    @tool(at_most_once=at_most_once)
     async def get_weather(city: str, context: ToolContext) -> str:
         await record(context)
         return f"18 celsius in {city}"
 
-    @tool
+    @tool(at_most_once=at_most_once)
     async def get_time(city: str, context: ToolContext) -> str:
         await record(context)
         return f"12:00 in {city}"
 
-    @tool(requires_approval=True)
+    @tool(requires_approval=True, at_most_once=at_most_once)
     async def send_report(summary: str, context: ToolContext) -> str:
         await record(context)
         return f"sent: {summary}"

@@ -106,6 +106,7 @@ class Deployment:
     provider_url: str
     executions: Path
     run_id: str
+    at_most_once: bool = False
 
     def command(
         self,
@@ -123,6 +124,7 @@ class Deployment:
             action=action,
             park=park,
             park_after_memory_write=park_after_memory_write,
+            at_most_once=self.at_most_once,
         )
 
 
@@ -567,3 +569,102 @@ def test_two_workers_resuming_one_tree_create_each_child_once(
     assert stored_run_ids(durable_store) == sorted(reference.journals)
     assert final == reference.journals
     assert sorted(executed_keys(deployment.executions)) == sorted(reference.executed)
+
+
+def killed_while_its_first_tool_runs(
+    deployment: Deployment, action: TreeAction, spawn: Spawn
+) -> str:
+    crashing = spawn(deployment.command(action, park=Park("tool", 0)))
+    await_parked(crashing)
+    kill(crashing)
+    [killed_key] = executed_keys(deployment.executions)
+    return killed_key
+
+
+@pytest.mark.parametrize(
+    ("at_most_once", "invocations"),
+    [(True, 1), (False, 2)],
+    ids=["at_most_once", "default"],
+)
+def test_at_most_once_tool_killed_while_running_is_never_run_again(
+    at_most_once: bool,
+    invocations: int,
+    durable_store: StoreLocation,
+    tmp_path: Path,
+    spawn: Spawn,
+) -> None:
+    with FakeProvider((), reply_to=tree_script("as_tool")) as fake:
+        deployment = Deployment(
+            "as_tool",
+            durable_store,
+            fake.url,
+            tmp_path / "executions",
+            uuid.uuid4().hex,
+            at_most_once,
+        )
+        killed_key = killed_while_its_first_tool_runs(deployment, "run", spawn)
+        outcome = report(spawn(deployment.command("resume")))
+
+    assert executed_keys(deployment.executions).count(killed_key) == invocations
+    assert outcome == {
+        "status": "completed",
+        "output": DONE_TEXT,
+        "children": ["completed"],
+    }
+
+
+def test_approved_at_most_once_tool_killed_while_running_is_never_run_again(
+    sqlite_store: StoreLocation, tmp_path: Path, spawn: Spawn
+) -> None:
+    with FakeProvider((), reply_to=tree_script("child_approval")) as fake:
+        deployment = Deployment(
+            "child_approval",
+            sqlite_store,
+            fake.url,
+            tmp_path / "executions",
+            uuid.uuid4().hex,
+            at_most_once=True,
+        )
+        suspended = report(spawn(deployment.command("run")))
+        killed_key = killed_while_its_first_tool_runs(deployment, "approve", spawn)
+        outcome = report(spawn(deployment.command("resume")))
+
+    assert suspended["status"] == "suspended"
+    assert executed_keys(deployment.executions) == [killed_key]
+    assert outcome == {
+        "status": "completed",
+        "output": DONE_TEXT,
+        "children": ["completed"],
+    }
+
+
+def test_two_workers_resuming_an_interrupted_call_run_it_zero_times(
+    durable_store: StoreLocation, tmp_path: Path, spawn: Spawn
+) -> None:
+    with FakeProvider((), reply_to=tree_script("handoff")) as fake:
+        deployment = Deployment(
+            "handoff",
+            durable_store,
+            fake.url,
+            tmp_path / "executions",
+            uuid.uuid4().hex,
+            at_most_once=True,
+        )
+        killed_key = killed_while_its_first_tool_runs(deployment, "run", spawn)
+        workers = [
+            spawn(deployment.command("resume", park=Park("before_claim")))
+            for _ in range(2)
+        ]
+        for worker in workers:
+            await_parked(worker)
+        for worker in workers:
+            release(worker)
+        [lost, won] = sorted((report(worker) for worker in workers), key=len)
+
+    final = stored_journals(
+        durable_store, DEFAULT_TENANT, stored_run_ids(durable_store)
+    )
+    assert lost == LOST_THE_RUN
+    assert (won["status"], won["output"]) == ("completed", DONE_TEXT)
+    assert executed_keys(deployment.executions) == [killed_key]
+    assert journaled_tool_keys(DEFAULT_TENANT, final) == [killed_key]

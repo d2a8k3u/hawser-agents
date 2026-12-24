@@ -93,6 +93,8 @@ def _tool_doc(
     }
     if setting.redact:
         doc["redact"] = list(setting.redact)
+    if setting.at_most_once:
+        doc["at_most_once"] = True
     return doc
 
 

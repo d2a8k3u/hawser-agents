@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import Any, Protocol
 
@@ -19,6 +20,7 @@ from hawser_agents.run.effects import (
     APPROVAL_REQUEST,
     CHILD_RUN,
     CLOSE_CHILD,
+    TOOL_INTERRUPTED,
     ChildEffect,
     ToolCall,
     child_effect,
@@ -56,7 +58,13 @@ from hawser_agents.run.store_calls import StoreCalls
 from hawser_agents.run.tool_effect import call_code_tool
 from hawser_agents.run.tree import Wiring
 from hawser_agents.stream import DocStream
-from hawser_agents.tracing import RUN_FAILURES, RunTracing
+from hawser_agents.tracing import (
+    RUN_FAILURES,
+    LogFields,
+    LogRecord,
+    RunTracing,
+    log_event,
+)
 
 
 class ChildRuns(Protocol):
@@ -287,6 +295,8 @@ class RunLoop:
                 )
             elif effect_type == "tool_call":
                 self._dispatch_tool(tool_call(effect))
+            elif effect_type == TOOL_INTERRUPTED:
+                self._report_interrupted(tool_call(effect))
             elif effect_type == APPROVAL_REQUEST:
                 self._pending.append(pending_approval(effect))
             elif effect_type == CHILD_RUN:
@@ -343,6 +353,15 @@ class RunLoop:
                 )
             )
 
+    def _report_interrupted(self, call: ToolCall) -> None:
+        fields: LogFields = {
+            "run_id": self.run_id,
+            "call_id": call.call_id,
+            "tool": call.tool,
+        }
+        log_event(LogRecord(logging.WARNING, TOOL_INTERRUPTED, fields))
+        self._spawn(_interrupted(call.seq))
+
     def _child_runs(self) -> ChildRuns:
         if self._children is None:
             raise CoreDefect("a read-only replay cannot run children")
@@ -361,6 +380,10 @@ class RunLoop:
         for task in self._running:
             task.cancel()
         await asyncio.gather(*self._running, return_exceptions=True)
+
+
+async def _interrupted(seq: int) -> Completion:
+    return {"type": TOOL_INTERRUPTED, "effect": seq}
 
 
 def _writes_on_resume(replayed: Doc) -> bool:

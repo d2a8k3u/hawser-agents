@@ -145,6 +145,7 @@ class TreeCommand:
     park: Park | None = None
     park_after_memory_write: bool = False
     tenant_run_cap: int | None = None
+    at_most_once: bool = False
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -353,8 +354,12 @@ def build_tree(
     executions: Path,
     park: Park | None,
     memory_port: MemoryPort | None = None,
+    *,
+    at_most_once: bool = False,
 ) -> Tree:
-    get_weather, get_time, send_report = recorded_tools(executions, park)
+    get_weather, get_time, send_report = recorded_tools(
+        executions, park, at_most_once=at_most_once
+    )
     parts = TreeParts(
         store=store,
         providers=deterministic_providers(provider_url, asyncio.sleep),
@@ -401,6 +406,7 @@ async def report_of(command: TreeCommand) -> dict[str, object]:
             executions,
             command.park,
             memory_port,
+            at_most_once=command.at_most_once,
         )
         try:
             result = await act_on_tree(

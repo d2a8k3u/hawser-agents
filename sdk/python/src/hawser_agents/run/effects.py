@@ -17,6 +17,7 @@ APPROVAL_REQUEST = "approval_request"
 CHILD_RUN = "child_run"
 CLOSE_CHILD = "close_child"
 HANDOFF = "handoff"
+TOOL_INTERRUPTED = "tool_interrupted"
 
 
 @dataclass(frozen=True)

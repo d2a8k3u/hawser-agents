@@ -667,6 +667,8 @@ def tool_doc(tool: Tool) -> dict[str, object]:
     }
     if tool.redact:
         doc["redact"] = list(tool.redact)
+    if tool.at_most_once:
+        doc["at_most_once"] = True
     return doc
 
 

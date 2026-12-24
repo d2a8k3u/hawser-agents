@@ -78,6 +78,7 @@ def test_missing_typescript_field_in_mcp_shape_is_reported() -> None:
     ts = {shape: typescript_properties(typescript, "McpToolSettings")}
 
     assert diff_surfaces(py, ts, Exceptions()) == [
+        "McpToolSettings options: at_most_once has no TypeScript counterpart",
         "McpToolSettings options: idempotent has no TypeScript counterpart",
         "McpToolSettings options: redact has no TypeScript counterpart",
     ]
