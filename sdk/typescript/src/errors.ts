@@ -103,6 +103,21 @@ export class ApprovalNotPending extends HawserAgentsError {
   }
 }
 
+export class ApprovalUnauthorized extends HawserAgentsError {
+  static {
+    this.prototype.name = "ApprovalUnauthorized";
+  }
+
+  readonly runId: string;
+  readonly callId: string;
+
+  constructor(runId: string, callId: string) {
+    super(`approval of call '${callId}' in run '${runId}' is not authorized`);
+    this.runId = runId;
+    this.callId = callId;
+  }
+}
+
 export class AgentMismatch extends HawserAgentsError {
   static {
     this.prototype.name = "AgentMismatch";

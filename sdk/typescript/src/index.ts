@@ -1,7 +1,8 @@
 export { Agent, AgentTool } from "./agent.ts";
 export type { AgentFileOptions, AgentOptions, AgentToolOptions, Budgets, ModelSettings } from "./agent.ts";
 export type { Permissions, Retry, Rule, RunOptions } from "./agent.ts";
-export type { CancelOptions, DecisionOptions, DenyOptions, TenantOptions } from "./runs.ts";
+export type { ApprovalAttempt, ApprovalAuthorizer } from "./approvals.ts";
+export type { CancelOptions,DecisionOptions, DenyOptions, TenantOptions } from "./runs.ts";
 export type { ListRunsOptions, PurgeOptions } from "./runs.ts";
 export type { JsonObject } from "./core.ts";
 export { tool } from "./tool.ts";
@@ -29,7 +30,7 @@ export { Workflow, agentStep, branch, forEach, parallel, toolStep, whenCase } fr
 export type { AgentStepOptions, BranchOptions, OnFailure, Step, ToolStepOptions, WhenCase } from "./workflow.ts";
 export type { WhenCaseOptions, WorkflowFileOptions, WorkflowOptions } from "./workflow.ts";
 export { HawserAgentsError, StartError, AgentCycle, InvalidWorkflow, MissingApiKey, RunConflict, RunNotFound } from "./errors.ts";
-export { RunNotDeletable } from "./errors.ts";
+export { ApprovalUnauthorized, RunNotDeletable } from "./errors.ts";
 export { McpServerUnavailable, McpLegacyServer } from "./errors.ts";
 export { ApprovalNotPending, AmbiguousApproval, AgentMismatch, StoreUnavailable, JournalError, CoreDefect } from "./errors.ts";
 export { TenantRunCap, StoreMisconfigured, StoreSchemaOutdated, StoreSchemaNewer } from "./errors.ts";

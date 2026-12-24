@@ -1,6 +1,6 @@
 import type { Context } from "@opentelemetry/api";
 
-import { decide, withActor, type ApprovalDecision } from "./approvals.ts";
+import { authorizeDecision, decide, requirePendingApproval, withActor, type ApprovalDecision } from "./approvals.ts";
 import {
   CHILD_CONFLICT,
   isLinkedTo,
@@ -45,7 +45,15 @@ import type { Bearers, McpServers } from "./mcp.ts";
 import type { RunEndpoints } from "./providers.ts";
 import type { RunResult } from "./result.ts";
 import { childStream, RunLoop, type Claimed, type RunControl } from "./run-loop.ts";
-import { handedOff, pendingApprovals, resultOf, runSnapshot, settled, type Settled } from "./run-result.ts";
+import {
+  handedOff,
+  pendingApproval,
+  pendingApprovals,
+  resultOf,
+  runSnapshot,
+  settled,
+  type Settled,
+} from "./run-result.ts";
 import { StoreCalls } from "./store-calls.ts";
 import {
   checkedPurgeBatch,
@@ -484,6 +492,10 @@ async function decideInTree(
   const scope = treeScope(tenant, sessioned, store);
   const requested = replayNode(scope, requestedNode(scope, sessioned.root, runId, journal), runId, journal);
   const holder = await approvalHolder(scope, requested, decision.callId);
+  const { callId, approved, actor } = decision;
+  const request = pendingApproval(requirePendingApproval(holder.runId, holder.resumed, callId));
+  const attempt = { tenant, runId, holderRunId: holder.runId, request, approved, actor };
+  await authorizeDecision(setup.approvalAuthorizer, attempt, signal);
   if (holder === requested) {
     const decidedHere = await driveReplayed(scope, tracing, holder, decision, { signal });
     if (journal.parent === undefined) {

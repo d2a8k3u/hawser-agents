@@ -8,6 +8,7 @@ import {
   type AgentFileBudgets,
   type AgentFileMemory,
 } from "./agent-file.ts";
+import type { ApprovalAuthorizer } from "./approvals.ts";
 import type { Doc, JsonObject } from "./core.ts";
 import { AgentFileError, CoreDefect } from "./errors.ts";
 import { McpServers, type McpServer } from "./mcp.ts";
@@ -17,7 +18,7 @@ import type { StreamPauses } from "./deadline.ts";
 import type { RunResult } from "./result.ts";
 import type { DocSink, RunControl } from "./run-loop.ts";
 import { startRun } from "./runner.ts";
-import type { RunSetup } from "./tree-wiring.ts";
+import { requireAuthorizer, requireOuterAuthorizer, type RunSetup } from "./tree-wiring.ts";
 import { ownProviders, TreeRuns, type RunOptions } from "./runs.ts";
 import { InMemoryStore } from "./stores/in-memory.ts";
 import {
@@ -86,9 +87,13 @@ export type AgentOptions = {
   permissions?: Permissions;
   secrets?: Readonly<Record<string, string>>;
   mcp?: readonly McpServer[];
+  approvalAuthorizer?: ApprovalAuthorizer;
 };
 
-type AgentFileHostOptions = Pick<AgentOptions, "secrets" | "tracer" | "captureContent" | "toolTimeoutS">;
+type AgentFileHostOptions = Pick<
+  AgentOptions,
+  "secrets" | "tracer" | "captureContent" | "toolTimeoutS" | "approvalAuthorizer"
+>;
 
 export type AgentFileOptions = Pick<AgentOptions, "mcp" | "store" | "providers"> &
   AgentFileHostOptions & { tools?: readonly Tool[]; memories?: readonly Memory[] };
@@ -305,6 +310,7 @@ export class Agent extends TreeRuns {
     memory,
     maxChildren,
     maxHops,
+    approvalAuthorizer,
   }: AgentOptions) {
     handoffs.forEach((target, index) => requireAgentReference(target, `handoffs[${index}]`));
     const hostTools = tools.filter(isHostTool);
@@ -342,7 +348,9 @@ export class Agent extends TreeRuns {
         name,
         operation: INVOKE_AGENT,
       },
+      approvalAuthorizer: requireAuthorizer(approvalAuthorizer),
     };
+    requireOuterAuthorizer(name, setup.approvalAuthorizer, setup.edges);
     super(setup);
     this.#setup = setup;
     if (providers === undefined) {

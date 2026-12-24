@@ -585,6 +585,7 @@ test("sdk errors are named after their class", () => {
     RunNotFound: new errors.RunNotFound("message"),
     RunNotDeletable: new errors.RunNotDeletable("run-1", "open_run"),
     ApprovalNotPending: new errors.ApprovalNotPending("message"),
+    ApprovalUnauthorized: new errors.ApprovalUnauthorized("run-1", "call-1"),
     AmbiguousApproval: new errors.AmbiguousApproval("call-1", ["run-1", "run-2"]),
     AgentMismatch: new errors.AgentMismatch("message"),
     StoreUnavailable: new errors.StoreUnavailable("message"),

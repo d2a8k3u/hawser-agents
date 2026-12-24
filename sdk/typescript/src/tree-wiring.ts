@@ -1,3 +1,4 @@
+import type { ApprovalAuthorizer } from "./approvals.ts";
 import type { JsonObject, Session } from "./core.ts";
 import { AgentMismatch } from "./errors.ts";
 import type { Bearers, McpServers } from "./mcp.ts";
@@ -23,6 +24,7 @@ export type Wiring = {
   readonly toolTimeoutMs: number;
   readonly modelTimeoutsS: ReadonlyMap<string, number>;
   readonly tracing: TracingSetup;
+  readonly approvalAuthorizer: ApprovalAuthorizer | undefined;
 };
 
 export type RunSetup = Wiring & {
@@ -55,6 +57,26 @@ export type TreeScope = {
   readonly members: ReadonlyMap<string, WiredNode>;
   readonly children: ChildStream | undefined;
 };
+
+export function requireAuthorizer(authorizer: ApprovalAuthorizer | undefined): ApprovalAuthorizer | undefined {
+  if (authorizer !== undefined && typeof authorizer !== "function") {
+    throw new TypeError("approvalAuthorizer must be a function");
+  }
+  return authorizer;
+}
+
+export function requireOuterAuthorizer(
+  name: string,
+  authorizer: ApprovalAuthorizer | undefined,
+  nested: readonly RunSetup[],
+): void {
+  const authorized = nested.find((setup) => setup.approvalAuthorizer !== undefined);
+  if (authorizer === undefined && authorized !== undefined) {
+    throw new TypeError(
+      `agent '${authorized.name}' has an approvalAuthorizer, so '${name}' needs one: approvals are decided on the outer object`,
+    );
+  }
+}
 
 export function isWorkflow(root: RunRoot): root is WorkflowSetup {
   return "workflow" in root;
