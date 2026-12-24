@@ -1,6 +1,6 @@
 import { untilAborted } from "./cancel.ts";
 import type { StreamPauses } from "./deadline.ts";
-import type { CoreEvent } from "./core.ts";
+import type { CoreEvent, Doc } from "./core.ts";
 import { CoreDefect } from "./errors.ts";
 import type { RunResult } from "./result.ts";
 
@@ -22,7 +22,14 @@ export type ToolCallStart = {
 export type ToolCallDelta = { readonly type: "tool_call_delta"; readonly index: number; readonly arguments: string };
 export type ToolCallEnd = { readonly type: "tool_call_end"; readonly index: number };
 export type ChildStreamEvent = TextDelta | ToolCallStart | ToolCallDelta | ToolCallEnd | StepEnd | Restart;
-export type RunEvent = ChildStreamEvent | Done;
+export type ChildEvent = {
+  readonly type: "child";
+  readonly path: readonly string[];
+  readonly runId: string;
+  readonly event: ChildStreamEvent;
+};
+export type RunEvent = ChildStreamEvent | Done | ChildEvent;
+export type ChildSink = (event: ChildEvent, pauses?: StreamPauses) => Promise<void>;
 export type StreamItem = TextDelta | ToolCallStart | ToolCallDelta | ToolCallEnd;
 
 export type SseEvent = { readonly event: string; readonly data: string };
@@ -123,8 +130,8 @@ export function docStreamEvents(delta: string | undefined, events: readonly Core
   return [...text, ...boundaryEvents(events)];
 }
 
-export function docRunEvents(items: readonly StreamItem[], events: readonly CoreEvent[]): ChildStreamEvent[] {
-  return [...items, ...boundaryEvents(events)];
+export function docRunEvents({ stream, events = [] }: Doc): ChildStreamEvent[] {
+  return [...docItems(stream), ...boundaryEvents(events)];
 }
 
 function boundaryEvents(events: readonly CoreEvent[]): (Restart | StepEnd)[] {
@@ -247,7 +254,15 @@ export class SseFramer {
 
 type Failure = { readonly error: unknown };
 
+function sameEmitter(queued: RunEvent, event: RunEvent): boolean {
+  return queued.type === "child" ? event.type === "child" && queued.runId === event.runId : event.type !== "child";
+}
+
 function joined<E extends RunEvent>(tail: E | Done, event: E): E | undefined {
+  if (tail.type === "child" && event.type === "child") {
+    const inner = joined(tail.event, event.event);
+    return inner === undefined ? undefined : { ...event, event: inner };
+  }
   if (tail.type === "text_delta" && event.type === "text_delta") {
     return { ...event, text: tail.text + event.text };
   }
@@ -299,8 +314,8 @@ export class StreamQueue<E extends RunEvent = RunEvent> {
   }
 
   #overflow(event: E): void {
-    const last = this.#events.length - 1;
-    const merged = joined(this.#events[last], event);
+    const last = this.#events.findLastIndex((queued) => sameEmitter(queued, event));
+    const merged = last < 0 ? undefined : joined(this.#events[last], event);
     if (merged === undefined) {
       this.#events.push(event);
     } else {

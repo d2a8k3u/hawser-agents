@@ -13,18 +13,18 @@ import { AgentFileError, CoreDefect } from "./errors.ts";
 import { McpServers, type McpServer } from "./mcp.ts";
 import { Memory } from "./memory.ts";
 import { Providers, requireTimeoutS } from "./providers.ts";
+import type { StreamPauses } from "./deadline.ts";
 import type { RunResult } from "./result.ts";
+import type { DocSink, RunControl } from "./run-loop.ts";
 import { startRun } from "./runner.ts";
 import type { RunSetup } from "./tree-wiring.ts";
 import { ownProviders, TreeRuns, type RunOptions } from "./runs.ts";
 import { InMemoryStore } from "./stores/in-memory.ts";
 import {
-  docItems,
   docRunEvents,
   docStreamEvents,
   docText,
   StreamQueue,
-  type ChildStreamEvent,
   type Done,
   type RunEvent,
   type StreamEvent,
@@ -104,14 +104,20 @@ export type FileWiring = {
 
 export type { RunOptions } from "./runs.ts";
 
-export type StreamEventsOptions = RunOptions;
+export type StreamEventsOptions = RunOptions & { readonly children?: boolean };
+
+type QueuePut<E extends RunEvent> = (event: E, pauses?: StreamPauses) => Promise<void>;
 
 function textStreamEvents(doc: Doc): StreamEvent[] {
   return docStreamEvents(docText(doc.stream), doc.events ?? []);
 }
 
-function runEvents(doc: Doc): ChildStreamEvent[] {
-  return docRunEvents(docItems(doc.stream), doc.events ?? []);
+function projected<E extends RunEvent>(project: (doc: Doc) => readonly E[], put: QueuePut<E>): DocSink {
+  return async (doc, pauses) => {
+    for (const event of project(doc)) {
+      await put(event, pauses);
+    }
+  };
 }
 
 const DEFAULT_STEPS = 25;
@@ -368,28 +374,31 @@ export class Agent extends TreeRuns {
   }
 
   stream(input: string, options: RunOptions = {}): AsyncGenerator<StreamEvent, void, undefined> {
-    return this.#streamed(input, options, textStreamEvents);
+    return this.#streamed<StreamEvent>(input, options, (put) => ({ stream: projected(textStreamEvents, put) }));
   }
 
-  streamEvents(input: string, options: StreamEventsOptions = {}): AsyncGenerator<RunEvent, void, undefined> {
-    return this.#streamed(input, options, runEvents);
+  streamEvents(
+    input: string,
+    { children = false, ...options }: StreamEventsOptions = {},
+  ): AsyncGenerator<RunEvent, void, undefined> {
+    return this.#streamed<RunEvent>(input, options, (put) => ({
+      stream: projected(docRunEvents, put),
+      children: children ? put : undefined,
+    }));
   }
 
   async *#streamed<E extends RunEvent>(
     input: string,
     { runId = newRunId(), tenant, memoryNamespace, signal }: RunOptions,
-    project: (doc: Doc) => readonly E[],
+    sinks: (put: QueuePut<E>) => Pick<RunControl, "stream" | "children">,
   ): AsyncGenerator<E | Done, void, undefined> {
     const stop = new AbortController();
     const cancel = signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]);
     const queue = new StreamQueue<E>(STREAM_QUEUE_EVENTS);
+    const put: QueuePut<E> = (event, pauses) => queue.put(event, cancel, pauses);
     const produced = startRun(this.#setup, { tenant, runId, input, memoryNamespace }, {
       signal: cancel,
-      stream: async (doc, pauses) => {
-        for (const event of project(doc)) {
-          await queue.put(event, cancel, pauses);
-        }
-      },
+      ...sinks(put),
     }).then(
       (result) => queue.finish({ type: "done", result }),
       (error: unknown) => queue.fail(error),

@@ -34,17 +34,26 @@ import {
   type Settled,
 } from "./run-result.ts";
 import type { StoreCalls } from "./store-calls.ts";
+import { docRunEvents, type ChildSink } from "./stream.ts";
 import type { ToolOutcome } from "./tool.ts";
 import { ToolEffects } from "./tool-effects.ts";
 import { rejectedOutput } from "./tool-output.ts";
 import type { RunTracing } from "./tracing.ts";
-import { isWorkflow, type RunRoot, type WiredNode } from "./tree-wiring.ts";
+import { isWorkflow, type ChildStream, type RunRoot, type WiredNode } from "./tree-wiring.ts";
 
 const CONTINUE: CoreInput = { type: "continue" };
 
 export type DocSink = (doc: Doc, pauses?: StreamPauses) => Promise<void>;
 
-export type RunControl = { readonly signal?: AbortSignal; readonly stream?: DocSink };
+export type RunControl = { readonly signal?: AbortSignal; readonly stream?: DocSink; readonly children?: ChildSink };
+
+export function childStream({ sink, path }: ChildStream, runId: string): DocSink {
+  return async (doc, pauses) => {
+    for (const event of docRunEvents(doc)) {
+      await sink({ type: "child", path, runId, event }, pauses);
+    }
+  };
+}
 
 export type Claimed = {
   readonly tenant: string;

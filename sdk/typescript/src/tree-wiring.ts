@@ -5,11 +5,13 @@ import type { Memory } from "./memory.ts";
 import type { Providers } from "./providers.ts";
 import type { StoreCalls } from "./store-calls.ts";
 import type { Store } from "./stores/store.ts";
+import type { ChildSink } from "./stream.ts";
 import type { Tool } from "./tool.ts";
 import type { TracingSetup } from "./tracing.ts";
 import { agentTree, reached, stepTree, unionSecrets, type SecretGroups, type Tree } from "./tree.ts";
 
 const COMPOSITION_KEYS = ["as_tools", "handoffs", "memory", "max_children", "max_hops"] as const;
+const ROOT_PATH: readonly string[] = Object.freeze([]);
 
 export type Wiring = {
   readonly name: string;
@@ -44,11 +46,14 @@ type WiredAgent = WiredNode & { readonly setup: RunSetup };
 
 export type TreeSession = { readonly session: Session; readonly root: WiredNode; readonly wired: readonly WiredAgent[] };
 
+export type ChildStream = { readonly sink: ChildSink; readonly path: readonly string[] };
+
 export type TreeScope = {
   readonly tenant: string;
   readonly store: StoreCalls;
   readonly session: Session;
   readonly members: ReadonlyMap<string, WiredNode>;
+  readonly children: ChildStream | undefined;
 };
 
 export function isWorkflow(root: RunRoot): root is WorkflowSetup {
@@ -89,13 +94,27 @@ export function treeSession(tree: Tree<RunSetup, RunRoot>, streamed: boolean): T
   };
 }
 
-export function treeScope(tenant: string, { session, wired }: TreeSession, store: StoreCalls): TreeScope {
+export function treeScope(
+  tenant: string,
+  { session, wired }: TreeSession,
+  store: StoreCalls,
+  childSink?: ChildSink,
+): TreeScope {
   return {
     tenant,
     store,
-    session: { ...session, stream: false },
+    session: { ...session, stream: childSink !== undefined },
     members: new Map(wired.map((member) => [member.setup.name, member])),
+    children: childSink === undefined ? undefined : { sink: childSink, path: ROOT_PATH },
   };
+}
+
+export function childScope(scope: TreeScope, agentName: string): TreeScope {
+  const { children } = scope;
+  if (children === undefined) {
+    return scope;
+  }
+  return { ...scope, children: { ...children, path: Object.freeze([...children.path, agentName]) } };
 }
 
 export function requireMember<T>(members: ReadonlyMap<string, T>, agentName: string, runId: string): T {

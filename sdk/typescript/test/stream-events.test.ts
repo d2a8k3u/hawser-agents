@@ -1,17 +1,17 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { Agent, STREAM_QUEUE_EVENTS } from "../src/agent.ts";
+import { Agent, STREAM_QUEUE_EVENTS, type AgentOptions } from "../src/agent.ts";
 import { CoreRun, type CoreInput, type JsonObject } from "../src/core.ts";
 import { Countdown, StreamPauses } from "../src/deadline.ts";
 import { CoreDefect } from "../src/errors.ts";
 import { Providers } from "../src/providers.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
-import { docItems, StreamQueue, type RunEvent } from "../src/stream.ts";
+import { docItems, StreamQueue, type ChildEvent, type ChildStreamEvent, type RunEvent } from "../src/stream.ts";
 import { tool, type Tool } from "../src/tool.ts";
-import { collect, fake, journal, recordingClock } from "./agent-helpers.ts";
-import { sseReply, sseTwin, type FakeReply, type SseFixtureEvent } from "./fake-provider.ts";
+import { collect, fake, journal, openaiReply, recordingClock, requestBody, type Call } from "./agent-helpers.ts";
+import { sseReply, sseTwin, type FakeReply, type RecordedRequest, type SseFixtureEvent } from "./fake-provider.ts";
 
 const RUN_ID = "stream-events";
 const KEY = "sk-stream-events-key";
@@ -35,6 +35,14 @@ const STALL_PAST_TIMEOUT_MS = 1_500;
 const STALLED_PIECES = 300;
 const MASKED = /^\[REDACTED:(tool_secret)?\]$/;
 const STREAM_TYPES: ReadonlySet<string> = new Set(["text_delta", "step_end", "restart", "done"]);
+const SSE_DONE: SseFixtureEvent = { event: "message", data: "[DONE]" };
+const ROOT_AGENT = "root";
+const CHILD_AGENT = "child";
+const GRANDCHILD_AGENT = "grandchild";
+const ROOT_ANSWER = "root done";
+const CHILD_ANSWER = "child done";
+const GRANDCHILD_ANSWER = "grandchild done";
+const CUT_AFTER_CHILD_CALL_DELTA = 2;
 
 type StreamedCall = { readonly index: number; readonly callId: string; readonly name: string; readonly arguments: string };
 
@@ -147,7 +155,7 @@ function chatToolCallStream(name: string, argumentPieces: readonly string[]): Ss
     chatChunk({ role: "assistant", tool_calls: [{ index: 0, id: "call_events", type: "function", function: { name, arguments: "" } }] }, null),
     ...argumentPieces.map((piece) => chatChunk({ tool_calls: [{ index: 0, function: { arguments: piece } }] }, null)),
     chatChunk({}, "tool_calls"),
-    { event: "message", data: "[DONE]" },
+    SSE_DONE,
   ];
 }
 
@@ -433,4 +441,265 @@ test("streamEvents bounded with slow reader", async (t) => {
     [JSON.stringify({ note: pieces.join("") })],
   );
   assert.equal(doneOf(events).result.status, "completed");
+});
+
+type Turn = (streamed: boolean) => FakeReply;
+
+type ChatRequest = { readonly messages: readonly { readonly role: string; readonly content: unknown }[]; readonly stream?: unknown };
+
+function textTurn(text: string): Turn {
+  return (streamed) =>
+    streamed
+      ? streamReply([chatChunk({ role: "assistant", content: "" }, null), chatChunk({ content: text }, null), chatChunk({}, "stop"), SSE_DONE])
+      : openaiReply({ text });
+}
+
+function chatCallsStream(calls: readonly Call[]): SseFixtureEvent[] {
+  return [
+    ...calls.flatMap((call, index) => [
+      chatChunk({ tool_calls: [{ index, id: `call_${call.name}_${index}`, type: "function", function: { name: call.name, arguments: "" } }] }, null),
+      chatChunk({ tool_calls: [{ index, function: { arguments: JSON.stringify(call.arguments) } }] }, null),
+    ]),
+    chatChunk({}, "tool_calls"),
+    SSE_DONE,
+  ];
+}
+
+function callsTurn(...calls: readonly Call[]): Turn {
+  return (streamed) => (streamed ? streamReply(chatCallsStream(calls)) : openaiReply({ calls }));
+}
+
+function cutOnce(turn: Turn, cutAfterEvents: number): Turn {
+  let cut = false;
+  return (streamed) => {
+    const reply = turn(streamed);
+    if (cut) {
+      return reply;
+    }
+    cut = true;
+    return { ...reply, cutAfterEvents };
+  };
+}
+
+function agentOf(body: JsonObject): string {
+  return String((body as ChatRequest).messages[0].content);
+}
+
+function byAgent(turns: Readonly<Record<string, readonly Turn[]>>): (request: unknown) => FakeReply {
+  return (request) => {
+    const { messages, stream } = request as ChatRequest;
+    const agent = agentOf(request as JsonObject);
+    const answered = messages.filter((message) => message.role === "assistant").length;
+    const turn = turns[agent]?.[answered];
+    assert.ok(turn !== undefined, `${agent} has no turn ${answered}`);
+    return turn(stream === true);
+  };
+}
+
+function asking(...inputs: readonly string[]): (agent: string) => Turn {
+  return (agent) => callsTurn(...inputs.map((input) => ({ name: `ask_${agent}`, arguments: { input } })));
+}
+
+function member(name: string, baseUrl: string, store: InMemoryStore, options: Partial<AgentOptions> = {}): Agent {
+  return new Agent({ name, instructions: name, model: CHAT_MODEL, store, providers: providersAt(baseUrl), ...options });
+}
+
+function parentOf(name: string, child: Agent, childName: string, baseUrl: string, store: InMemoryStore): Agent {
+  const askTool = `ask_${childName}`;
+  return member(name, baseUrl, store, {
+    tools: [child.asTool({ name: askTool, description: `Ask ${childName}` })],
+    permissions: { allow: [{ tool: askTool }] },
+  });
+}
+
+function childEvents(events: readonly RunEvent[]): ChildEvent[] {
+  return events.filter((event) => event.type === "child");
+}
+
+function eventsOfRun(events: readonly RunEvent[], runId: string): ChildStreamEvent[] {
+  return childEvents(events)
+    .filter((event) => event.runId === runId)
+    .map((event) => event.event);
+}
+
+function runIdsOf(events: readonly RunEvent[]): string[] {
+  return [...new Set(childEvents(events).map((event) => event.runId))];
+}
+
+function rootEvents(events: readonly RunEvent[]): RunEvent[] {
+  return events.filter((event) => event.type !== "child");
+}
+
+async function startedChildren(store: InMemoryStore, runId: string): Promise<string[]> {
+  return (await journal(store, runId)).filter((entry) => entry.type === "child_started").map((entry) => String(entry.run_id));
+}
+
+function bodiesOf(requests: readonly RecordedRequest[], agent: string): JsonObject[] {
+  return requests.map(requestBody).filter((body) => agentOf(body) === agent);
+}
+
+async function oneChildTree(t: TestContext) {
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    respond: byAgent({
+      [ROOT_AGENT]: [asking("go")(CHILD_AGENT), textTurn(ROOT_ANSWER)],
+      [CHILD_AGENT]: [textTurn(CHILD_ANSWER)],
+    }),
+  });
+  const root = parentOf(ROOT_AGENT, member(CHILD_AGENT, server.url, store), CHILD_AGENT, server.url, store);
+  return { store, server, root };
+}
+
+test("children off keeps today's stream", async (t) => {
+  const { server, root } = await oneChildTree(t);
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID }));
+
+  assert.deepEqual(childEvents(events), []);
+  const childBodies = bodiesOf(server.requests, CHILD_AGENT);
+  assert.equal(childBodies.length, 1);
+  assert.ok(childBodies.every((body) => !("stream" in body)));
+  assert.equal(doneOf(events).result.output, ROOT_ANSWER);
+});
+
+test("children on wraps child events", async (t) => {
+  const { store, root } = await oneChildTree(t);
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID, children: true }));
+
+  const [childRun] = await startedChildren(store, RUN_ID);
+  assert.deepEqual(runIdsOf(events), [childRun]);
+  assert.ok(childEvents(events).every((event) => event.path.length === 1 && event.path[0] === CHILD_AGENT));
+  assert.equal(joinedText(eventsOfRun(events, childRun)), CHILD_ANSWER);
+  assert.equal(joinedText(rootEvents(events)), ROOT_ANSWER);
+  assert.deepEqual(streamedCalls(rootEvents(events)).map((call) => call.name), [`ask_${CHILD_AGENT}`]);
+  assert.deepEqual(eventTypes(events).filter((type) => type === "done"), ["done"]);
+  assert.equal(doneOf(events).result.output, ROOT_ANSWER);
+});
+
+test("grandchild path has two names", async (t) => {
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    respond: byAgent({
+      [ROOT_AGENT]: [asking("go")(CHILD_AGENT), textTurn(ROOT_ANSWER)],
+      [CHILD_AGENT]: [asking("deeper")(GRANDCHILD_AGENT), textTurn(CHILD_ANSWER)],
+      [GRANDCHILD_AGENT]: [textTurn(GRANDCHILD_ANSWER)],
+    }),
+  });
+  const child = parentOf(CHILD_AGENT, member(GRANDCHILD_AGENT, server.url, store), GRANDCHILD_AGENT, server.url, store);
+  const root = parentOf(ROOT_AGENT, child, CHILD_AGENT, server.url, store);
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID, children: true }));
+
+  const [childRun] = await startedChildren(store, RUN_ID);
+  const [grandchildRun] = await startedChildren(store, childRun);
+  const pathOf = new Map(childEvents(events).map((event) => [event.runId, event.path]));
+  assert.deepEqual(Object.fromEntries(pathOf), {
+    [childRun]: [CHILD_AGENT],
+    [grandchildRun]: [CHILD_AGENT, GRANDCHILD_AGENT],
+  });
+  assert.equal(joinedText(eventsOfRun(events, grandchildRun)), GRANDCHILD_ANSWER);
+  assert.equal(joinedText(eventsOfRun(events, childRun)), CHILD_ANSWER);
+  assert.equal(doneOf(events).result.output, ROOT_ANSWER);
+});
+
+async function twoNotingChildren(t: TestContext, childTurn: Turn) {
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    respond: byAgent({
+      [ROOT_AGENT]: [asking("first", "second")(CHILD_AGENT), textTurn(ROOT_ANSWER)],
+      [CHILD_AGENT]: [childTurn, textTurn(CHILD_ANSWER)],
+    }),
+  });
+  const child = member(CHILD_AGENT, server.url, store, { tools: [note], models: { [CHAT_MODEL]: { timeoutS: STALLED_TIMEOUT_S } } });
+  return { store, root: parentOf(ROOT_AGENT, child, CHILD_AGENT, server.url, store) };
+}
+
+const NOTE_CALL: Call = { name: "note", arguments: { note: "kept" } };
+
+test("parallel children told apart by runId", async (t) => {
+  const { store, root } = await twoNotingChildren(t, callsTurn(NOTE_CALL));
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID, children: true }));
+
+  const started = await startedChildren(store, RUN_ID);
+  assert.equal(started.length, 2);
+  assert.deepEqual(new Set(runIdsOf(events)), new Set(started));
+  for (const runId of started) {
+    assert.deepEqual(
+      streamedCalls(eventsOfRun(events, runId)).map(({ index, name, arguments: args }) => [index, name, args]),
+      [[0, "note", JSON.stringify(NOTE_CALL.arguments)]],
+    );
+    assert.equal(joinedText(eventsOfRun(events, runId)), CHILD_ANSWER);
+  }
+  assert.equal(doneOf(events).result.status, "completed");
+});
+
+test("child restart voids only that child", async (t) => {
+  const { store, root } = await twoNotingChildren(t, cutOnce(callsTurn(NOTE_CALL), CUT_AFTER_CHILD_CALL_DELTA));
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID, children: true }));
+
+  const restarts = (runEvents: readonly RunEvent[]) => runEvents.filter((event) => event.type === "restart");
+  assert.deepEqual(restarts(rootEvents(events)), []);
+  const started = await startedChildren(store, RUN_ID);
+  const [restarted, untouched] = started.toSorted((a, b) => restarts(eventsOfRun(events, b)).length - restarts(eventsOfRun(events, a)).length);
+  assert.deepEqual(restarts(eventsOfRun(events, restarted)), [{ type: "restart", reason: "retry" }]);
+  assert.deepEqual(restarts(eventsOfRun(events, untouched)), []);
+  const afterRestart = eventsOfRun(events, restarted).slice(eventsOfRun(events, restarted).findIndex((event) => event.type === "restart") + 1);
+  assert.deepEqual(streamedCalls(afterRestart).map((call) => call.arguments), [JSON.stringify(NOTE_CALL.arguments)]);
+  assert.equal(doneOf(events).result.status, "completed");
+});
+
+test("child deltas never merged across runs", async () => {
+  const cancel = new AbortController().signal;
+  const deadline = new Countdown(60_000, "deadline");
+  const pauses = new StreamPauses(deadline, new Countdown(0, "pause budget"));
+  await pauses.wait(new Promise(() => {}), cancel);
+  deadline.stop();
+  const queue = new StreamQueue(1);
+  const delta = (text: string): ChildStreamEvent => ({ type: "tool_call_delta", index: 0, arguments: text });
+  const ofRun = (runId: string, text: string): ChildEvent => ({ type: "child", path: [CHILD_AGENT], runId, event: delta(text) });
+  const overflowing: readonly RunEvent[] = [delta("r1"), ofRun("run-a", "a1"), ofRun("run-b", "b1"), ofRun("run-a", "a2"), delta("r2")];
+  for (const event of overflowing) {
+    await queue.put(event, cancel, pauses);
+  }
+
+  const taken = [await queue.take(), await queue.take(), await queue.take()];
+
+  assert.deepEqual(taken, [delta("r1r2"), ofRun("run-a", "a1a2"), ofRun("run-b", "b1")]);
+});
+
+test("children share the root queue", async (t) => {
+  const pieces = Array<string>(STALLED_PIECES).fill("w");
+  const streamedNote: Turn = () => streamReply(chatToolCallStream("note", ['{"note":"', ...pieces, '"}']), 1);
+  const { store, root } = await twoNotingChildren(t, streamedNote);
+  const stream = root.streamEvents("Go.", { runId: RUN_ID, children: true });
+
+  const first = await stream.next();
+  assert.ok(first.done !== true);
+  await sleep(STALL_PAST_TIMEOUT_MS);
+  const events = [first.value, ...(await collect(stream))];
+
+  const started = await startedChildren(store, RUN_ID);
+  const childDeltas = childEvents(events).filter((event) => event.event.type === "tool_call_delta");
+  assert.ok(childDeltas.length <= STREAM_QUEUE_EVENTS + started.length, `${childDeltas.length} child tool call deltas`);
+  for (const runId of started) {
+    assert.deepEqual(
+      streamedCalls(eventsOfRun(events, runId)).map((call) => call.arguments),
+      [JSON.stringify({ note: pieces.join("") })],
+    );
+  }
+  assert.equal(doneOf(events).result.status, "completed");
+});
+
+test("stream of a tree unchanged", async (t) => {
+  const { server, root } = await oneChildTree(t);
+
+  const events = await collect(root.stream("Go.", { runId: RUN_ID }));
+
+  assert.ok(events.every((event) => STREAM_TYPES.has(event.type)), eventTypes(events).join(", "));
+  assert.equal(joinedText(events), ROOT_ANSWER);
+  assert.ok(bodiesOf(server.requests, CHILD_AGENT).every((body) => !("stream" in body)));
+  assert.equal(doneOf(events).result.output, ROOT_ANSWER);
 });

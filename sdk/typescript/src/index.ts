@@ -9,7 +9,7 @@ export type { Tool, ToolContext, ToolSpec } from "./tool.ts";
 export { Providers } from "./providers.ts";
 export type { Clock, ProviderAuth, ProviderConfig, ProvidersOptions } from "./providers.ts";
 export type { Done, Restart, StepEnd, StreamEvent, TextDelta } from "./stream.ts";
-export type { ChildStreamEvent, RunEvent, ToolCallDelta, ToolCallEnd, ToolCallStart } from "./stream.ts";
+export type { ChildEvent, ChildStreamEvent, RunEvent, ToolCallDelta, ToolCallEnd, ToolCallStart } from "./stream.ts";
 export { InMemoryStore } from "./stores/in-memory.ts";
 export { SqliteStore } from "./stores/sqlite.ts";
 export { PostgresStore } from "./stores/postgres.ts";

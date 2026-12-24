@@ -44,7 +44,7 @@ import { journaledAgentName, requireJournaledWiring } from "./journal-reading.ts
 import type { Bearers, McpServers } from "./mcp.ts";
 import type { RunEndpoints } from "./providers.ts";
 import type { RunResult } from "./result.ts";
-import { RunLoop, type Claimed, type RunControl } from "./run-loop.ts";
+import { childStream, RunLoop, type Claimed, type RunControl } from "./run-loop.ts";
 import { handedOff, pendingApprovals, resultOf, runSnapshot, settled, type Settled } from "./run-result.ts";
 import { StoreCalls } from "./store-calls.ts";
 import {
@@ -61,6 +61,7 @@ import {
 import { RunTracing, type TracingSetup } from "./tracing.ts";
 import type { SecretGroups, Tree } from "./tree.ts";
 import {
+  childScope,
   holdsMemory,
   isComposed,
   isWorkflow,
@@ -367,7 +368,7 @@ async function start(
   const epoch = await store.create(tenant, runId, doc.entries, journalVersion, closesRun(doc), ROOT_RUN);
   tracing.observe(doc.events);
   const claimed = { tenant, runId, journalVersion, epoch, entries: doc.entries };
-  const scope = treeScope(tenant, sessioned, store);
+  const scope = treeScope(tenant, sessioned, store, control.children);
   return loopOf(scope, sessioned.root, tracing, core, claimed, endpoints, control).drive(doc);
 }
 
@@ -383,7 +384,7 @@ async function resume(
   const sessioned = treeSession(rootTree(setup), false);
   const scope = treeScope(tenant, sessioned, store);
   const node = requestedNode(scope, sessioned.root, runId, journal);
-  return resumeNode(scope, node, tracing, runId, journal, undefined, signal);
+  return resumeNode(scope, node, tracing, runId, journal, undefined, { signal });
 }
 
 function requestedNode(scope: TreeScope, root: WiredNode, runId: string, journal: Journal): WiredNode {
@@ -411,9 +412,9 @@ function resumeNode(
   runId: string,
   journal: Journal,
   decision: ApprovalDecision | undefined,
-  signal: AbortSignal | undefined,
+  control: RunControl,
 ): Promise<Settled> {
-  return driveReplayed(scope, tracing, replayNode(scope, node, runId, journal), decision, signal);
+  return driveReplayed(scope, tracing, replayNode(scope, node, runId, journal), decision, control);
 }
 
 async function driveReplayed(
@@ -421,20 +422,20 @@ async function driveReplayed(
   tracing: RunTracing,
   { runId, journal, node, core, resumed }: Replayed,
   decision: ApprovalDecision | undefined,
-  signal: AbortSignal | undefined,
+  control: RunControl,
 ): Promise<Settled> {
   tracing.runStarted(journal.entries[0]);
   if (decision === undefined && endsWithoutWrite(resumed)) {
     const own = settled(runId, resumed, pendingApprovals(resumed), journal.journalVersion);
-    return followHandoff(scope, runId, resumed, own, signal);
+    return followHandoff(scope, runId, resumed, own, control.signal);
   }
   const decided = decision === undefined ? undefined : decide(core, runId, resumed, decision);
   const endpoints = nodeEndpoints(node.setup, announcedProviders(resumed));
-  signal?.throwIfAborted();
+  control.signal?.throwIfAborted();
   const { tenant, store } = scope;
   const epoch = await store.claim(tenant, runId, journal.epoch, journal.entries.length);
   const claimed = { tenant, runId, journalVersion: journal.journalVersion, epoch, entries: journal.entries };
-  return loopOf(scope, node, tracing, core, claimed, endpoints, { signal }).resume(resumed, decided);
+  return loopOf(scope, node, tracing, core, claimed, endpoints, control).resume(resumed, decided);
 }
 
 function handoffTarget(doc: Doc): string | undefined {
@@ -484,13 +485,13 @@ async function decideInTree(
   const requested = replayNode(scope, requestedNode(scope, sessioned.root, runId, journal), runId, journal);
   const holder = await approvalHolder(scope, requested, decision.callId);
   if (holder === requested) {
-    const decidedHere = await driveReplayed(scope, tracing, holder, decision, signal);
+    const decidedHere = await driveReplayed(scope, tracing, holder, decision, { signal });
     if (journal.parent === undefined) {
       return decidedHere;
     }
   } else {
     await traced(holder.node.setup.tracing, tenant, holder.runId, signal, (holderTracing) =>
-      driveReplayed(scope, holderTracing, holder, decision, signal),
+      driveReplayed(scope, holderTracing, holder, decision, { signal }),
     );
   }
   const top = await topmostRun(scope, runId, journal);
@@ -578,13 +579,19 @@ async function prepareChild(scope: TreeScope, parentRunId: string, effect: Child
   return { kind: "loaded", runId, node, journal };
 }
 
+function childControl({ children }: TreeScope, runId: string, signal: AbortSignal | undefined): RunControl {
+  return children === undefined ? { signal } : { signal, stream: childStream(children, runId) };
+}
+
 function driveChild(
-  scope: TreeScope,
+  parentScope: TreeScope,
   child: ReadyChild,
   signal: AbortSignal | undefined,
   parent?: Context,
 ): Promise<Settled> {
   const { runId, node } = child;
+  const scope = childScope(parentScope, node.setup.name);
+  const control = childControl(scope, runId, signal);
   return traced(
     node.setup.tracing,
     scope.tenant,
@@ -592,13 +599,13 @@ function driveChild(
     signal,
     (tracing) => {
       if (child.kind === "loaded") {
-        return resumeNode(scope, node, tracing, runId, child.journal, undefined, signal);
+        return resumeNode(scope, node, tracing, runId, child.journal, undefined, control);
       }
       const { core, doc, endpoints, epoch } = child;
       tracing.runStarted(doc.entries[0]);
       tracing.observe(doc.events);
       const claimed = { tenant: scope.tenant, runId, journalVersion: JOURNAL_V2, epoch, entries: doc.entries };
-      return loopOf(scope, node, tracing, core, claimed, endpoints, { signal }).drive(doc);
+      return loopOf(scope, node, tracing, core, claimed, endpoints, control).drive(doc);
     },
     parent,
   );
