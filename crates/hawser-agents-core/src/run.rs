@@ -44,6 +44,7 @@ const NOTHING_USED: Used = Used {
 const UNKNOWN_TOOL_REPLY: &str = "Unknown tool";
 const TOOL_CALL_DENIED: &str = "Tool call denied";
 const TOOL_CALL_NOT_PERMITTED: &str = "Tool call not permitted";
+pub(crate) const TOOL_INTERRUPTED: &str = "Tool call interrupted: the run stopped before its result was recorded. This tool runs at most once, so it was not run again and may or may not have taken effect.";
 const MODEL_CALL: &str = "model_call";
 const REQUIRES_RUNTIME: &str = "requires agent.runtime";
 const RUNTIME_MEMBERS_ONLY: &str =
@@ -446,6 +447,14 @@ pub fn validate(state: &State, input: Input) -> Result<Accepted, CoreError> {
             }
             Ok(Accepted::ToolResult { slot, result })
         }
+        Input::ToolInterrupted(effect) => {
+            require_v1(run.version, &Path::Root.key("type"))?;
+            let slot = run.outstanding_slot(effect, ToolEffect::Interrupted)?;
+            Ok(Accepted::ToolResult {
+                slot,
+                result: interrupted_result(effect),
+            })
+        }
         Input::RedactionFailed(failed) => {
             require_v1(run.version, &Path::Root.key("type"))?;
             let slot = run.outstanding_slot(failed.effect, ToolEffect::ToolCall)?;
@@ -734,6 +743,7 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
             same_entry(&replayed, text, seq)?;
         }
     }
+    state.interrupt_journaled_calls(journal.len() as u64);
     let effects = match state.kind() {
         RunKind::Agent(run) => run.outstanding_effects(),
         RunKind::Workflow(workflow) => workflow.outstanding_effects(),
@@ -841,6 +851,14 @@ impl State {
         self.run
             .as_ref()
             .expect("a run is started before its state is read")
+    }
+
+    fn interrupt_journaled_calls(&mut self, journal_len: u64) {
+        match self.run.as_mut() {
+            Some(RunKind::Agent(run)) => run.interrupt_journaled_calls(journal_len),
+            Some(RunKind::Workflow(workflow)) => workflow.interrupt_journaled_calls(journal_len),
+            None => panic!("a replayed journal starts a run"),
+        }
     }
 
     fn adopt(&mut self, session: Session) {
@@ -1112,6 +1130,24 @@ impl Started {
             | Phase::Halted { .. }
             | Phase::Stopped { .. }
             | Phase::HandedOff { .. } => Vec::new(),
+        }
+    }
+
+    fn interrupt_journaled_calls(&mut self, journal_len: u64) {
+        let Phase::AwaitingTools { slots } = &mut self.phase else {
+            return;
+        };
+        for slot in slots {
+            if let SlotProgress::Outstanding { effect, kind } = &mut slot.progress
+                && *kind == ToolEffect::ToolCall
+                && *effect < journal_len
+                && self
+                    .agent
+                    .tool(&slot.tool)
+                    .is_some_and(|tool| tool.at_most_once)
+            {
+                *kind = ToolEffect::Interrupted;
+            }
         }
     }
 
@@ -2009,7 +2045,7 @@ impl Slot {
         matches!(
             self.progress,
             SlotProgress::Outstanding {
-                kind: ToolEffect::ToolCall | ToolEffect::ChildRun,
+                kind: ToolEffect::ToolCall | ToolEffect::Interrupted | ToolEffect::ChildRun,
                 ..
             }
         )
@@ -2032,6 +2068,15 @@ impl Slot {
                 panic!("an unresolved tool call has no message")
             }
         }
+    }
+}
+
+pub(crate) fn interrupted_result(effect: u64) -> ToolResult {
+    ToolResult {
+        effect,
+        outcome: ToolOutcome::Error {
+            message: TOOL_INTERRUPTED.to_owned(),
+        },
     }
 }
 

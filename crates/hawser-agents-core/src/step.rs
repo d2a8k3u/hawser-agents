@@ -77,6 +77,7 @@ impl<'r> StepBuilder<'r> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolEffect {
     ToolCall,
+    Interrupted,
     ApprovalRequest,
     ChildRun,
 }
@@ -85,6 +86,7 @@ impl ToolEffect {
     pub(crate) fn wire_name(self) -> &'static str {
         match self {
             ToolEffect::ToolCall => "tool_call",
+            ToolEffect::Interrupted => "tool_interrupted",
             ToolEffect::ApprovalRequest => "approval_request",
             ToolEffect::ChildRun => CHILD_RUN,
         }

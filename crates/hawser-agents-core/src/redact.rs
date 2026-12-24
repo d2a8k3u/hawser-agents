@@ -640,7 +640,8 @@ pub(crate) fn live(state: &State, input: Input) -> Result<Input, CoreError> {
         | Input::ModelFailure(_)
         | Input::Continue
         | Input::RedactionFailed(_)
-        | Input::ChildCreated(_)) => Ok(unredacted),
+        | Input::ChildCreated(_)
+        | Input::ToolInterrupted(_)) => Ok(unredacted),
     }
 }
 

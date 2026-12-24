@@ -37,6 +37,7 @@ fn weather_tool() -> ToolSpec {
             "required": ["city"],
         })),
         requires_approval: false,
+        at_most_once: false,
         route: Route::Host,
         redact: Vec::new(),
     }
