@@ -319,6 +319,23 @@ test("one model_stream submit per SSE batch", async (t) => {
   );
 });
 
+async function drainedEvents(queue: StreamQueue): Promise<RunEvent[]> {
+  const drained = new Error("queue drained");
+  queue.fail(drained);
+  const taken: RunEvent[] = [];
+  for (;;) {
+    const outcome = await queue.take().then(
+      (event) => ({ event }),
+      (error: unknown) => ({ error }),
+    );
+    if ("error" in outcome) {
+      assert.equal(outcome.error, drained);
+      return taken;
+    }
+    taken.push(outcome.event);
+  }
+}
+
 test("overflow joins tool deltas of one index", async () => {
   const cancel = new AbortController().signal;
   const deadline = new Countdown(60_000, "deadline");
@@ -338,12 +355,7 @@ test("overflow joins tool deltas of one index", async () => {
     await queue.put(event, cancel, pauses);
   }
 
-  const taken = [];
-  for (let index = 0; index < 5; index += 1) {
-    taken.push(await queue.take());
-  }
-
-  assert.deepEqual(taken, [
+  assert.deepEqual(await drainedEvents(queue), [
     { type: "text_delta", text: "a" },
     { type: "tool_call_delta", index: 0, arguments: '{"x":1}' },
     { type: "tool_call_delta", index: 1, arguments: "{}" },
