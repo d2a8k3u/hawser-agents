@@ -1334,6 +1334,43 @@ fn interrupted_tool_step_fails_the_step() {
 }
 
 #[test]
+fn approved_tool_step_is_interrupted_only_when_its_start_is_journaled() {
+    let mut start = start_of(
+        workflow(json!([tool_step("bill", "charge", "/input/args")])),
+        json!({"args": {"amount": 5}}),
+    );
+    start["tools"] = json!([{
+        "name": "charge",
+        "description": "Charge",
+        "parameters": {"type": "object"},
+        "requires_approval": true,
+        "at_most_once": true,
+    }]);
+    let mut live = Flow::start(&start);
+    live.send(&approval(1, true));
+    let journaled = live.journaled();
+    let types: Vec<&Value> = journaled[1..].iter().map(|entry| &entry["type"]).collect();
+    assert_eq!(
+        types,
+        [
+            "approval_requested",
+            "step_started",
+            "approval_decided",
+            "tool_called"
+        ]
+    );
+
+    let pending = Flow::start(&resume(&live.journal[..3]));
+    let decided = Flow::start(&resume(&live.journal[..4]));
+    let called = Flow::start(&resume(&live.journal));
+
+    assert_eq!(effect_types(pending.last()), [(1, "approval_request")]);
+    assert_eq!(pending.last()["status"], "suspended");
+    assert_eq!(effect_types(decided.last()), [(4, "tool_call")]);
+    assert_eq!(effect_types(called.last()), [(4, "tool_interrupted")]);
+}
+
+#[test]
 fn close_closes_the_live_child_step() {
     let mut flow = Flow::start(&start_of(
         workflow(json!([agent_step("draft", "/input/text")])),
