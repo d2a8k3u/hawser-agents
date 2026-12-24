@@ -51,6 +51,9 @@ const HANDOFF_LIMIT = "handoff_limit";
 const STEP_FAILED = "step_failed";
 const CALL_ID_ATTRIBUTE = "gen_ai.tool.call.id";
 const WORKFLOW_STEP_ATTRIBUTE = "hawser_agents.workflow.step";
+const ENCRYPTED_CONTENT = "encrypted_content";
+const ENCRYPTED_CONTENT_MEMBER = `"${ENCRYPTED_CONTENT}"`;
+const ENCRYPTED_PLACEHOLDER = "[encrypted]";
 
 function recordUsage(span: Span, usage: Usage | undefined): void {
   if (usage !== undefined) {
@@ -89,9 +92,31 @@ function journaledAgent(runStarted: string): JournaledAgent {
   return { instructions, tools };
 }
 
-function captureMember(span: Span, attribute: string, event: CoreEvent, member: "content" | "output"): void {
-  if (member in event) {
-    span.setAttribute(attribute, JSON.stringify(event[member]));
+function maskedCiphertext(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(maskedCiphertext);
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, member]) => [
+      key,
+      key === ENCRYPTED_CONTENT && typeof member === "string" ? ENCRYPTED_PLACEHOLDER : maskedCiphertext(member),
+    ]),
+  );
+}
+
+function withoutReasoningCiphertext(text: string): string {
+  if (!text.includes(ENCRYPTED_CONTENT_MEMBER)) {
+    return text;
+  }
+  return JSON.stringify(maskedCiphertext(JSON.parse(text)));
+}
+
+function captureToolResult(span: Span, event: CoreEvent): void {
+  if ("output" in event) {
+    span.setAttribute("gen_ai.tool.call.result", JSON.stringify(event.output));
   }
 }
 
@@ -230,7 +255,7 @@ export class RunTracing {
       this.#children,
     );
     if (this.#captures(span)) {
-      span.setAttribute("gen_ai.input.messages", effect.request);
+      span.setAttribute("gen_ai.input.messages", withoutReasoningCiphertext(effect.request));
     }
     if (effect.http.stream === true) {
       span.setAttribute(STREAM_ATTRIBUTE, true);
@@ -407,8 +432,8 @@ export class RunTracing {
     recordUsage(span, event.usage);
     if (failureClass !== undefined) {
       markError(span, failureClass);
-    } else if (this.#captures(span)) {
-      captureMember(span, "gen_ai.output.messages", event, "content");
+    } else if (this.#captures(span) && "content" in event) {
+      span.setAttribute("gen_ai.output.messages", withoutReasoningCiphertext(JSON.stringify(event.content)));
     }
     span.end();
   }
@@ -430,7 +455,7 @@ export class RunTracing {
       return;
     }
     if (this.#captures(tool.span)) {
-      captureMember(tool.span, "gen_ai.tool.call.result", event, "output");
+      captureToolResult(tool.span, event);
     }
     if (event.error === true) {
       markError(tool.span, tool.timedOut ? TOOL_TIMEOUT : TOOL_ERROR);

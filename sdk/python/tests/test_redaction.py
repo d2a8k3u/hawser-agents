@@ -3,9 +3,10 @@ import base64
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Sequence
-from dataclasses import replace
+from collections.abc import Awaitable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from agent_harness import fake_providers, journal, of_type, request_messages
@@ -17,6 +18,7 @@ from fake_provider import (
     openai_tool_calls,
     reply_by_tool_results,
 )
+from opentelemetry.sdk.trace import ReadableSpan
 from store_harness import DurableBackend
 from tracing_harness import (
     DETERMINISTIC_CLOCK,
@@ -43,6 +45,9 @@ from hawser_agents.stores import Journal, Parent, Store
 from hawser_agents.stores.contract import DEFAULT_TENANT
 
 MODEL = "gpt-5.5"
+RESPONSES_MODEL = "gpt-6.2-sol"
+REASONING_CIPHER = "enc-cipher-7f2a"
+ENCRYPTED_VALUE = '"[encrypted]"'
 SECRET_NAME = "canary"
 SECRET = 'cnry"qx7z\\kwvt'
 SECRET_FRAGMENTS = ("cnry", "qx7z", "kwvt")
@@ -331,6 +336,130 @@ def test_capture_content_redacted(run_id: str) -> None:
         for attribute, span in carriers.items()
     } == dict.fromkeys(carriers, True)
     assert [span.name for span in spans if leaks(span_text(span))] == []
+
+
+def responses_reply(*output: Mapping[str, object]) -> Reply:
+    body = {
+        "id": "resp_capture",
+        "object": "response",
+        "status": "completed",
+        "model": RESPONSES_MODEL,
+        "output": list(output),
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    }
+    return Reply(body=json.dumps(body))
+
+
+REASONING_TOOL_TASK = (
+    responses_reply(
+        {
+            "id": "rs_capture",
+            "type": "reasoning",
+            "summary": [],
+            "encrypted_content": REASONING_CIPHER,
+        },
+        {
+            "id": "fc_capture",
+            "type": "function_call",
+            "status": "completed",
+            "arguments": json.dumps({"customer": "c-1"}),
+            "call_id": "call_orders",
+            "name": "lookup_orders",
+        },
+    ),
+    responses_reply(
+        {
+            "id": "msg_capture",
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Two.", "annotations": []}],
+        }
+    ),
+)
+CHAT_TOOL_TASK = (
+    openai_tool_calls(("call_orders", "lookup_orders", {"customer": "c-1"})),
+    openai_text("Two."),
+)
+
+
+@dataclass(frozen=True)
+class TracedRun:
+    spans: Sequence[ReadableSpan]
+    request_bodies: Sequence[str]
+    entries: Sequence[dict[str, Any]]
+
+    def chats(self) -> list[dict[str, object]]:
+        return [
+            dict(span.attributes or {})
+            for span in self.spans
+            if span.name.startswith("chat")
+        ]
+
+
+def traced_run(
+    model: str, replies: Sequence[Reply], run_id: str, *, capture_content: bool
+) -> TracedRun:
+    tracer, exporter = recording_tracer()
+    store = InMemoryStore()
+
+    @tool
+    def lookup_orders(customer: str) -> str:
+        return "two orders"
+
+    with FakeProvider(replies) as fake:
+        agent = Agent(
+            "assistant",
+            model,
+            tools=[lookup_orders],
+            store=store,
+            providers=fake_providers(fake),
+            tracer=tracer,
+            capture_content=capture_content,
+        )
+        result = asyncio.run(agent.run("Orders?", run_id=run_id))
+
+    assert result.status == "completed"
+    return TracedRun(
+        exporter.get_finished_spans(),
+        [request.body.decode() for request in fake.requests],
+        journal(store, run_id),
+    )
+
+
+def test_capture_masks_reasoning_ciphertext(run_id: str) -> None:
+    run = traced_run(RESPONSES_MODEL, REASONING_TOOL_TASK, run_id, capture_content=True)
+
+    first_chat, second_chat = run.chats()
+    masked = [
+        str(first_chat["gen_ai.output.messages"]),
+        str(second_chat["gen_ai.input.messages"]),
+    ]
+    assert [s.name for s in run.spans if REASONING_CIPHER in span_text(s)] == []
+    assert [ENCRYPTED_VALUE in text for text in masked] == [True, True]
+    assert REASONING_CIPHER in run.request_bodies[1]
+
+
+def test_capture_without_reasoning_unchanged(run_id: str) -> None:
+    run = traced_run(MODEL, CHAT_TOOL_TASK, run_id, capture_content=True)
+
+    replies = of_type(run.entries, "model_responded")
+    assert [
+        (chat["gen_ai.input.messages"], chat["gen_ai.output.messages"])
+        for chat in run.chats()
+    ] == [
+        (body, json.dumps(reply["response"]["content"], ensure_ascii=False))
+        for body, reply in zip(run.request_bodies, replies, strict=True)
+    ]
+
+
+def test_capture_off_records_no_reasoning(run_id: str) -> None:
+    run = traced_run(
+        RESPONSES_MODEL, REASONING_TOOL_TASK, run_id, capture_content=False
+    )
+
+    captured = {"gen_ai.input.messages", "gen_ai.output.messages"}
+    assert [captured & chat.keys() for chat in run.chats()] == [set(), set()]
 
 
 def test_long_secret_redacted(run_id: str) -> None:

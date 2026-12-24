@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { inspect } from "node:util";
 
+import type { Attributes } from "@opentelemetry/api";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+
 import { Agent, type AgentOptions } from "../src/agent.ts";
 import type { JsonObject } from "../src/core.ts";
 import { ApprovalNotPending, RunConflict, StartError } from "../src/errors.ts";
@@ -29,6 +32,9 @@ import { needsPostgres } from "./pg.ts";
 import { logCapture, spanCapture, spanText } from "./telemetry.ts";
 
 const MODEL = "gpt-5.5";
+const RESPONSES_MODEL = "gpt-6.2-sol";
+const REASONING_CIPHER = "enc-cipher-7f2a";
+const ENCRYPTED_VALUE = '"[encrypted]"';
 const SECRET_NAME = "canary";
 const SECRET = 'cnry"qx7z\\kwvt';
 const SECRET_FRAGMENTS = ["cnry", "qx7z", "kwvt"];
@@ -338,6 +344,133 @@ test("capture content redacted", async (t) => {
   assert.deepEqual(
     spans.filter((span) => leaks(spanText(span))).map((span) => span.name),
     [],
+  );
+});
+
+function responsesReply(...output: readonly JsonObject[]): FakeReply {
+  return {
+    body: JSON.stringify({
+      id: "resp_capture",
+      object: "response",
+      status: "completed",
+      model: RESPONSES_MODEL,
+      output,
+      usage: { input_tokens: 10, output_tokens: 5 },
+    }),
+  };
+}
+
+const REASONING_TOOL_TASK: readonly FakeReply[] = [
+  responsesReply(
+    { id: "rs_capture", type: "reasoning", summary: [], encrypted_content: REASONING_CIPHER },
+    {
+      id: "fc_capture",
+      type: "function_call",
+      status: "completed",
+      arguments: JSON.stringify({ customer: "c-1" }),
+      call_id: "call_orders",
+      name: "lookup_orders",
+    },
+  ),
+  responsesReply({
+    id: "msg_capture",
+    type: "message",
+    status: "completed",
+    role: "assistant",
+    content: [{ type: "output_text", text: "Two.", annotations: [] }],
+  }),
+];
+
+type TracedRun = {
+  readonly spans: readonly ReadableSpan[];
+  readonly requestBodies: readonly string[];
+  readonly entries: readonly JsonObject[];
+};
+
+async function tracedRun(
+  t: TestContext,
+  model: string,
+  replies: readonly FakeReply[],
+  captureContent: boolean,
+): Promise<TracedRun> {
+  const capture = spanCapture();
+  const lookupOrders = tool({
+    name: "lookup_orders",
+    description: "Look up orders",
+    execute: async () => "two orders",
+  });
+  const server = await fake(t, { replies });
+  const store = new InMemoryStore();
+  const agent = new Agent({
+    name: "assistant",
+    model,
+    tools: [lookupOrders],
+    store,
+    providers: openaiAt(server.url),
+    tracer: capture.tracer,
+    captureContent,
+  });
+
+  const result = await agent.run("Orders?");
+
+  assert.equal(result.status, "completed");
+  return {
+    spans: capture.spans(),
+    requestBodies: server.requests.map((request) => request.body),
+    entries: await journal(store, result.runId),
+  };
+}
+
+function chatAttributes(run: TracedRun): Attributes[] {
+  return run.spans.filter((span) => span.name.startsWith("chat")).map((span) => span.attributes);
+}
+
+test("capture masks reasoning ciphertext", async (t) => {
+  const run = await tracedRun(t, RESPONSES_MODEL, REASONING_TOOL_TASK, true);
+
+  const [firstChat, secondChat] = chatAttributes(run);
+  assert.deepEqual(
+    run.spans.filter((span) => spanText(span).includes(REASONING_CIPHER)).map((span) => span.name),
+    [],
+  );
+  assert.deepEqual(
+    [firstChat["gen_ai.output.messages"], secondChat["gen_ai.input.messages"]].map((text) =>
+      String(text).includes(ENCRYPTED_VALUE),
+    ),
+    [true, true],
+  );
+  assert.ok(run.requestBodies[1].includes(REASONING_CIPHER));
+});
+
+test("capture without reasoning unchanged", async (t) => {
+  const run = await tracedRun(
+    t,
+    MODEL,
+    [
+      openaiReply({ calls: [{ name: "lookup_orders", arguments: { customer: "c-1" } }] }),
+      openaiReply({ text: "Two." }),
+    ],
+    true,
+  );
+
+  const replies = ofType(run.entries, "model_responded");
+  assert.deepEqual(
+    chatAttributes(run).map((chat) => [chat["gen_ai.input.messages"], chat["gen_ai.output.messages"]]),
+    run.requestBodies.map((body, index) => [
+      body,
+      JSON.stringify((replies[index].response as JsonObject).content),
+    ]),
+  );
+});
+
+test("capture off records no reasoning", async (t) => {
+  const run = await tracedRun(t, RESPONSES_MODEL, REASONING_TOOL_TASK, false);
+
+  assert.deepEqual(
+    chatAttributes(run).map((chat) =>
+      ["gen_ai.input.messages", "gen_ai.output.messages"].filter((attribute) => attribute in chat),
+    ),
+    [[], []],
   );
 });
 

@@ -66,6 +66,9 @@ MEMORY_FALLBACK_ATTRIBUTE = "hawser_agents.memory.fallback"
 MEMORY_UNAVAILABLE = "memory_unavailable"
 STREAM_ATTRIBUTE = "hawser_agents.stream"
 WORKFLOW_STEP_ATTRIBUTE = "hawser_agents.workflow.step"
+ENCRYPTED_CONTENT = "encrypted_content"
+ENCRYPTED_CONTENT_MEMBER = f'"{ENCRYPTED_CONTENT}"'
+ENCRYPTED_PLACEHOLDER = "[encrypted]"
 BARE_VALUE_FIRST = "\x21"
 BARE_VALUE_LAST = "\x7e"
 QUOTED_CHARACTERS = frozenset('"=\\')
@@ -277,6 +280,25 @@ def _json_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _masked_ciphertext(value: object) -> object:
+    if isinstance(value, dict):
+        return {
+            key: ENCRYPTED_PLACEHOLDER
+            if key == ENCRYPTED_CONTENT and isinstance(member, str)
+            else _masked_ciphertext(member)
+            for key, member in value.items()
+        }
+    if isinstance(value, list):
+        return [_masked_ciphertext(item) for item in value]
+    return value
+
+
+def _without_reasoning_ciphertext(text: str) -> str:
+    if ENCRYPTED_CONTENT_MEMBER not in text:
+        return text
+    return _json_text(_masked_ciphertext(json.loads(text)))
+
+
 def _capture(span: Span, attribute: str, event: Event, member: str) -> None:
     if member in event:
         span.set_attribute(attribute, _json_text(event[member]))
@@ -362,8 +384,8 @@ class RunTracing:
             "gen_ai.request.model": model,
         }
         if self._capture_content:
-            attributes["gen_ai.input.messages"] = doc_string(
-                effect.get("request"), "model_call.request"
+            attributes["gen_ai.input.messages"] = _without_reasoning_ciphertext(
+                doc_string(effect.get("request"), "model_call.request")
             )
         if doc_object(effect.get("http"), "model_call.http").get("stream") is True:
             attributes[STREAM_ATTRIBUTE] = True
@@ -574,7 +596,11 @@ class RunTracing:
         if failure_class is not None:
             _end_failed(span, failure_class)
             return
-        _capture(span, "gen_ai.output.messages", event, "content")
+        if "content" in event:
+            span.set_attribute(
+                "gen_ai.output.messages",
+                _without_reasoning_ciphertext(_json_text(event["content"])),
+            )
         span.end()
 
     def _end_child_span(self, event: Event) -> None:
