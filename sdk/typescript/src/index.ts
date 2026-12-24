@@ -1,6 +1,6 @@
 export { Agent, AgentTool } from "./agent.ts";
 export type { AgentFileOptions, AgentOptions, AgentToolOptions, Budgets, ModelSettings } from "./agent.ts";
-export type { Permissions, Retry, Rule, RunOptions, StreamEventsOptions } from "./agent.ts";
+export type { Permissions, Retry, Rule, RunOptions } from "./agent.ts";
 export type { CancelOptions, DecisionOptions, DenyOptions, TenantOptions } from "./runs.ts";
 export type { ListRunsOptions, PurgeOptions } from "./runs.ts";
 export type { JsonObject } from "./core.ts";

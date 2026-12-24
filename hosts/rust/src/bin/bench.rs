@@ -11,11 +11,13 @@ use hawser_agents_host_rust::{
     GOVERNED_HISTORY_REQUEST_P99_MS, GOVERNED_MODEL_RESULT_FIXTURE, GOVERNED_START_FIXTURE,
     GOVERNED_START_P99_US, GOVERNED_STEP_P99_US, GOVERNED_TOOL_RESULT_FIXTURE,
     GOVERNED_TOOL_RESULT_P99_US, HISTORY_REQUEST_P99_MS, HistorySetup, LargeRedaction, Latencies,
-    NextInput, OPENAI_HISTORY_REQUEST_P99_MS, ProviderCodec, REDACT_LARGE_PAYLOAD_P99_US,
-    START_P99_US, STEP_P99_US, TREE_HISTORY_REQUEST_P99_MS, TREE_STEP_P99_US,
-    TREE_TOOL_RESULT_P99_US, WORKFLOW_STEP_P99_US, YAML_BOMB_PARSE_P99_MS, YamlBomb, bench_fixture,
-    budget_scale, child_start, governed_step_model_result, large_redaction, over_budget, p99,
-    resume_input, resume_journal, tree_step, tree_tool_result, workflow_step, yaml_bombs,
+    NextInput, OPENAI_HISTORY_REQUEST_P99_MS, OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS,
+    ProviderCodec, REDACT_LARGE_PAYLOAD_P99_US, START_P99_US, STEP_P99_US,
+    STREAM_BATCH_1EVENT_P99_US, STREAM_BATCH_64KIB_P99_US, TREE_HISTORY_REQUEST_P99_MS,
+    TREE_STEP_P99_US, TREE_TOOL_RESULT_P99_US, WORKFLOW_STEP_P99_US, YAML_BOMB_PARSE_P99_MS,
+    YamlBomb, bench_fixture, budget_scale, child_start, governed_step_model_result,
+    large_redaction, over_budget, p99, resume_input, resume_journal, stream_batch, stream_event,
+    tree_step, tree_tool_result, workflow_step, yaml_bombs,
 };
 use serde_json::{Value, json};
 
@@ -55,6 +57,11 @@ const REDACTION_ITERATIONS: Iterations = Iterations {
     measured: 2_000,
 };
 
+const STREAM_BATCH_ITERATIONS: Iterations = Iterations {
+    warm_up: 200,
+    measured: 2_000,
+};
+
 const YAML_BOMB_ITERATIONS: Iterations = Iterations {
     warm_up: 2,
     measured: 20,
@@ -73,7 +80,11 @@ fn main() -> ExitCode {
     };
     let (history_request, history_request_decode) =
         history_request_latencies(&HistorySetup::load());
-    let [(openai_history_request, _), (anthropic_history_request, _)] = ProviderCodec::ALL
+    let [
+        (openai_history_request, _),
+        (anthropic_history_request, _),
+        (openai_responses_history_request, _),
+    ] = ProviderCodec::ALL
         .map(|codec| history_request_latencies(&HistorySetup::load_provider(codec)));
     let (governed_history_request, _) = history_request_latencies(&HistorySetup::load_governed());
     let (tree_history_request, _) = history_request_latencies(&HistorySetup::load_tree());
@@ -91,6 +102,7 @@ fn main() -> ExitCode {
         resume64: resume_latency(64),
         openai_history_request,
         anthropic_history_request,
+        openai_responses_history_request,
         governed_start: start_latency(&governed_start),
         governed_tool_result: next_input_latency(
             &CALL_ITERATIONS,
@@ -113,6 +125,8 @@ fn main() -> ExitCode {
         workflow_step: measured(&WORKFLOW_STEP_ITERATIONS, &workflow_step()),
         redact_large_payload: redaction_latency(&large_redaction()),
         yaml_bomb_parse: yaml_bomb_latency(&yaml_bombs()),
+        stream_batch_64kib: measured(&STREAM_BATCH_ITERATIONS, &stream_batch()),
+        stream_batch_1event: measured(&CALL_ITERATIONS, &stream_event()),
     };
     println!("{}", report_line(&latencies));
     let exceeded = over_budget(&latencies, scale);
@@ -269,6 +283,7 @@ fn report_line(latencies: &Latencies) -> Value {
         "resume64_p99_ms": millis(latencies.resume64),
         OPENAI_HISTORY_REQUEST_P99_MS: millis(latencies.openai_history_request),
         ANTHROPIC_HISTORY_REQUEST_P99_MS: millis(latencies.anthropic_history_request),
+        OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS: millis(latencies.openai_responses_history_request),
         GOVERNED_START_P99_US: micros(latencies.governed_start),
         GOVERNED_TOOL_RESULT_P99_US: micros(latencies.governed_tool_result),
         GOVERNED_STEP_P99_US: micros(latencies.governed_step),
@@ -280,6 +295,8 @@ fn report_line(latencies: &Latencies) -> Value {
         WORKFLOW_STEP_P99_US: micros(latencies.workflow_step),
         REDACT_LARGE_PAYLOAD_P99_US: micros(latencies.redact_large_payload),
         YAML_BOMB_PARSE_P99_MS: millis(latencies.yaml_bomb_parse),
+        STREAM_BATCH_64KIB_P99_US: micros(latencies.stream_batch_64kib),
+        STREAM_BATCH_1EVENT_P99_US: micros(latencies.stream_batch_1event),
     })
 }
 

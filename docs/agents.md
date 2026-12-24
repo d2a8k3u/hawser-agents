@@ -99,7 +99,7 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 
 In TypeScript, `signal` takes an `AbortSignal` that cancels the call. Python cancels with asyncio. See [Streaming and cancellation](streaming.md).
 
-In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `StreamEventsOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`.
+In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`. `streamEvents` takes `RunOptions` plus `children`.
 
 ### Many runs in one Python process
 

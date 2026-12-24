@@ -6,10 +6,11 @@ use hawser_agents_host_rust::{
     ANTHROPIC_HISTORY_REQUEST_P99_MS, CHILD_START_P99_US, GOVERNED_HISTORY_REQUEST_P99_MS,
     GOVERNED_START_P99_US, GOVERNED_STEP_P99_US, GOVERNED_TOOL_RESULT_P99_US,
     HISTORY_REQUEST_P99_MS, LARGE_REDACTION_PAYLOAD_BYTES, Latencies,
-    OPENAI_HISTORY_REQUEST_P99_MS, REDACT_LARGE_PAYLOAD_P99_US, START_P99_US, STEP_P99_US,
-    TREE_HISTORY_REQUEST_P99_MS, TREE_STEP_P99_US, TREE_TOOL_RESULT_P99_US, WORKFLOW_STEP_P99_US,
-    YAML_BOMB_PARSE_P99_MS, budget_scale, large_redaction, over_budget, p99, resume_input,
-    resume_journal,
+    OPENAI_HISTORY_REQUEST_P99_MS, OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS, ProviderCodec,
+    REDACT_LARGE_PAYLOAD_P99_US, START_P99_US, STEP_P99_US, STREAM_BATCH_64KIB_P99_US,
+    STREAM_BATCH_BYTES, STREAM_BATCH_FIXTURE, TREE_HISTORY_REQUEST_P99_MS, TREE_STEP_P99_US,
+    TREE_TOOL_RESULT_P99_US, WORKFLOW_STEP_P99_US, YAML_BOMB_PARSE_P99_MS, bench_fixture,
+    budget_scale, large_redaction, over_budget, p99, resume_input, resume_journal,
 };
 use serde_json::Value;
 
@@ -29,6 +30,7 @@ fn at_budget() -> Latencies {
         resume64: Duration::from_secs(60),
         openai_history_request: Duration::from_millis(10),
         anthropic_history_request: Duration::from_millis(10),
+        openai_responses_history_request: Duration::from_millis(10),
         governed_start: Duration::from_micros(250),
         governed_tool_result: Duration::from_micros(50),
         governed_step: Duration::from_micros(500),
@@ -40,7 +42,99 @@ fn at_budget() -> Latencies {
         workflow_step: Duration::from_millis(1),
         redact_large_payload: Duration::from_millis(1),
         yaml_bomb_parse: Duration::from_secs(1),
+        stream_batch_64kib: Duration::from_millis(2),
+        stream_batch_1event: Duration::from_secs(60),
     }
+}
+
+#[test]
+fn stream_batch_fixture_has_256_events_64_kib_4_calls_2_secrets() {
+    let fixture: Value = serde_json::from_slice(&bench_fixture(STREAM_BATCH_FIXTURE)).unwrap();
+    let events = fixture["stream"]["events"].as_array().unwrap();
+    let data: Vec<&str> = events
+        .iter()
+        .map(|event| event["data"].as_str().unwrap())
+        .collect();
+    let parsed: Vec<Value> = data
+        .iter()
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    let calls = |kind: &str| {
+        parsed
+            .iter()
+            .filter(|event| event["type"] == kind && event["item"]["type"] == "function_call")
+            .count()
+    };
+    let text_delta_bytes: Vec<usize> = data
+        .iter()
+        .zip(&parsed)
+        .filter(|(_, event)| event["type"] == "response.output_text.delta")
+        .map(|(data, _)| data.len())
+        .collect();
+    let batch_bytes: usize = data.iter().map(|data| data.len()).sum();
+    let secrets: Vec<&str> = fixture["start"]["session"]["secrets"]["user"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|secret| secret.as_str().unwrap())
+        .collect();
+
+    assert_eq!(events.len(), 256);
+    assert!(!text_delta_bytes.is_empty());
+    assert!(
+        (STREAM_BATCH_BYTES - text_delta_bytes[0]..=STREAM_BATCH_BYTES).contains(&batch_bytes),
+        "{batch_bytes} bytes"
+    );
+    assert_eq!(
+        (
+            calls("response.output_item.added"),
+            calls("response.output_item.done")
+        ),
+        (4, 4)
+    );
+    assert_eq!(secrets.len(), 2);
+    for secret in secrets {
+        assert!(
+            data.iter().any(|data| data.contains(secret)),
+            "{secret} absent from the batch"
+        );
+    }
+    assert_eq!(fixture["stream"]["type"], "model_stream");
+    assert_eq!(fixture["start"]["session"]["stream"], true);
+}
+
+#[test]
+fn over_budget_names_a_slow_stream_batch() {
+    let stream_batch_over = Latencies {
+        stream_batch_64kib: Duration::from_micros(2_001),
+        stream_batch_1event: Duration::from_secs(60),
+        ..at_budget()
+    };
+
+    assert_eq!(
+        over_budget(&stream_batch_over, 1.0),
+        [STREAM_BATCH_64KIB_P99_US]
+    );
+}
+
+#[test]
+fn responses_history_fixture_routes_to_responses() {
+    let fixture: Value = serde_json::from_slice(&bench_fixture(
+        ProviderCodec::OpenAiResponses.fixture_name(),
+    ))
+    .unwrap();
+    let doc: Value = serde_json::from_str(
+        &Run::new().handle_json(&serde_json::to_vec(&fixture["start"]).unwrap()),
+    )
+    .unwrap();
+    let run_started: Value =
+        serde_json::from_str(doc["ok"]["entries"][0].as_str().unwrap()).unwrap();
+
+    assert_eq!(
+        run_started["agent"]["runtime"]["chain"][0]["api"],
+        "responses"
+    );
+    assert_eq!(doc["ok"]["effects"][0]["http"]["path"], "/responses");
 }
 
 #[test]
@@ -226,6 +320,7 @@ fn budget_scale_applies_and_rejects_invalid() {
             STEP_P99_US,
             OPENAI_HISTORY_REQUEST_P99_MS,
             ANTHROPIC_HISTORY_REQUEST_P99_MS,
+            OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS,
             GOVERNED_START_P99_US,
             GOVERNED_TOOL_RESULT_P99_US,
             GOVERNED_STEP_P99_US,
@@ -236,7 +331,8 @@ fn budget_scale_applies_and_rejects_invalid() {
             TREE_STEP_P99_US,
             WORKFLOW_STEP_P99_US,
             REDACT_LARGE_PAYLOAD_P99_US,
-            YAML_BOMB_PARSE_P99_MS
+            YAML_BOMB_PARSE_P99_MS,
+            STREAM_BATCH_64KIB_P99_US
         ]
     );
     for invalid in ["abc", "", "0", "-1", "NaN", "inf", "1e-3", "+1", "."] {

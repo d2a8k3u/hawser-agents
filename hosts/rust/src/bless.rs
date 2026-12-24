@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use crate::HISTORY_TOOL_OUTPUT_PATH;
-use crate::bench::{BENCH_DIR, ProviderCodec, governed_fixtures, tree_fixtures};
+use crate::bench::{
+    BENCH_DIR, ProviderCodec, STREAM_BATCH_FIXTURE, governed_fixtures, stream_batch_fixture,
+    tree_fixtures,
+};
 use crate::driver::{Drive, DriveError, drive, drive_drift};
 use crate::expect::{Mismatch, check};
 use crate::golden_lock::{GOLDEN_LOCK_FILE, GoldenLock};
@@ -67,12 +70,16 @@ pub fn bless(scenarios: &[Scenario]) -> Result<Vec<Blessed>, Vec<Refusal>> {
         path: Path::new(BENCH_DIR).join(codec.fixture_name()),
         contents: format!("{:#}\n", codec.fixture()),
     }));
-    blessed.extend(governed_fixtures().into_iter().chain(tree_fixtures()).map(
-        |(name, fixture)| Blessed {
-            path: Path::new(BENCH_DIR).join(name),
-            contents: format!("{fixture:#}\n"),
-        },
-    ));
+    blessed.extend(
+        governed_fixtures()
+            .into_iter()
+            .chain(tree_fixtures())
+            .chain([(STREAM_BATCH_FIXTURE, stream_batch_fixture())])
+            .map(|(name, fixture)| Blessed {
+                path: Path::new(BENCH_DIR).join(name),
+                contents: format!("{fixture:#}\n"),
+            }),
+    );
     Ok(blessed)
 }
 

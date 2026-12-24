@@ -1,0 +1,1105 @@
+{
+  "start": {
+    "agent": {
+      "instructions": "Answer briefly.",
+      "model": "gpt-6.2-sol",
+      "name": "assistant",
+      "runtime": {},
+      "tools": [
+        {
+          "description": "Add two integers",
+          "name": "add",
+          "parameters": {
+            "properties": {
+              "a": {
+                "type": "integer"
+              },
+              "b": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "a",
+              "b"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "description": "Return the text unchanged",
+          "name": "echo",
+          "parameters": {
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "description": "Fail with the given message",
+          "name": "fail",
+          "parameters": {
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "message"
+            ],
+            "type": "object"
+          }
+        }
+      ]
+    },
+    "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "run_id": "stream-batch",
+    "session": {
+      "secrets": {
+        "user": {
+          "stream_call_secret": "bench-canary-stream-call-7d41c9e2",
+          "stream_text_secret": "bench-canary-stream-text-7d41c9e2"
+        }
+      },
+      "stream": true
+    },
+    "tenant": "bench",
+    "type": "start",
+    "v": 1
+  },
+  "stream": {
+    "effect": 1,
+    "events": [
+      {
+        "data": "{\"response\":{\"created_at\":1765362000,\"id\":\"resp_bench_stream\",\"model\":\"gpt-6.2-sol\",\"object\":\"response\",\"output\":[],\"status\":\"in_progress\",\"usage\":null},\"sequence_number\":0,\"type\":\"response.created\"}",
+        "event": "response.created"
+      },
+      {
+        "data": "{\"item\":{\"content\":[],\"id\":\"msg_bench_stream\",\"role\":\"assistant\",\"status\":\"in_progress\",\"type\":\"message\"},\"output_index\":0,\"sequence_number\":1,\"type\":\"response.output_item.added\"}",
+        "event": "response.output_item.added"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"The quarterly report lists revenue, costs and risks for each desk. T\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":2,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"he quarterly report lists revenue, costs and risks for each desk. Th\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":3,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"e quarterly report lists revenue, costs and risks for each desk. The\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":4,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\" quarterly report lists revenue, costs and risks for each desk. The \",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":5,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"quarterly report lists revenue, costs and risks for each desk. The q\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":6,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"uarterly report lists revenue, costs and risks for each desk. The qu\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":7,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"arterly report lists revenue, costs and risks for each desk. The qua\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":8,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"rterly report lists revenue, costs and risks for each desk. The quar\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":9,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"terly report lists revenue, costs and risks for each desk. The quart\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":10,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"erly report lists revenue, costs and risks for each desk. The quarte\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":11,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"rly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":12,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":13,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":14,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":15,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":16,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":17,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":18,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":19,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":20,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":21,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":22,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":23,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":24,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":25,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":26,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":27,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":28,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":29,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":30,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":31,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":32,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":33,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":34,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":35,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":36,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":37,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":38,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":39,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":40,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":41,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":42,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":43,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":44,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":45,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":46,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":47,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":48,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":49,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":50,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":51,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":52,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":53,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":54,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":55,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":56,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":57,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":58,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":59,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":60,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":61,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":62,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":63,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":64,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":65,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":66,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":67,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":68,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":69,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":70,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":71,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":72,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":73,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":74,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":75,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":76,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":77,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":78,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":79,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":80,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":81,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":82,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":83,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":84,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":85,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":86,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":87,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":88,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":89,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":90,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":91,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":92,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":93,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":94,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":95,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":96,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":97,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":98,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":99,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":100,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":101,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":102,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":103,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":104,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":105,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":106,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":107,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":108,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":109,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":110,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":111,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":112,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":113,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"bench-canary-stream-text-7d41c9e2ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":114,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":115,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":116,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":117,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":118,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":119,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":120,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":121,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":122,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":123,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":124,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":125,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":126,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":127,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":128,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":129,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":130,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":131,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":132,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":133,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":134,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":135,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":136,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":137,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":138,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":139,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":140,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":141,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":142,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":143,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":144,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":145,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":146,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":147,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":148,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":149,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":150,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":151,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":152,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":153,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":154,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":155,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":156,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":157,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":158,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":159,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":160,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":161,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":162,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":163,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":164,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":165,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":166,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":167,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":168,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":169,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":170,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":171,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":172,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":173,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":174,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":175,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":176,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":177,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":178,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":179,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":180,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":181,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":182,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":183,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":184,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":185,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":186,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":187,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":188,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":189,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":190,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":191,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":192,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":193,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":194,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":195,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":196,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":197,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":198,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":199,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":200,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":201,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":202,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":203,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":204,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":205,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":206,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":207,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":208,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":209,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":210,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":211,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":212,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":213,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":214,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":215,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":216,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":217,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":218,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":219,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":220,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":221,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":222,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":223,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":224,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":225,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"content_index\":0,\"delta\":\"ly report lists revenue, costs and risks for each desk. The quarter\",\"item_id\":\"msg_bench_stream\",\"output_index\":0,\"sequence_number\":226,\"type\":\"response.output_text.delta\"}",
+        "event": "response.output_text.delta"
+      },
+      {
+        "data": "{\"item\":{\"content\":[{\"annotations\":[],\"text\":\"The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterbench-canary-stream-text-7d41c9e2ly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarterly report lists revenue, costs and risks for each desk. The quarter\",\"type\":\"output_text\"}],\"id\":\"msg_bench_stream\",\"role\":\"assistant\",\"status\":\"completed\",\"type\":\"message\"},\"output_index\":0,\"sequence_number\":227,\"type\":\"response.output_item.done\"}",
+        "event": "response.output_item.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"\",\"call_id\":\"call_bench_stream_0\",\"id\":\"fc_bench_stream_0\",\"name\":\"echo\",\"status\":\"in_progress\",\"type\":\"function_call\"},\"output_index\":1,\"sequence_number\":228,\"type\":\"response.output_item.added\"}",
+        "event": "response.output_item.added"
+      },
+      {
+        "data": "{\"delta\":\"{\\\"text\\\":\\\"\",\"item_id\":\"fc_bench_stream_0\",\"output_index\":1,\"sequence_number\":229,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"des\",\"item_id\":\"fc_bench_stream_0\",\"output_index\":1,\"sequence_number\":230,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"k 0\",\"item_id\":\"fc_bench_stream_0\",\"output_index\":1,\"sequence_number\":231,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"\\\"}\",\"item_id\":\"fc_bench_stream_0\",\"output_index\":1,\"sequence_number\":232,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"arguments\":\"{\\\"text\\\":\\\"desk 0\\\"}\",\"item_id\":\"fc_bench_stream_0\",\"output_index\":1,\"sequence_number\":233,\"type\":\"response.function_call_arguments.done\"}",
+        "event": "response.function_call_arguments.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"{\\\"text\\\":\\\"desk 0\\\"}\",\"call_id\":\"call_bench_stream_0\",\"id\":\"fc_bench_stream_0\",\"name\":\"echo\",\"status\":\"completed\",\"type\":\"function_call\"},\"output_index\":1,\"sequence_number\":234,\"type\":\"response.output_item.done\"}",
+        "event": "response.output_item.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"\",\"call_id\":\"call_bench_stream_1\",\"id\":\"fc_bench_stream_1\",\"name\":\"echo\",\"status\":\"in_progress\",\"type\":\"function_call\"},\"output_index\":2,\"sequence_number\":235,\"type\":\"response.output_item.added\"}",
+        "event": "response.output_item.added"
+      },
+      {
+        "data": "{\"delta\":\"{\\\"text\\\":\\\"\",\"item_id\":\"fc_bench_stream_1\",\"output_index\":2,\"sequence_number\":236,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"des\",\"item_id\":\"fc_bench_stream_1\",\"output_index\":2,\"sequence_number\":237,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"k 1\",\"item_id\":\"fc_bench_stream_1\",\"output_index\":2,\"sequence_number\":238,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"\\\"}\",\"item_id\":\"fc_bench_stream_1\",\"output_index\":2,\"sequence_number\":239,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"arguments\":\"{\\\"text\\\":\\\"desk 1\\\"}\",\"item_id\":\"fc_bench_stream_1\",\"output_index\":2,\"sequence_number\":240,\"type\":\"response.function_call_arguments.done\"}",
+        "event": "response.function_call_arguments.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"{\\\"text\\\":\\\"desk 1\\\"}\",\"call_id\":\"call_bench_stream_1\",\"id\":\"fc_bench_stream_1\",\"name\":\"echo\",\"status\":\"completed\",\"type\":\"function_call\"},\"output_index\":2,\"sequence_number\":241,\"type\":\"response.output_item.done\"}",
+        "event": "response.output_item.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"\",\"call_id\":\"call_bench_stream_2\",\"id\":\"fc_bench_stream_2\",\"name\":\"echo\",\"status\":\"in_progress\",\"type\":\"function_call\"},\"output_index\":3,\"sequence_number\":242,\"type\":\"response.output_item.added\"}",
+        "event": "response.output_item.added"
+      },
+      {
+        "data": "{\"delta\":\"{\\\"text\\\":\\\"\",\"item_id\":\"fc_bench_stream_2\",\"output_index\":3,\"sequence_number\":243,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"bench-canary-str\",\"item_id\":\"fc_bench_stream_2\",\"output_index\":3,\"sequence_number\":244,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"eam-call-7d41c9e2\",\"item_id\":\"fc_bench_stream_2\",\"output_index\":3,\"sequence_number\":245,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"\\\"}\",\"item_id\":\"fc_bench_stream_2\",\"output_index\":3,\"sequence_number\":246,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"arguments\":\"{\\\"text\\\":\\\"bench-canary-stream-call-7d41c9e2\\\"}\",\"item_id\":\"fc_bench_stream_2\",\"output_index\":3,\"sequence_number\":247,\"type\":\"response.function_call_arguments.done\"}",
+        "event": "response.function_call_arguments.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"{\\\"text\\\":\\\"bench-canary-stream-call-7d41c9e2\\\"}\",\"call_id\":\"call_bench_stream_2\",\"id\":\"fc_bench_stream_2\",\"name\":\"echo\",\"status\":\"completed\",\"type\":\"function_call\"},\"output_index\":3,\"sequence_number\":248,\"type\":\"response.output_item.done\"}",
+        "event": "response.output_item.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"\",\"call_id\":\"call_bench_stream_3\",\"id\":\"fc_bench_stream_3\",\"name\":\"echo\",\"status\":\"in_progress\",\"type\":\"function_call\"},\"output_index\":4,\"sequence_number\":249,\"type\":\"response.output_item.added\"}",
+        "event": "response.output_item.added"
+      },
+      {
+        "data": "{\"delta\":\"{\\\"text\\\":\\\"\",\"item_id\":\"fc_bench_stream_3\",\"output_index\":4,\"sequence_number\":250,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"des\",\"item_id\":\"fc_bench_stream_3\",\"output_index\":4,\"sequence_number\":251,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"k 3\",\"item_id\":\"fc_bench_stream_3\",\"output_index\":4,\"sequence_number\":252,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"delta\":\"\\\"}\",\"item_id\":\"fc_bench_stream_3\",\"output_index\":4,\"sequence_number\":253,\"type\":\"response.function_call_arguments.delta\"}",
+        "event": "response.function_call_arguments.delta"
+      },
+      {
+        "data": "{\"arguments\":\"{\\\"text\\\":\\\"desk 3\\\"}\",\"item_id\":\"fc_bench_stream_3\",\"output_index\":4,\"sequence_number\":254,\"type\":\"response.function_call_arguments.done\"}",
+        "event": "response.function_call_arguments.done"
+      },
+      {
+        "data": "{\"item\":{\"arguments\":\"{\\\"text\\\":\\\"desk 3\\\"}\",\"call_id\":\"call_bench_stream_3\",\"id\":\"fc_bench_stream_3\",\"name\":\"echo\",\"status\":\"completed\",\"type\":\"function_call\"},\"output_index\":4,\"sequence_number\":255,\"type\":\"response.output_item.done\"}",
+        "event": "response.output_item.done"
+      }
+    ],
+    "type": "model_stream"
+  }
+}

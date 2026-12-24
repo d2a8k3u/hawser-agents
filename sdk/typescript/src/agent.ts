@@ -104,8 +104,6 @@ export type FileWiring = {
 
 export type { RunOptions } from "./runs.ts";
 
-export type StreamEventsOptions = RunOptions & { readonly children?: boolean };
-
 type QueuePut<E extends RunEvent> = (event: E, pauses?: StreamPauses) => Promise<void>;
 
 function textStreamEvents(doc: Doc): StreamEvent[] {
@@ -379,7 +377,7 @@ export class Agent extends TreeRuns {
 
   streamEvents(
     input: string,
-    { children = false, ...options }: StreamEventsOptions = {},
+    { children = false, ...options }: RunOptions & { readonly children?: boolean } = {},
   ): AsyncGenerator<RunEvent, void, undefined> {
     return this.#streamed<RunEvent>(input, options, (put) => ({
       stream: projected(docRunEvents, put),
