@@ -245,6 +245,14 @@ async function clientStays(response: ServerResponse, ms: number): Promise<boolea
   }
 }
 
+export async function closedPort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, LOOPBACK_HOST, resolve));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
 export class FakeMcpHttp {
   readonly script: Script;
   readonly records: FakeRecord[] = [];

@@ -74,6 +74,12 @@ export class ConnectionLost extends Error {
   }
 }
 
+export class ConnectFailed extends ConnectionLost {
+  static {
+    this.prototype.name = "ConnectFailed";
+  }
+}
+
 export class ConnectTimedOut extends Error {
   static {
     this.prototype.name = "ConnectTimedOut";
@@ -100,13 +106,18 @@ function replyOrConnectionLost(
 ): Promise<IncomingMessage> {
   const { promise, resolve, reject } = Promise.withResolvers<IncomingMessage>();
   let connecting: Socket | undefined;
+  let connected = false;
+  const markConnected = (): void => {
+    connected = true;
+    stopConnectLimit();
+  };
   const stopConnectLimit = (): void => {
     clearTimeout(connectLimit);
-    connecting?.off(connectedEvent, stopConnectLimit);
+    connecting?.off(connectedEvent, markConnected);
   };
   const lose = (cause: unknown): void => {
     release();
-    reject(new ConnectionLost(cause));
+    reject(connected ? new ConnectionLost(cause) : new ConnectFailed(cause));
   };
   const loseToAbort = (): void => lose(signal.reason);
   const release = (): void => {
@@ -123,11 +134,11 @@ function replyOrConnectionLost(
   outgoing.once("close", stopConnectLimit);
   outgoing.once("socket", (socket) => {
     if (!socket.connecting) {
-      stopConnectLimit();
+      markConnected();
       return;
     }
     connecting = socket;
-    socket.once(connectedEvent, stopConnectLimit);
+    socket.once(connectedEvent, markConnected);
   });
   outgoing.once("response", (response) => {
     release();

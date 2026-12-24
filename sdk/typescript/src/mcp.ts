@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { untilAborted } from "./cancel.ts";
 import { callJson, CoreRejected, type JsonObject, type McpRoute } from "./core.ts";
 import { CoreDefect, McpLegacyServer, McpServerUnavailable, StartError } from "./errors.ts";
-import { HttpPool, isSendableHeader } from "./http-pool.ts";
+import { ConnectFailed, HttpPool, isSendableHeader } from "./http-pool.ts";
 import { BodyTooLarge, UNENCODED_REPLY_HEADERS, cappedChunks, isContentEncoded } from "./http-reply.ts";
 import { logWarning } from "./log.ts";
 import { baseUrlProblem, bearerAuthorization, requireMaxInFlight, requireTimeoutS } from "./providers.ts";
@@ -147,10 +147,32 @@ const SERVER_UNAVAILABLE = "MCP server unavailable";
 const RESULT_INVALID = "MCP result invalid";
 const LISTING_TOO_LARGE = "MCP tool listing too large";
 const TOOL_FAILED = "MCP tool reported an error";
+const REQUEST_UNBUILDABLE = "MCP request could not be built";
+const UNBUILDABLE_REQUEST_CODE_PREFIX = "ERR_INVALID_";
 const NO_HEADERS: Readonly<Record<string, string>> = Object.freeze({});
+export const MAX_CALL_ATTEMPTS = 3;
+export const RETRY_BACKOFF_BASE_S = 0.5;
+const RETRY_BACKOFF_FACTOR = 2;
+const HEADER_MISMATCH_RETRY_ATTEMPT = 1;
+const HEADER_MISMATCH_DELAY_S = 0;
 const FACTORY_BUILT = new WeakSet<McpServer>();
 
-class Fault extends Error {
+export type RetryReason = "unsent" | "unavailable" | "header_mismatch";
+
+export function retryDelayS(attempt: number, reason: RetryReason, idempotent: boolean): number | undefined {
+  if (attempt >= MAX_CALL_ATTEMPTS) {
+    return undefined;
+  }
+  if (reason === "header_mismatch") {
+    return attempt === HEADER_MISMATCH_RETRY_ATTEMPT ? HEADER_MISMATCH_DELAY_S : undefined;
+  }
+  if (reason === "unavailable" && !idempotent) {
+    return undefined;
+  }
+  return RETRY_BACKOFF_BASE_S * RETRY_BACKOFF_FACTOR ** (attempt - 1);
+}
+
+export class Fault extends Error {
   static {
     this.prototype.name = "McpFault";
   }
@@ -163,6 +185,16 @@ class Legacy extends Fault {
 
   constructor() {
     super(SERVER_UNAVAILABLE);
+  }
+}
+
+export class Unsent extends Fault {
+  static {
+    this.prototype.name = "McpUnsent";
+  }
+
+  constructor(options?: ErrorOptions) {
+    super(SERVER_UNAVAILABLE, options);
   }
 }
 
@@ -442,6 +474,28 @@ function transportFailure(error: unknown, signal: AbortSignal): unknown {
   return signal.aborted ? signal.reason : new Fault(SERVER_UNAVAILABLE, { cause: error });
 }
 
+function isUnbuildableRequest(error: unknown): boolean {
+  return (
+    error instanceof TypeError &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    error.code.startsWith(UNBUILDABLE_REQUEST_CODE_PREFIX)
+  );
+}
+
+function postFailure(error: unknown, signal: AbortSignal): unknown {
+  if (signal.aborted) {
+    return signal.reason;
+  }
+  if (error instanceof ConnectFailed) {
+    return new Unsent({ cause: error });
+  }
+  if (isUnbuildableRequest(error)) {
+    return new CoreDefect(REQUEST_UNBUILDABLE);
+  }
+  return transportFailure(error, signal);
+}
+
 async function within<T>(
   ms: number,
   parent: AbortSignal,
@@ -526,7 +580,7 @@ async function httpReply(response: IncomingMessage, id: number, signal: AbortSig
   throw new Fault(succeeded ? RESULT_INVALID : SERVER_UNAVAILABLE);
 }
 
-class HttpTransport implements Transport {
+export class HttpTransport implements Transport {
   readonly #url: URL;
   readonly #pool: HttpPool;
   readonly #connectTimeoutMs: number;
@@ -583,7 +637,7 @@ class HttpTransport implements Transport {
         connectTimeoutMs: this.#connectTimeoutMs,
       });
     } catch (error) {
-      throw transportFailure(error, signal);
+      throw postFailure(error, signal);
     }
   }
 }
@@ -660,11 +714,11 @@ function spawned(server: McpStdio): Promise<StdioChild> {
       stdio: ["pipe", "pipe", "ignore"],
     });
     child.once("spawn", () => resolve(child));
-    child.once("error", (error) => reject(new Fault(SERVER_UNAVAILABLE, { cause: error })));
+    child.once("error", (error) => reject(new Unsent({ cause: error })));
   });
 }
 
-class Child {
+export class Child {
   gone = false;
   goneAtMs = 0;
   answered = false;
@@ -696,7 +750,7 @@ class Child {
   exchange(id: number, request: string, signal: AbortSignal): Promise<Reply> {
     return new Promise((resolve, reject) => {
       if (this.gone || signal.aborted) {
-        reject(signal.aborted ? signal.reason : new Fault(SERVER_UNAVAILABLE));
+        reject(signal.aborted ? signal.reason : new Unsent());
         return;
       }
       const abandon = (): void => {
@@ -763,7 +817,7 @@ class Child {
   }
 }
 
-class StdioTransport implements Transport {
+export class StdioTransport implements Transport {
   readonly #server: McpStdio;
   readonly #closed: AbortSignal;
   #child: Child | undefined;
