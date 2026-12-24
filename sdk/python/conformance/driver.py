@@ -558,6 +558,11 @@ class _Driver:
                 submitted = await self._model_result(effect)
             elif effect_type == "approval_request":
                 submitted = await self._approval(effect)
+            elif effect_type == "tool_interrupted":
+                submitted = {
+                    "type": "tool_interrupted",
+                    "effect": seq_of(effect, "tool_interrupted"),
+                }
             else:
                 raise ShapeError(f"unknown effect type {effect_type}")
             output = self.submit(submitted)

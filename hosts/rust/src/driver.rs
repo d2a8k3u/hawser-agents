@@ -266,6 +266,9 @@ where
                 }
                 "model_call" => self.model_reply(effect)?,
                 "approval_request" => approval_input(self.scenario, effect)?,
+                "tool_interrupted" => {
+                    json!({"type": "tool_interrupted", "effect": number(effect, "seq")?})
+                }
                 other => {
                     return Err(DriveError::Output(format!("unknown effect type {other}")));
                 }

@@ -636,6 +636,8 @@ class Driver {
         return this.#modelResult(effect);
       case "approval_request":
         return this.#approval(effect);
+      case "tool_interrupted":
+        return { type: "tool_interrupted", effect: seqOf(effect, "tool_interrupted") };
       default:
         throw new ShapeError(`unknown effect type ${effectType}`);
     }
