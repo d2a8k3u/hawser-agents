@@ -55,6 +55,7 @@ HEADER_MISMATCHED = "header_mismatched"
 TOOL_ERROR = "tool_error"
 EXIT = "exit"
 HANG = "hang"
+HELD = "held"
 EXPIRED = "expired"
 MALFORMED = "malformed"
 NON_FINITE = "non_finite"
@@ -314,7 +315,7 @@ def _call(
         return Answer(text_result(request_id, script.texts[str(name)]))
     arguments = params.get("arguments", {})
     echoed = text_result(request_id, json.dumps(arguments, sort_keys=True))
-    return Answer(echoed, COMPRESSED if fault == COMPRESSED else None)
+    return Answer(echoed, fault if fault in (COMPRESSED, HELD) else None)
 
 
 def closed_port() -> int:
@@ -385,6 +386,7 @@ class FakeMcpHttp:
         self._live_sessions: set[str] = set()
         self._connections: set[socket.socket] = set()
         self._lock = threading.Lock()
+        self._held_released = threading.Event()
         self._server = _BurstTolerantHTTPServer(
             ("127.0.0.1", port), self._handler_class()
         )
@@ -420,6 +422,9 @@ class FakeMcpHttp:
         for connection in connections:
             with suppress(OSError):
                 connection.shutdown(socket.SHUT_RDWR)
+
+    def release_held(self) -> None:
+        self._held_released.set()
 
     def expire_sessions(self) -> None:
         with self._lock:
@@ -600,6 +605,8 @@ class FakeMcpHttp:
                 if answered.fault in HTTP_REJECTIONS and answered.reply is not None:
                     self._send_json(400, answered.reply)
                     return
+                if answered.fault == HELD:
+                    fake._held_released.wait(HANG_S)
                 waited_s = HANG_S if answered.fault == HANG else fake.script.delay_s
                 if not self._client_stays(waited_s):
                     fake._record({"event": "closed"})

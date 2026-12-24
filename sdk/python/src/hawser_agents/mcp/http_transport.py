@@ -2,7 +2,7 @@ import asyncio
 import itertools
 import logging
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -22,6 +22,7 @@ from hawser_agents.mcp.jsonrpc import (
     INITIALIZED,
     LEGACY_PROTOCOL_VERSION,
     MAX_SERVER_REQUESTS_PER_STREAM,
+    MAX_SESSIONS_PER_SERVER,
     MODERN_ERROR_CODES,
     NOTIFY_TIMEOUT_S,
     PROTOCOL_VERSION,
@@ -84,9 +85,13 @@ class Session:
     id: str | None = field(repr=False)
     bearer: str | None = field(repr=False)
     answered: bool = False
+    requests_in_flight: int = 0
 
-    def serves(self, bearer: str | None) -> bool:
-        return self.id is None or self.bearer == bearer
+
+@dataclass(eq=False)
+class Opening:
+    turn: asyncio.Lock = field(default_factory=asyncio.Lock)
+    callers: int = 0
 
 
 @dataclass(frozen=True)
@@ -116,8 +121,9 @@ class HttpTransport:
         self._url = server.url
         self._ids = itertools.count(1)
         self._era: Era | None = None
-        self._session: Session | None = None
-        self._opening = asyncio.Lock()
+        self._sessions: dict[str | None, Session] = {}
+        self._evicted: set[Session] = set()
+        self._openings: dict[str | None, Opening] = {}
         self._background: set[asyncio.Task[None]] = set()
         self._closed = False
         connections = server.max_in_flight + LISTING_CONNECTIONS
@@ -166,11 +172,16 @@ class HttpTransport:
 
     async def aclose(self) -> None:
         self._closed = True
-        session, self._session = self._session, None
+        unended = [
+            session
+            for session in (*self._sessions.values(), *self._evicted)
+            if session.id is not None
+        ]
+        self._sessions.clear()
+        self._evicted.clear()
         if self._background:
             await asyncio.wait(self._background)
-        if session is not None and session.id is not None:
-            await self._ended(session)
+        await asyncio.gather(*(self._ended(session) for session in unended))
         await self._client.aclose()
 
     def abandon(self) -> None:
@@ -186,44 +197,95 @@ class HttpTransport:
         session = await self._session_for(bearer)
         request_id = next(self._ids)
         notice_headers = _legacy_headers(session, {}, bearer)
-        try:
-            answered = await self._posted(
-                request_text(request_id, method, params, modern=False),
-                _legacy_headers(session, headers, bearer),
-                request_id,
-                self._server_request_handler(notice_headers),
-            )
-        except asyncio.CancelledError:
-            self._in_background(
-                self._cancel_notified(cancellation_text(request_id), notice_headers)
-            )
-            raise
-        if session.id is not None and answered.status == httpx.codes.NOT_FOUND:
-            if self._session is session:
-                self._session = None
-            raise Unsent if session.answered else Fault(SERVER_UNAVAILABLE)
+        with self._request_in_flight(session):
+            try:
+                answered = await self._posted(
+                    request_text(request_id, method, params, modern=False),
+                    _legacy_headers(session, headers, bearer),
+                    request_id,
+                    self._server_request_handler(notice_headers),
+                )
+            except asyncio.CancelledError:
+                self._in_background(
+                    self._cancel_notified(cancellation_text(request_id), notice_headers)
+                )
+                raise
+            if session.id is not None and answered.status == httpx.codes.NOT_FOUND:
+                self._forget(session)
+                raise Unsent if session.answered else Fault(SERVER_UNAVAILABLE)
         if answered.reply is None:
             raise _unanswered(answered.status)
         session.answered = True
         return answered.reply
 
     async def _open_session(self, bearer: str | None) -> None:
-        async with self._opening:
-            if self._era is not None:
-                return
-            self._session = await self._opened_session(bearer)
-            self._era = "legacy"
+        if self._era is not None:
+            return
+        await self._session_for(bearer)
+        self._era = "legacy"
 
     async def _session_for(self, bearer: str | None) -> Session:
-        async with self._opening:
-            held = self._session
-            if held is not None and held.serves(bearer):
+        held = self._held(bearer)
+        if held is not None:
+            return held
+        async with self._opening(bearer):
+            held = self._held(bearer)
+            if held is not None:
                 return held
             opened = await self._opened_session(bearer)
-            self._session = opened
-            if held is not None:
-                self._in_background(self._ended(held))
+            self._hold(opened)
             return opened
+
+    def _held(self, bearer: str | None) -> Session | None:
+        own = self._sessions.get(bearer)
+        if own is not None:
+            return own
+        return next(
+            (session for session in self._sessions.values() if session.id is None),
+            None,
+        )
+
+    @asynccontextmanager
+    async def _opening(self, bearer: str | None) -> AsyncIterator[None]:
+        opening = self._openings.setdefault(bearer, Opening())
+        opening.callers += 1
+        try:
+            async with opening.turn:
+                yield
+        finally:
+            opening.callers -= 1
+            if opening.callers == 0:
+                del self._openings[bearer]
+
+    def _hold(self, opened: Session) -> None:
+        self._sessions[opened.bearer] = opened
+        if len(self._sessions) <= MAX_SESSIONS_PER_SERVER:
+            return
+        least_recently_used = self._sessions.pop(next(iter(self._sessions)))
+        if least_recently_used.id is not None:
+            self._evicted.add(least_recently_used)
+            self._end_if_drained(least_recently_used)
+
+    def _forget(self, session: Session) -> None:
+        if self._sessions.get(session.bearer) is session:
+            del self._sessions[session.bearer]
+        self._evicted.discard(session)
+
+    @contextmanager
+    def _request_in_flight(self, session: Session) -> Iterator[None]:
+        most_recently_used = self._sessions.pop(session.bearer)
+        self._sessions[session.bearer] = most_recently_used
+        session.requests_in_flight += 1
+        try:
+            yield
+        finally:
+            session.requests_in_flight -= 1
+            self._end_if_drained(session)
+
+    def _end_if_drained(self, session: Session) -> None:
+        if session.requests_in_flight == 0 and session in self._evicted:
+            self._evicted.discard(session)
+            self._in_background(self._ended(session))
 
     def _server_request_handler(
         self, reply_headers: Mapping[str, str]

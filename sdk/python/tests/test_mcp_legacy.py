@@ -18,6 +18,7 @@ from fake_mcp import (
     EXIT,
     EXPIRED,
     HANG,
+    HELD,
     INITIALIZE,
     INITIALIZED,
     LEGACY_VERSION,
@@ -112,7 +113,13 @@ REOPENED_SESSION_ID = f"{SESSION_ID}-2"
 CANARY_SESSION_ID = "canary-session-5e2b"
 OPENING_BEARER = "bearer-opening-4d1a"
 ROTATED_BEARER = "bearer-rotated-8e3c"
+THIRD_BEARER = "bearer-third-6b7d"
 OPENER = {SERVER: OPENING_BEARER}
+OPENED_SESSION = (SESSION_ID, f"Bearer {OPENING_BEARER}")
+ROTATED_SESSION = (REOPENED_SESSION_ID, f"Bearer {ROTATED_BEARER}")
+RUNS_PER_BEARER = 4
+CALLS_PER_RUN = 5
+UNBLOCKED_WITHIN_S = 1.0
 MCP_SESSION_END_FAILED = "mcp_session_end_failed"
 MCP_REPLY_FAILED = "mcp_reply_failed"
 MAX_SERVER_REQUESTS_PER_STREAM = 16
@@ -121,7 +128,6 @@ LONG_CALL_TIMEOUT_S = 60
 CALL_CANCELLED = "cancelled"
 NOTICE_ANSWER_DELAY_S = 0.1
 QUICK_NOTIFY_TIMEOUT_S = 0.3
-HUNG_POST_BOUND_S = 5.0
 REPLY_HOLD_S = 1.5
 PING: Message = {"jsonrpc": "2.0", "id": "ping-1", "method": "ping"}
 Outcome = TypeVar("Outcome")
@@ -616,8 +622,12 @@ async def listed_by_opener(servers: McpServers) -> None:
     await servers.tool_docs(OPENER)
 
 
+def search_call_as(servers: McpServers, bearer: str) -> Awaitable[McpOutcome]:
+    return servers.call(route_to("search"), ARGUMENTS, TENANT, {SERVER: bearer})
+
+
 def opener_search_call(servers: McpServers) -> Awaitable[McpOutcome]:
-    return servers.call(route_to("search"), ARGUMENTS, TENANT, OPENER)
+    return search_call_as(servers, OPENING_BEARER)
 
 
 SESSION_END_FAILED: list[dict[str, object]] = [
@@ -665,6 +675,24 @@ async def awaited_call(servers: McpServers, fake: FakeMcpHttp) -> object:
     return await opener_search_call(servers)
 
 
+async def called_by_two_bearers(servers: McpServers, fake: FakeMcpHttp) -> object:
+    await servers.tool_docs(OPENER)
+    return await search_call_as(servers, ROTATED_BEARER)
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_stateless_session_serves_every_bearer() -> None:
+    with FakeMcpHttp(replace(LEGACY, stateless=True)) as fake:
+        outcome = on_servers(
+            McpHttp(SERVER, fake.url),
+            lambda servers: called_by_two_bearers(servers, fake),
+        )
+        opened = requests_of(fake.records, INITIALIZE)
+
+    assert outcome == ECHOED_ARGUMENTS
+    assert len(opened) == 1
+
+
 async def cancelled_call(servers: McpServers, fake: FakeMcpHttp) -> object:
     await servers.tool_docs(OPENER)
     calling = asyncio.ensure_future(opener_search_call(servers))
@@ -710,15 +738,19 @@ def test_abandoned_request_sends_cancel_notice(
     assert closed.pending_tasks == 0
 
 
-HUNG_POSTS: dict[str, tuple[Script, Abandon, list[dict[str, object]]]] = {
-    "session_delete": (
+HUNG_POSTS: dict[
+    str, tuple[Script, Abandon, set[str | None], list[dict[str, object]]]
+] = {
+    "session_deletes": (
         replace(LEGACY, faults={DELETE: HANG}),
-        awaited_call,
-        SESSION_END_FAILED,
+        called_by_two_bearers,
+        {SESSION_ID, REOPENED_SESSION_ID},
+        SESSION_END_FAILED * 2,
     ),
     "cancel_notice": (
         replace(LEGACY, faults={"search": HANG, CANCELLED: HANG}),
         awaited_call,
+        {SESSION_ID},
         [],
     ),
 }
@@ -726,11 +758,14 @@ HUNG_POSTS: dict[str, tuple[Script, Abandon, list[dict[str, object]]]] = {
 
 @pytest.mark.usefixtures("quick_backoff")
 @pytest.mark.parametrize(
-    ("script", "work", "end_failures"), HUNG_POSTS.values(), ids=HUNG_POSTS.keys()
+    ("script", "work", "ended", "end_failures"),
+    HUNG_POSTS.values(),
+    ids=HUNG_POSTS.keys(),
 )
 def test_hung_background_post_ends_within_notify_timeout(
     script: Script,
     work: Abandon,
+    ended: set[str | None],
     end_failures: list[dict[str, object]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -743,8 +778,10 @@ def test_hung_background_post_ends_within_notify_timeout(
             McpHttp(SERVER, fake.url, call_timeout_s=SHORT_CALL_TIMEOUT_S),
             lambda servers: work(servers, fake),
         )
+        deletes = deletes_of(fake.records)
 
-    assert QUICK_NOTIFY_TIMEOUT_S / 2 < closed.close_s < HUNG_POST_BOUND_S
+    assert QUICK_NOTIFY_TIMEOUT_S / 2 < closed.close_s < 2 * QUICK_NOTIFY_TIMEOUT_S
+    assert {session_of(delete) for delete in deletes} == ended
     assert events_logged(logs, MCP_SESSION_END_FAILED) == end_failures
     assert closed.pending_tasks == 0
 
@@ -848,14 +885,18 @@ def test_rotated_bearer_opens_new_session(monkeypatch: pytest.MonkeyPatch) -> No
         await servers.tool_docs(bearers)
         return await servers.call(route_to("search"), ARGUMENTS, TENANT, bearers)
 
-    async def run_before_and_after_rotation(servers: McpServers) -> McpOutcome:
-        monkeypatch.setenv(BEARER_ENV, OPENING_BEARER)
-        await started_run(servers)
-        monkeypatch.setenv(BEARER_ENV, ROTATED_BEARER)
-        return await started_run(servers)
-
     with FakeMcpHttp(LEGACY) as fake:
-        outcome = on_servers(
+
+        async def run_before_and_after_rotation(
+            servers: McpServers,
+        ) -> tuple[McpOutcome, list[Record]]:
+            monkeypatch.setenv(BEARER_ENV, OPENING_BEARER)
+            await started_run(servers)
+            monkeypatch.setenv(BEARER_ENV, ROTATED_BEARER)
+            outcome = await started_run(servers)
+            return outcome, deletes_of(fake.records)
+
+        outcome, ended_before_close = on_servers(
             McpHttp(SERVER, fake.url, bearer_env=BEARER_ENV),
             run_before_and_after_rotation,
         )
@@ -865,17 +906,115 @@ def test_rotated_bearer_opens_new_session(monkeypatch: pytest.MonkeyPatch) -> No
         header_of(request, "authorization")
         for request in requests_of(records, INITIALIZE)
     ]
-    rotated = f"Bearer {ROTATED_BEARER}"
-    assert opened == [f"Bearer {OPENING_BEARER}", rotated]
-    assert [session_and_bearer(delete) for delete in deletes_of(records)] == [
-        (SESSION_ID, f"Bearer {OPENING_BEARER}"),
-        (REOPENED_SESSION_ID, rotated),
+    ended = deletes_of(records)
+    in_session = [record for record in records if session_of(record) is not None]
+    assert opened == [f"Bearer {OPENING_BEARER}", f"Bearer {ROTATED_BEARER}"]
+    assert ended_before_close == []
+    assert len(ended) == 2
+    assert {session_and_bearer(delete) for delete in ended} == {
+        OPENED_SESSION,
+        ROTATED_SESSION,
+    }
+    assert {session_and_bearer(record) for record in in_session} == {
+        OPENED_SESSION,
+        ROTATED_SESSION,
+    }
+    assert outcome == ECHOED_ARGUMENTS
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_overlapping_bearers_keep_their_sessions() -> None:
+    async def run_calls(servers: McpServers, bearer: str) -> list[McpOutcome]:
+        return [await search_call_as(servers, bearer) for _ in range(CALLS_PER_RUN)]
+
+    with FakeMcpHttp(LEGACY) as fake:
+
+        async def overlapping_runs(
+            servers: McpServers,
+        ) -> tuple[list[McpOutcome], list[Record]]:
+            await servers.tool_docs(OPENER)
+            runs = await asyncio.gather(
+                *(
+                    run_calls(servers, bearer)
+                    for bearer in (OPENING_BEARER, ROTATED_BEARER)
+                    for _ in range(RUNS_PER_BEARER)
+                )
+            )
+            outcomes = [outcome for run_outcomes in runs for outcome in run_outcomes]
+            return outcomes, deletes_of(fake.records)
+
+        outcomes, ended_before_close = on_servers(
+            McpHttp(SERVER, fake.url), overlapping_runs
+        )
+        records = fake.records
+
+    calls = requests_of(records, TOOLS_CALL)
+    assert len(requests_of(records, INITIALIZE)) == 2
+    assert ended_before_close == []
+    assert outcomes == [ECHOED_ARGUMENTS] * (2 * RUNS_PER_BEARER * CALLS_PER_RUN)
+    assert len(calls) == len(outcomes)
+    assert {session_and_bearer(call) for call in calls} == {
+        OPENED_SESSION,
+        ROTATED_SESSION,
+    }
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_third_bearer_evicts_least_recently_used_session() -> None:
+    script = replace(
+        LEGACY, tools=[SEARCH_TOOL, text_tool("slow")], faults={"slow": HELD}
+    )
+
+    with FakeMcpHttp(script) as fake:
+
+        async def call_as_third_bearer_during_held_call(
+            servers: McpServers,
+        ) -> tuple[McpOutcome, list[Record], list[Record]]:
+            await servers.tool_docs(OPENER)
+            held = asyncio.ensure_future(
+                servers.call(route_to("slow"), ARGUMENTS, TENANT, OPENER)
+            )
+            await until(lambda: requests_of(fake.records, TOOLS_CALL))
+            await search_call_as(servers, ROTATED_BEARER)
+            await search_call_as(servers, THIRD_BEARER)
+            await search_call_as(servers, ROTATED_BEARER)
+            ended_while_held = deletes_of(fake.records)
+            fake.release_held()
+            outcome = await held
+            await until(lambda: deletes_of(fake.records))
+            return outcome, ended_while_held, deletes_of(fake.records)
+
+        outcome, ended_while_held, ended_before_close = on_servers(
+            McpHttp(SERVER, fake.url), call_as_third_bearer_during_held_call
+        )
+        opened = requests_of(fake.records, INITIALIZE)
+
+    assert len(opened) == 3
+    assert ended_while_held == []
+    assert outcome == ECHOED_ARGUMENTS
+    assert [session_and_bearer(delete) for delete in ended_before_close] == [
+        OPENED_SESSION
     ]
-    assert [
-        record
-        for record in records
-        if session_and_bearer(record) == (SESSION_ID, rotated)
-    ] == []
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_open_for_one_bearer_does_not_block_another() -> None:
+    with FakeMcpHttp(replace(LEGACY)) as fake:
+
+        async def call_during_another_open(servers: McpServers) -> McpOutcome:
+            await servers.tool_docs(OPENER)
+            fake.script.faults = {INITIALIZE: HANG}
+            opening = asyncio.ensure_future(search_call_as(servers, ROTATED_BEARER))
+            await until(lambda: len(requests_of(fake.records, INITIALIZE)) == 2)
+            try:
+                async with asyncio.timeout(UNBLOCKED_WITHIN_S):
+                    return await opener_search_call(servers)
+            finally:
+                opening.cancel()
+                await asyncio.gather(opening, return_exceptions=True)
+
+        outcome = on_servers(McpHttp(SERVER, fake.url), call_during_another_open)
+
     assert outcome == ECHOED_ARGUMENTS
 
 
