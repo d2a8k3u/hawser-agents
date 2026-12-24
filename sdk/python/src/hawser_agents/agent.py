@@ -23,6 +23,7 @@ from hawser_agents.stores import InMemoryStore
 from hawser_agents.stores.contract import DEFAULT_TENANT, Store
 from hawser_agents.stream import (
     BufferedEvent,
+    ChildSink,
     DocStream,
     Done,
     RunEvent,
@@ -285,13 +286,16 @@ class Agent(TreeRuns):
         run_id: str | None = None,
         tenant: str | None = None,
         memory_namespace: str | None = None,
+        children: bool = False,
     ) -> AsyncIterator[RunEvent]:
+        buffer = StreamBuffer(STREAM_QUEUE_EVENTS, project=run_events_of)
         return self._produce(
-            StreamBuffer(STREAM_QUEUE_EVENTS, project=run_events_of),
+            buffer,
             input,
             run_id=run_id,
             tenant=tenant,
             memory_namespace=memory_namespace,
+            child_sink=ChildSink(buffer) if children else None,
         )
 
     async def _produce(
@@ -302,9 +306,12 @@ class Agent(TreeRuns):
         run_id: str | None,
         tenant: str | None,
         memory_namespace: str | None,
+        child_sink: ChildSink | None = None,
     ) -> AsyncGenerator[BufferedEvent, None]:
         request = start_request(input, run_id, memory_namespace)
-        producer = asyncio.create_task(self._run_into(events, request, tenant))
+        producer = asyncio.create_task(
+            self._run_into(events, request, tenant, child_sink)
+        )
         try:
             while True:
                 event = await events.get()
@@ -323,9 +330,10 @@ class Agent(TreeRuns):
         events: StreamBuffer[BufferedEvent],
         request: StartRequest,
         tenant: str | None,
+        child_sink: ChildSink | None,
     ) -> None:
         try:
-            result = await self._start(request, tenant, stream=events)
+            result = await self._start(request, tenant, events, child_sink)
         except Exception:
             events.close()
             raise
@@ -336,6 +344,7 @@ class Agent(TreeRuns):
         request: StartRequest,
         tenant: str | None,
         stream: DocStream | None,
+        child_sink: ChildSink | None = None,
     ) -> RunResult:
         reached = reached_agents([self])
         if tenant is None and holds_memory(reached):
@@ -345,7 +354,7 @@ class Agent(TreeRuns):
             request.run_id,
             run_tenant,
             lambda tracing: start_run(
-                _tree(self, reached), tracing, request, run_tenant, stream
+                _tree(self, reached), tracing, request, run_tenant, stream, child_sink
             ),
         )
 

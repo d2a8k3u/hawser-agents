@@ -147,15 +147,25 @@ def opened(
         else tracing.child_run(None, member.name, member.wiring.capture_content, run_id)
     )
     resumption = None
+    loop_context = context
+    stream = None
     if context is not None:
-        resumption = (
-            context.child_resumption(member)
-            if isinstance(member, TreeAgent) and journal.parent is not None
-            else Resumption(context.session.doc, context.session.root_bearers)
-        )
+        if isinstance(member, TreeAgent) and journal.parent is not None:
+            resumption = context.child_resumption(member)
+            loop_context = context.under(member)
+            stream = loop_context.run_stream(run_id)
+        else:
+            resumption = Resumption(context.session.doc, context.session.root_bearers)
     try:
         loop, replayed_doc = _replayed(
-            store, run_id, journal, member.wiring, node_tracing, context, resumption
+            store,
+            run_id,
+            journal,
+            member.wiring,
+            node_tracing,
+            loop_context,
+            resumption,
+            stream,
         )
     except Exception:
         if not requested:
@@ -368,14 +378,16 @@ class TreeChildRuns:
         if journal is None or journal.parent != Parent(self._run_id, child.seq):
             self._tracing.child_conflict(child.run_id)
             return CHILD_CONFLICT
+        child_context = self._context.under(member)
         loop, replayed_doc = _replayed(
             self._store,
             child.run_id,
             journal,
             member.wiring,
             tracing,
-            self._context,
+            child_context,
             self._context.child_resumption(member),
+            child_context.run_stream(child.run_id),
         )
         return Node(loop, lambda: loop.resume(replayed_doc), owns_tracing=False)
 
@@ -401,6 +413,7 @@ class TreeChildRuns:
             parent=Parent(self._run_id, child.seq),
         )
         tracing.observe(doc.events)
+        child_context = self._context.under(member)
         loop = new_loop(
             member.wiring,
             tracing,
@@ -411,8 +424,9 @@ class TreeChildRuns:
             next_seq=len(doc.entries),
             journal_version=journal_version,
             bearers=self._context.session.bearers[member.name],
-            context=self._context,
+            context=child_context,
             entries=doc.entries,
+            stream=child_context.run_stream(child.run_id),
         )
         return Node(loop, lambda: loop.drive(doc, doc.effects), owns_tracing=False)
 
@@ -439,6 +453,7 @@ def _replayed(
     tracing: RunTracing,
     context: TreeContext | None,
     resumption: Resumption | None,
+    stream: DocStream | None,
 ) -> tuple[RunLoop, Doc]:
     core = CoreRun()
     try:
@@ -462,5 +477,6 @@ def _replayed(
         bearers=NO_BEARERS if resumption is None else resumption.bearers,
         context=context,
         entries=journal.entries,
+        stream=stream,
     )
     return loop, replayed

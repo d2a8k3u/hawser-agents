@@ -75,6 +75,7 @@ from hawser_agents.stores.contract import (
 )
 from hawser_agents.stores.encryption import JournalEncryption
 from hawser_agents.stream import (
+    ChildEvent,
     ChildStreamEvent,
     Done,
     Restart,
@@ -114,6 +115,7 @@ __all__ = [
     "Budgets",
     "Case",
     "ChildApproval",
+    "ChildEvent",
     "ChildRun",
     "ChildStreamEvent",
     "Clock",
