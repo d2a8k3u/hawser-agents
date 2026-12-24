@@ -284,18 +284,21 @@ fn reply_parts(message: WireMessage) -> Option<Vec<Piece>> {
 
 fn reply_tool_call(call: WireToolCall) -> Option<Piece> {
     let function = call.function.filter(|_| call.kind == FUNCTION_TYPE)?;
-    let arguments = match serde_json::from_str(&function.arguments) {
-        Ok(value) => canonical::encode(&value),
-        Err(_) => canonical::string(&function.arguments),
-    };
     Some(Piece::ToolCall {
         id: call.id,
         name: function.name,
-        arguments,
+        arguments: tool_arguments(&function.arguments),
     })
 }
 
-fn provider_error(
+pub(super) fn tool_arguments(text: &str) -> Canonical {
+    match serde_json::from_str(text) {
+        Ok(value) => canonical::encode(&value),
+        Err(_) => canonical::string(text),
+    }
+}
+
+pub(super) fn provider_error(
     status: u16,
     headers: &BTreeMap<String, String>,
     body: &str,

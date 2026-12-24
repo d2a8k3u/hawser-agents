@@ -1,0 +1,41 @@
+{
+  "id": "resp_conformance_1",
+  "object": "response",
+  "created_at": 1765362000,
+  "status": "completed",
+  "error": null,
+  "incomplete_details": null,
+  "model": "gpt-6.2-sol",
+  "output": [
+    {
+      "id": "rs_conformance_1",
+      "type": "reasoning",
+      "summary": [],
+      "encrypted_content": "gAAAAABconformance-reasoning-1"
+    },
+    {
+      "id": "fc_conformance_add",
+      "type": "function_call",
+      "status": "completed",
+      "arguments": "{\"a\": 2, \"b\": 3}",
+      "call_id": "call_add",
+      "name": "add"
+    },
+    {
+      "id": "fc_conformance_echo",
+      "type": "function_call",
+      "status": "completed",
+      "arguments": "{\"text\": \"done\"}",
+      "call_id": "call_echo",
+      "name": "echo"
+    }
+  ],
+  "store": false,
+  "usage": {
+    "input_tokens": 131,
+    "input_tokens_details": {"cached_tokens": 0},
+    "output_tokens": 46,
+    "output_tokens_details": {"reasoning_tokens": 18},
+    "total_tokens": 177
+  }
+}

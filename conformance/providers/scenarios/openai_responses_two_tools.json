@@ -1,0 +1,44 @@
+{
+  "start": {
+    "type": "start",
+    "run_id": "openai_responses_two_tools",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-6.2-sol",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          }
+        },
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Add 2 and 3, then echo done."
+  },
+  "model": [
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body_file": "openai-responses-tool-calls.json"}},
+    {"http": {"status": 200, "headers": {"content-type": "application/json"}, "body_file": "openai-responses-text.json"}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "expect": {
+    "status": "completed",
+    "output": "2 + 3 = 5, and the echo returned done.",
+    "tool_invocations": {"call_add": 1, "call_echo": 1}
+  }
+}
