@@ -87,6 +87,7 @@ const JOURNALED_SITES = [
   "streamed text",
   "streamed arguments",
 ];
+const SITES_OUTSIDE_SPANS = ["actor", "provider error"];
 const SCRIPT_USAGE = { input_tokens: 3, output_tokens: 2 };
 
 type Problem = {
@@ -679,6 +680,10 @@ function atSite(site: string): string {
   return `${site} ${ENCODED_SECRET}`;
 }
 
+function sitesWithoutPlaceholder(texts: readonly string[]): string[] {
+  return JOURNALED_SITES.filter((site) => !texts.some((text) => text.includes(`${site} ${PLACEHOLDER}`)));
+}
+
 function halves(text: string): readonly [string, string] {
   const middle = Math.floor(text.length / 2);
   return [text.slice(0, middle), text.slice(middle)];
@@ -776,10 +781,8 @@ test("encoded secret is redacted at every site", async (t) => {
   assert.equal(denied.output, `reply ${PLACEHOLDER}`);
   assert.equal(streamedText, `streamed text ${PLACEHOLDER}`);
   assert.ok(streamedArguments.includes("streamed arguments [REDACTED:"));
-  assert.deepEqual(
-    JOURNALED_SITES.filter((site) => !entries.some((entry) => entry.includes(`${site} ${PLACEHOLDER}`))),
-    [],
-  );
+  assert.deepEqual(sitesWithoutPlaceholder(entries), []);
+  assert.deepEqual(sitesWithoutPlaceholder(sinks.spans), SITES_OUTSIDE_SPANS);
   assert.ok(Object.values(sinks).every((texts) => texts.length > 0));
   assert.deepEqual(
     Object.fromEntries(Object.entries(sinks).map(([sink, texts]) => [sink, texts.filter(hits).length])),

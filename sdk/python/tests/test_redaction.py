@@ -124,6 +124,7 @@ JOURNALED_SITES = (
     "streamed text",
     "streamed arguments",
 )
+SITES_OUTSIDE_SPANS = {"actor", "provider error"}
 
 
 async def raised_by(
@@ -657,6 +658,14 @@ def at_site(site: str) -> str:
     return f"{site} {ENCODED_SECRET}"
 
 
+def sites_without_placeholder(texts: Sequence[str]) -> set[str]:
+    return {
+        site
+        for site in JOURNALED_SITES
+        if not any(f"{site} {PLACEHOLDER}" in text for text in texts)
+    }
+
+
 def halves(text: str) -> tuple[str, str]:
     middle = len(text) // 2
     return text[:middle], text[middle:]
@@ -759,11 +768,8 @@ def test_encoded_secret_is_redacted_at_every_site(run_id: str) -> None:
     assert denied.output == f"reply {PLACEHOLDER}"
     assert streamed_text == f"streamed text {PLACEHOLDER}"
     assert "streamed arguments [REDACTED:" in streamed_arguments
-    assert [
-        site
-        for site in JOURNALED_SITES
-        if not any(f"{site} {PLACEHOLDER}" in entry for entry in entries)
-    ] == []
+    assert sites_without_placeholder(entries) == set()
+    assert sites_without_placeholder(sinks["spans"]) == SITES_OUTSIDE_SPANS
     assert all(sinks.values())
     assert {
         sink: sum(any(run in text for run in secret_runs) for text in texts)

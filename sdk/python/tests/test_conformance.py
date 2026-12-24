@@ -59,6 +59,15 @@ def assert_meets_expectation(scenario: Scenario, drive: Drive) -> None:
     assert all(len(set(keys)) == 1 for keys in drive.invocations.values())
 
 
+def assert_every_prefix_resumes_to_golden(scenario: Scenario, golden: Path) -> None:
+    expected = golden.read_text(encoding="utf-8").splitlines()
+
+    for prefix_len in range(1, len(expected) + 1):
+        drive = asyncio.run(drive_resumed(scenario, expected[:prefix_len]))
+
+        assert drive.journal == expected, f"{golden.stem}[:{prefix_len}]"
+
+
 def test_scenario_names_refuse_a_suite_without_scenarios(tmp_path: Path) -> None:
     (tmp_path / "scenarios").mkdir()
     (tmp_path / "scenarios" / "notes.txt").write_text("not a scenario")
@@ -70,6 +79,11 @@ def test_scenario_names_refuse_a_suite_without_scenarios(tmp_path: Path) -> None
 @pytest.mark.parametrize("name", SCENARIO_NAMES)
 def test_scenario_matches_golden(name: str) -> None:
     assert_drives_to_golden(Scenario.load(name), golden_path(name))
+
+
+@pytest.mark.parametrize("name", SCENARIO_NAMES)
+def test_scenario_replay_every_prefix(name: str) -> None:
+    assert_every_prefix_resumes_to_golden(Scenario.load(name), golden_path(name))
 
 
 @pytest.mark.parametrize("name", PROVIDER_SCENARIO_NAMES)
@@ -86,13 +100,9 @@ def test_governance_scenarios_match_goldens(name: str) -> None:
 
 @pytest.mark.parametrize("name", GOVERNANCE_SCENARIO_NAMES)
 def test_governance_replay_every_prefix(name: str) -> None:
-    scenario = Scenario.load_governance(name)
-    golden = governance_golden_path(name).read_text(encoding="utf-8").splitlines()
-
-    for prefix_len in range(1, len(golden) + 1):
-        drive = asyncio.run(drive_resumed(scenario, golden[:prefix_len]))
-
-        assert drive.journal == golden, f"{name}[:{prefix_len}]"
+    assert_every_prefix_resumes_to_golden(
+        Scenario.load_governance(name), governance_golden_path(name)
+    )
 
 
 @pytest.mark.parametrize("name", DRIFT_SCENARIO_NAMES)
