@@ -2,19 +2,30 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import uuid
 from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
-from agent_harness import fake_providers, journal, of_type, request_messages
+from agent_harness import (
+    fake_providers,
+    journal,
+    loaded_journal,
+    of_type,
+    request_messages,
+)
 from fake_provider import (
     BAD_REQUEST_STATUS,
+    CONFORMANCE,
     FakeProvider,
     Reply,
+    openai_stream_chunk,
     openai_text,
+    openai_tool_call_events,
     openai_tool_calls,
     reply_by_tool_results,
 )
@@ -37,8 +48,11 @@ from hawser_agents import (
     ProviderConfig,
     Providers,
     RunConflict,
+    RunEvent,
     RunResult,
     StartError,
+    TextDelta,
+    ToolCallDelta,
     tool,
 )
 from hawser_agents.stores import Journal, Parent, Store
@@ -82,6 +96,34 @@ VALID_ENV_KEY = "sk-env-key-for-resume"
 OPENAI_KEY_VARIABLE = "OPENAI_API_KEY"
 UNUSED_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 SECRET_VALUE_RULE = "must be a string of 8 to 8192 bytes"
+SECRET_FORMS_FILE = CONFORMANCE / "governance" / "secret-forms.json"
+URI_COMPONENT_PUNCTUATION = "-_.!~*'()"
+FORM_SEPARATOR = " | "
+BYTE_BITS = 8
+BASE64_CHAR_BITS = 6
+LEAKED_RUN_CHARS = 10
+EMBEDDING_PREFIXES = (b"", b"u", b"u:")
+EMBEDDING_SUFFIX = b";end"
+BASE64_ENCODERS = {
+    "standard": base64.b64encode,
+    "url_safe": base64.urlsafe_b64encode,
+}
+ENCODED_SECRET = base64.b64encode(SECRET.encode()).decode()
+EVENT_INTERVAL_S = 0.01
+OVERLOADED_STATUS = 503
+JOURNALED_SITES = (
+    "instructions",
+    "input",
+    "tool description",
+    "tool result",
+    "tool error",
+    "denial reason",
+    "actor",
+    "provider error",
+    "reply",
+    "streamed text",
+    "streamed arguments",
+)
 
 
 async def raised_by(
@@ -486,6 +528,247 @@ def test_long_secret_redacted(run_id: str) -> None:
     assert len(LONG_SECRET.encode()) == LONG_SECRET_BYTES
     assert result.output == "Echo [REDACTED:token]"
     assert [text for text in texts if any(part in text for part in fragments)] == []
+
+
+@dataclass(frozen=True)
+class SecretVector:
+    name: str
+    value: str
+    forms: frozenset[str]
+
+
+def secret_vectors() -> dict[str, SecretVector]:
+    documents: list[dict[str, Any]] = json.loads(
+        SECRET_FORMS_FILE.read_text(encoding="utf-8")
+    )
+    return {
+        document["name"]: SecretVector(
+            document["name"], document["value"], frozenset(document["forms"])
+        )
+        for document in documents
+    }
+
+
+SECRET_VECTORS = secret_vectors()
+
+
+def encoded_forms(value: str) -> dict[str, str]:
+    data = value.encode()
+    standard = base64.b64encode(data).decode()
+    url_safe = base64.urlsafe_b64encode(data).decode()
+    return {
+        "base64": standard,
+        "base64_unpadded": standard.rstrip("="),
+        "base64url": url_safe,
+        "base64url_unpadded": url_safe.rstrip("="),
+        "hex_lower": data.hex(),
+        "hex_upper": data.hex().upper(),
+        "percent": quote(value, safe=""),
+        "uri_component": quote(value, safe=URI_COMPONENT_PUNCTUATION),
+        "json": json.dumps(value, ensure_ascii=False)[1:-1],
+        "json_ascii": json.dumps(value)[1:-1],
+    }
+
+
+def run_with_tool_output(
+    output: Mapping[str, str], reply: str, secret: str, run_id: str
+) -> tuple[RunResult, Sequence[str]]:
+    @tool
+    def read_credentials() -> dict[str, str]:
+        return dict(output)
+
+    store = InMemoryStore()
+    with FakeProvider(
+        [
+            openai_tool_calls(("call_credentials", "read_credentials", {})),
+            openai_text(reply),
+        ]
+    ) as fake:
+        agent = Agent(
+            "assistant",
+            MODEL,
+            tools=[read_credentials],
+            store=store,
+            providers=fake_providers(fake),
+            secrets={SECRET_NAME: secret},
+        )
+        result = asyncio.run(agent.run("Show the credentials", run_id=run_id))
+    return result, loaded_journal(store, run_id).entries
+
+
+def tool_output(entries: Sequence[str]) -> object:
+    [returned] = of_type([json.loads(entry) for entry in entries], "tool_returned")
+    return returned["output"]
+
+
+@pytest.mark.parametrize("vector", SECRET_VECTORS.values(), ids=SECRET_VECTORS.keys())
+def test_encoded_secret_is_redacted(vector: SecretVector, run_id: str) -> None:
+    forms = encoded_forms(vector.value)
+
+    result, entries = run_with_tool_output(
+        forms, FORM_SEPARATOR.join(forms.values()), vector.value, run_id
+    )
+
+    assert set(forms.values()) <= vector.forms
+    assert result.output == FORM_SEPARATOR.join([PLACEHOLDER] * len(forms))
+    assert tool_output(entries) == dict.fromkeys(forms, PLACEHOLDER)
+    assert [
+        name for name, form in forms.items() if any(form in entry for entry in entries)
+    ] == []
+
+
+def runs_of_secret_chars(encoded: str, bytes_before: int, secret: str) -> set[str]:
+    first = math.ceil(BYTE_BITS * bytes_before / BASE64_CHAR_BITS)
+    end = BYTE_BITS * (bytes_before + len(secret.encode())) // BASE64_CHAR_BITS
+    return {
+        encoded[start : start + LEAKED_RUN_CHARS]
+        for start in range(first, end - LEAKED_RUN_CHARS + 1)
+    }
+
+
+def test_embedded_base64_secret_is_redacted(run_id: str) -> None:
+    secret = SECRET_VECTORS["plus_slash"].value
+    documents: dict[str, str] = {}
+    secret_runs: dict[str, set[str]] = {}
+    for prefix in EMBEDDING_PREFIXES:
+        for alphabet, encode in BASE64_ENCODERS.items():
+            site = f"{alphabet}_after_{len(prefix)}_bytes"
+            encoded = encode(prefix + secret.encode() + EMBEDDING_SUFFIX).decode()
+            documents[site] = encoded
+            secret_runs[site] = runs_of_secret_chars(encoded, len(prefix), secret)
+
+    result, entries = run_with_tool_output(
+        documents, FORM_SEPARATOR.join(documents.values()), secret, run_id
+    )
+
+    redacted = tool_output(entries)
+    assert isinstance(redacted, dict)
+    assert result.output == FORM_SEPARATOR.join(redacted[site] for site in documents)
+    assert [site for site in documents if PLACEHOLDER not in redacted[site]] == []
+    assert all(secret_runs.values())
+    assert [
+        site
+        for site, runs in secret_runs.items()
+        if any(run in entry for run in runs for entry in entries)
+    ] == []
+
+
+def at_site(site: str) -> str:
+    return f"{site} {ENCODED_SECRET}"
+
+
+def halves(text: str) -> tuple[str, str]:
+    middle = len(text) // 2
+    return text[:middle], text[middle:]
+
+
+def streamed_lookup_reply() -> Reply:
+    text_events = [
+        ("message", openai_stream_chunk({"content": piece}, None))
+        for piece in halves(at_site("streamed text"))
+    ]
+    argument_pieces = halves(json.dumps({"customer": at_site("streamed arguments")}))
+    call_events = openai_tool_call_events(
+        "call_orders", "lookup_orders", argument_pieces
+    )
+    return Reply(events=[*text_events, *call_events], event_interval_s=EVENT_INTERVAL_S)
+
+
+def test_encoded_secret_is_redacted_at_every_site(run_id: str) -> None:
+    tracer, exporter = recording_tracer()
+    store = InMemoryStore()
+
+    @tool
+    def lookup_orders(customer: str) -> str:
+        return at_site("tool result")
+
+    @tool
+    def refund_order(order: str) -> str:
+        raise RuntimeError(at_site("tool error"))
+
+    @tool(requires_approval=True)
+    def send_report(summary: str) -> str:
+        return "sent"
+
+    async def exercise(agent: Agent) -> tuple[list[RunEvent], RunResult]:
+        events = [
+            event
+            async for event in agent.stream_events(at_site("input"), run_id=run_id)
+        ]
+        denied = await agent.deny(
+            run_id, "call_report", at_site("denial reason"), actor=at_site("actor")
+        )
+        return events, denied
+
+    with (
+        FakeProvider(
+            [
+                streamed_lookup_reply(),
+                Reply(
+                    events=openai_tool_call_events(
+                        "call_refund", "refund_order", ['{"order":"o-1"}']
+                    )
+                ),
+                Reply(
+                    events=openai_tool_call_events(
+                        "call_report", "send_report", ['{"summary":"sunny"}']
+                    )
+                ),
+                Reply(
+                    OVERLOADED_STATUS,
+                    body=json.dumps({"error": {"code": at_site("provider error")}}),
+                ),
+                openai_text(at_site("reply")),
+            ]
+        ) as fake,
+        captured_logs() as records,
+    ):
+        agent = Agent(
+            "assistant",
+            MODEL,
+            instructions=at_site("instructions"),
+            tools=[
+                replace(lookup_orders, description=at_site("tool description")),
+                refund_order,
+                send_report,
+            ],
+            store=store,
+            providers=fake_providers(fake, DETERMINISTIC_CLOCK),
+            tracer=tracer,
+            capture_content=True,
+            secrets={SECRET_NAME: SECRET},
+        )
+        events, denied = asyncio.run(exercise(agent))
+
+    entries = loaded_journal(store, run_id).entries
+    streamed_text = "".join(
+        event.text for event in events if isinstance(event, TextDelta)
+    )
+    streamed_arguments = "".join(
+        event.arguments for event in events if isinstance(event, ToolCallDelta)
+    )
+    sinks = {
+        "store": entries,
+        "stream": [streamed_text, streamed_arguments, *map(repr, events)],
+        "spans": [span_text(span) for span in exporter.get_finished_spans()],
+        "logs": [log_text(record) for record in records],
+        "results": [repr(denied)],
+        "provider_bodies": [request.body.decode() for request in fake.requests],
+    }
+    secret_runs = runs_of_secret_chars(ENCODED_SECRET, 0, SECRET)
+    assert denied.output == f"reply {PLACEHOLDER}"
+    assert streamed_text == f"streamed text {PLACEHOLDER}"
+    assert "streamed arguments [REDACTED:" in streamed_arguments
+    assert [
+        site
+        for site in JOURNALED_SITES
+        if not any(f"{site} {PLACEHOLDER}" in entry for entry in entries)
+    ] == []
+    assert all(sinks.values())
+    assert {
+        sink: sum(any(run in text for run in secret_runs) for text in texts)
+        for sink, texts in sinks.items()
+    } == dict.fromkeys(sinks, 0)
 
 
 class ProcessKilled(Exception):

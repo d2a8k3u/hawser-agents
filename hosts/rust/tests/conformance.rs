@@ -434,6 +434,41 @@ fn goldens_hold_placeholders_and_no_canary() {
     }
 }
 
+fn encoded_forms(vector: &str) -> Vec<String> {
+    let path = conformance_dir().join("governance/secret-forms.json");
+    let vectors: Vec<Value> = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let vector = vectors
+        .iter()
+        .find(|candidate| candidate["name"] == vector)
+        .unwrap_or_else(|| panic!("no vector named {vector}"));
+    vector["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|form| form.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn redaction_forms_golden_and_deltas_hold_no_encoded_secret() {
+    let name = "redaction_forms";
+    let golden = fs::read_to_string(governance_golden_path(name)).unwrap();
+    let deltas = drive(&governance_scenario(name), fixture_tool)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+        .deltas
+        .concat();
+
+    for (site, text) in [("golden", &golden), ("deltas", &deltas)] {
+        for (secret, vector) in [("api_token", "ascii"), ("db_password", "percent_reserved")] {
+            let placeholder = format!("[REDACTED:{secret}]");
+            assert!(text.contains(&placeholder), "{site}: {placeholder}");
+            for (index, form) in encoded_forms(vector).iter().enumerate() {
+                assert!(!text.contains(form), "{site}: {vector} form {index}");
+            }
+        }
+    }
+}
+
 const STREAM_TWINS: [(&str, [&str; 2]); 4] = [
     (
         "stream_openai",
