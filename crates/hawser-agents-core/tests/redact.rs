@@ -1018,6 +1018,10 @@ fn json_stream_without_secret_is_normalized_only() {
 
     assert_eq!(redactor.push(&no_secrets, ""), "");
     assert_eq!(redactor.push(&no_secrets, r"\u0041\/"), "A/");
+    assert_eq!(
+        redactor.push(&no_secrets, r#"\b\f\n\r\t\"\\\/"#),
+        r#"\b\f\n\r\t\"\\/"#
+    );
     assert_eq!(redactor.finish(&no_secrets), "");
 }
 
