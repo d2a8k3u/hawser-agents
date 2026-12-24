@@ -1,5 +1,8 @@
 use hawser_agents_core::Run;
-use hawser_agents_core::redact::{Pointer, Secrets, StreamRedactor, redact_output, redact_text};
+use hawser_agents_core::canonical;
+use hawser_agents_core::redact::{
+    JsonStreamRedactor, Pointer, Secrets, StreamRedactor, redact_output, redact_text,
+};
 use serde_json::{Value, json};
 
 const OPENAI_MODEL: &str = "gpt-5.5";
@@ -882,6 +885,308 @@ fn hold_back_zero_without_shared_prefix() {
     assert_eq!(redactor.push(&secrets, "!"), "[REDACTED:key]!");
     assert_eq!(redactor.push(&secrets, " toke"), " ");
     assert_eq!(redactor.finish(&secrets), "toke");
+}
+
+const JSON_STREAM_PLAIN: &str = "sk-live-1234";
+const JSON_STREAM_ESCAPED: &str = "p\"w\\d-77";
+const JSON_STREAM_ASTRAL: &str = "clé-😀-9";
+const JSON_STREAM_SOLIDUS: &str = "a/b-key-55";
+const JSON_STREAM_SECRETS: [&str; 4] = [
+    JSON_STREAM_PLAIN,
+    JSON_STREAM_ESCAPED,
+    JSON_STREAM_ASTRAL,
+    JSON_STREAM_SOLIDUS,
+];
+const JSON_STREAM_PLAIN_ARGS: &str = r#"{"k":"sk-live-1234"}"#;
+const JSON_STREAM_ESCAPED_ARGS: &str = r#"{"k":"p\"w\\d-77"}"#;
+const JSON_STREAM_UNICODE_ARGS: &str = r#"{"a":"\u0073\u006B-live-1234","b":"\u0063l\u00E9-\uD83D\uDE00-9","c":"\u0041\u000a\u0022\u001F\u005c"}"#;
+const JSON_STREAM_SOLIDUS_ARGS: &str = r#"{"k":"a\/b-key-55"}"#;
+const JSON_STREAM_INVALID_ESCAPES: &str = r#"{"a":"\x41","b":"\u12G4","c":"\uD800","d":"\uD800\u0041","e":"\uDC00\uD83D","f":"\uD83D\u00","g":"\é"} \"#;
+const JSON_STREAM_INVALID_ESCAPES_NORMALIZED: &str = r#"{"a":"\x41","b":"\u12G4","c":"\uD800","d":"\uD800A","e":"\uDC00\uD83D","f":"\uD83D\u00","g":"\é"} \"#;
+const JSON_STREAM_TEXTS: [&str; 5] = [
+    JSON_STREAM_PLAIN_ARGS,
+    JSON_STREAM_ESCAPED_ARGS,
+    JSON_STREAM_UNICODE_ARGS,
+    JSON_STREAM_SOLIDUS_ARGS,
+    JSON_STREAM_INVALID_ESCAPES,
+];
+const JSON_STREAM_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+const JSON_STREAM_LCG_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
+const JSON_STREAM_LCG_INCREMENT: u64 = 1_442_695_040_888_963_407;
+const JSON_STREAM_LCG_WEAK_LOW_BITS: u32 = 33;
+const JSON_STREAM_GENERATED_CASES: usize = 2000;
+const JSON_STREAM_MAX_FILLER_FRAGMENTS: usize = 6;
+const JSON_STREAM_MAX_CHUNK_CHARS: usize = 7;
+const JSON_STREAM_FRAGMENTS: [&str; 26] = [
+    r#"{"k":""#,
+    r#""}"#,
+    ",",
+    " plain ",
+    r"\n",
+    r#"\""#,
+    r"\\",
+    r"\/",
+    r"\u0041",
+    r"\u00e9",
+    r"\uD83D\uDE00",
+    r"\uD83D",
+    r"\uDE00",
+    r"\x",
+    r"\u12G4",
+    r"\",
+    r"\u",
+    r"\u00",
+    r"\u000",
+    "u0073",
+    "sk-live-12",
+    r#"p\"w"#,
+    "cl",
+    "é",
+    "😀",
+    "a/b-",
+];
+const JSON_STREAM_LONG_ARGS_BYTES: usize = 1024 * 1024;
+const JSON_STREAM_PUSH_BYTES: usize = 64 * 1024;
+const JSON_STREAM_NEAR_MISS: &str = r#"\"sk-live-123\\"#;
+const JSON_STREAM_ESCAPE_HOLD_BYTES: usize = 12;
+
+fn json_stream_secrets() -> Secrets {
+    secrets(&[
+        ("key", JSON_STREAM_PLAIN),
+        ("escaped", JSON_STREAM_ESCAPED),
+        ("astral", JSON_STREAM_ASTRAL),
+        ("solidus", JSON_STREAM_SOLIDUS),
+    ])
+}
+
+fn json_streamed(secrets: &Secrets, chunks: &[&str]) -> String {
+    let mut redactor = JsonStreamRedactor::default();
+    let mut output = String::new();
+    for chunk in chunks {
+        output.push_str(&redactor.push(secrets, chunk));
+    }
+    output.push_str(&redactor.finish(secrets));
+    output
+}
+
+#[test]
+fn json_stream_masks_plain_secret() {
+    let only_plain = secrets(&[("key", JSON_STREAM_PLAIN)]);
+
+    assert_eq!(
+        json_streamed(&only_plain, &[JSON_STREAM_PLAIN_ARGS]),
+        r#"{"k":"[REDACTED:key]"}"#
+    );
+}
+
+#[test]
+fn json_stream_masks_json_escaped_secret() {
+    assert_eq!(
+        json_streamed(&json_stream_secrets(), &[JSON_STREAM_ESCAPED_ARGS]),
+        r#"{"k":"[REDACTED:]"}"#
+    );
+}
+
+#[test]
+fn json_stream_masks_unicode_escaped_secret() {
+    assert_eq!(
+        json_streamed(&json_stream_secrets(), &[JSON_STREAM_UNICODE_ARGS]),
+        r#"{"a":"[REDACTED:]","b":"[REDACTED:]","c":"A\n\"\u001f\\"}"#
+    );
+}
+
+#[test]
+fn json_stream_masks_solidus_escaped_secret() {
+    assert_eq!(
+        json_streamed(&json_stream_secrets(), &[JSON_STREAM_SOLIDUS_ARGS]),
+        r#"{"k":"[REDACTED:]"}"#
+    );
+}
+
+#[test]
+fn json_stream_passes_invalid_escapes_through() {
+    assert_eq!(
+        json_streamed(&json_stream_secrets(), &[JSON_STREAM_INVALID_ESCAPES]),
+        JSON_STREAM_INVALID_ESCAPES_NORMALIZED
+    );
+}
+
+#[test]
+fn json_stream_without_secret_is_normalized_only() {
+    let no_secrets = Secrets::default();
+    let mut redactor = JsonStreamRedactor::default();
+
+    assert_eq!(redactor.push(&no_secrets, ""), "");
+    assert_eq!(redactor.push(&no_secrets, r"\u0041\/"), "A/");
+    assert_eq!(redactor.finish(&no_secrets), "");
+}
+
+#[test]
+fn json_stream_split_at_every_char_equals_one_push() {
+    let secrets = json_stream_secrets();
+
+    for text in JSON_STREAM_TEXTS {
+        let one_push = json_streamed(&secrets, &[text]);
+        let boundaries: Vec<usize> = text
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([text.len()])
+            .collect();
+        for &split in &boundaries {
+            let (head, tail) = text.split_at(split);
+            assert_eq!(
+                json_streamed(&secrets, &[head, tail]),
+                one_push,
+                "{text} split {split}"
+            );
+        }
+        let characters: Vec<&str> = boundaries
+            .windows(2)
+            .map(|pair| &text[pair[0]..pair[1]])
+            .collect();
+        assert_eq!(json_streamed(&secrets, &characters), one_push, "{text}");
+    }
+}
+
+#[test]
+fn json_stream_holds_incomplete_escape() {
+    let secrets = json_stream_secrets();
+    let mut redactor = JsonStreamRedactor::default();
+
+    assert_eq!(redactor.push(&secrets, r#""\uD83D\uDE0"#), "\"");
+    assert_eq!(redactor.push(&secrets, r#"0""#), "😀\"");
+    assert_eq!(redactor.finish(&secrets), "");
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(JSON_STREAM_LCG_MULTIPLIER)
+            .wrapping_add(JSON_STREAM_LCG_INCREMENT);
+        let high_bits = self.0 >> JSON_STREAM_LCG_WEAK_LOW_BITS;
+        usize::try_from(high_bits).expect("the high bits fit usize") % bound
+    }
+
+    fn pick<'t>(&mut self, texts: &[&'t str]) -> &'t str {
+        texts[self.below(texts.len())]
+    }
+}
+
+fn unicode_escaped(character: char, uppercase: bool) -> String {
+    character
+        .encode_utf16(&mut [0; 2])
+        .iter()
+        .map(|unit| {
+            if uppercase {
+                format!("\\u{unit:04X}")
+            } else {
+                format!("\\u{unit:04x}")
+            }
+        })
+        .collect()
+}
+
+fn written_by_model(secret: &str, random: &mut Lcg) -> String {
+    secret
+        .chars()
+        .map(|character| match (random.below(4), character) {
+            (0, _) => unicode_escaped(character, true),
+            (1, _) => unicode_escaped(character, false),
+            (2, '/') => r"\/".to_owned(),
+            (_, '"') => r#"\""#.to_owned(),
+            (_, '\\') => r"\\".to_owned(),
+            (_, literal) => literal.to_string(),
+        })
+        .collect()
+}
+
+fn json_stream_filler(random: &mut Lcg) -> String {
+    (0..random.below(JSON_STREAM_MAX_FILLER_FRAGMENTS + 1))
+        .map(|_| random.pick(&JSON_STREAM_FRAGMENTS))
+        .collect()
+}
+
+fn random_chunks<'t>(text: &'t str, random: &mut Lcg) -> Vec<&'t str> {
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let characters = 1 + random.below(JSON_STREAM_MAX_CHUNK_CHARS);
+        let end = rest
+            .char_indices()
+            .nth(characters)
+            .map_or(rest.len(), |(at, _)| at);
+        let (chunk, later) = rest.split_at(end);
+        chunks.push(chunk);
+        rest = later;
+    }
+    chunks
+}
+
+#[test]
+fn json_stream_generated_inputs_never_leak() {
+    let secrets = json_stream_secrets();
+    let leaked_forms: Vec<String> = JSON_STREAM_SECRETS
+        .iter()
+        .flat_map(|secret| {
+            let quoted = canonical::string(secret);
+            let quoted = quoted.as_str();
+            [(*secret).to_owned(), quoted[1..quoted.len() - 1].to_owned()]
+        })
+        .collect();
+    let mut random = Lcg(JSON_STREAM_SEED);
+
+    for case in 0..JSON_STREAM_GENERATED_CASES {
+        let secret = random.pick(&JSON_STREAM_SECRETS);
+        let mut args = json_stream_filler(&mut random);
+        args.push_str(&written_by_model(secret, &mut random));
+        args.push_str(&json_stream_filler(&mut random));
+        let one_push = json_streamed(&secrets, &[&args]);
+        let chunks = random_chunks(&args, &mut random);
+
+        assert_eq!(
+            json_streamed(&secrets, &chunks),
+            one_push,
+            "case {case}: {args} as {chunks:?}"
+        );
+        for form in &leaked_forms {
+            assert!(
+                !one_push.contains(form.as_str()),
+                "case {case}: {args} leaked as {one_push}"
+            );
+        }
+    }
+}
+
+#[test]
+fn json_stream_hold_back_bounded() {
+    let secrets = json_stream_secrets();
+    let longest_secret = JSON_STREAM_SECRETS
+        .iter()
+        .map(|secret| secret.len())
+        .max()
+        .expect("the secret list is not empty");
+    let args: String = JSON_STREAM_NEAR_MISS
+        .chars()
+        .cycle()
+        .take(JSON_STREAM_LONG_ARGS_BYTES)
+        .collect();
+    let mut redactor = JsonStreamRedactor::default();
+    let mut emitted = String::new();
+
+    for start in (0..args.len()).step_by(JSON_STREAM_PUSH_BYTES) {
+        let pushed = args.len().min(start + JSON_STREAM_PUSH_BYTES);
+        emitted.push_str(&redactor.push(&secrets, &args[start..pushed]));
+        let held = pushed - emitted.len();
+        assert!(
+            held <= longest_secret + JSON_STREAM_ESCAPE_HOLD_BYTES,
+            "{held} bytes held after {pushed}"
+        );
+    }
+    emitted.push_str(&redactor.finish(&secrets));
+    assert!(emitted == args, "long args without a secret changed");
 }
 
 #[test]

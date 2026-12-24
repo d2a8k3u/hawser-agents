@@ -22,6 +22,12 @@ const PLACEHOLDER_OPEN: &str = "[REDACTED:";
 const PLACEHOLDER_CLOSE: char = ']';
 const WILDCARD: &str = "*";
 const PAST_THE_END: &str = "-";
+const ESCAPE_INTRODUCER: char = '\\';
+const SHORT_ESCAPE_LEN: usize = 2;
+const UNICODE_ESCAPE_PREFIX: &[u8] = b"\\u";
+const UNICODE_ESCAPE_LEN: usize = 6;
+const HEX_RADIX: u32 = 16;
+const HEX_DIGIT_BITS: u32 = 4;
 
 #[derive(Default)]
 pub struct Secrets {
@@ -70,8 +76,12 @@ impl Secrets {
     }
 
     fn may_be_in_json(&self, json: &str) -> bool {
-        let matcher = self.json_encoded.as_ref().unwrap_or(&self.decoded);
-        matches!(matcher.rewrite(json, Tail::Complete).text, Cow::Owned(_))
+        let rewritten = self.json_matcher().rewrite(json, Tail::Complete);
+        matches!(rewritten.text, Cow::Owned(_))
+    }
+
+    fn json_matcher(&self) -> &Matcher {
+        self.json_encoded.as_ref().unwrap_or(&self.decoded)
     }
 }
 
@@ -82,13 +92,15 @@ fn is_json_escaped(byte: u8) -> bool {
 fn json_encoded_matcher(named_values: &[(String, String)]) -> Matcher {
     let unnamed_encoded = named_values
         .iter()
-        .map(|(_, value)| {
-            let quoted = canonical::string(value);
-            let quoted = quoted.as_str();
-            (String::new(), quoted[1..quoted.len() - 1].to_owned())
-        })
+        .map(|(_, value)| (String::new(), json_string_body(value)))
         .collect();
     Matcher::new(unnamed_encoded)
+}
+
+fn json_string_body(text: &str) -> String {
+    let quoted = canonical::string(text);
+    let quoted = quoted.as_str();
+    quoted[1..quoted.len() - 1].to_owned()
 }
 
 impl Matcher {
@@ -254,6 +266,129 @@ impl StreamRedactor {
     pub fn finish(self, secrets: &Secrets) -> String {
         redact_string(secrets, self.pending)
     }
+}
+
+#[derive(Default)]
+pub struct JsonStreamRedactor {
+    unfinished_escape: String,
+    pending: String,
+}
+
+impl JsonStreamRedactor {
+    pub fn push(&mut self, secrets: &Secrets, json_text: &str) -> String {
+        let raw = if self.unfinished_escape.is_empty() {
+            Cow::Borrowed(json_text)
+        } else {
+            self.unfinished_escape.push_str(json_text);
+            Cow::Owned(std::mem::take(&mut self.unfinished_escape))
+        };
+        let unfinished_from = normalize_escapes(&raw, &mut self.pending);
+        self.unfinished_escape.push_str(&raw[unfinished_from..]);
+        let rewritten = secrets.json_matcher().rewrite(&self.pending, Tail::Open);
+        let consumed = rewritten.consumed;
+        let output = rewritten.text.into_owned();
+        self.pending.drain(..consumed);
+        output
+    }
+
+    pub fn finish(self, secrets: &Secrets) -> String {
+        let normalized = self.pending + &self.unfinished_escape;
+        let rewritten = secrets.json_matcher().rewrite(&normalized, Tail::Complete);
+        rewritten.text.into_owned()
+    }
+}
+
+enum Escape {
+    Decoded { character: char, len: usize },
+    Invalid,
+    Unfinished,
+}
+
+fn normalize_escapes(raw: &str, normalized: &mut String) -> usize {
+    let mut copied = 0;
+    while let Some(offset) = raw[copied..].find(ESCAPE_INTRODUCER) {
+        let escape_start = copied + offset;
+        normalized.push_str(&raw[copied..escape_start]);
+        copied = escape_start
+            + match read_escape(&raw.as_bytes()[escape_start..]) {
+                Escape::Decoded { character, len } => {
+                    normalized.push_str(&json_string_body(character.encode_utf8(&mut [0; 4])));
+                    len
+                }
+                Escape::Invalid => {
+                    normalized.push(ESCAPE_INTRODUCER);
+                    ESCAPE_INTRODUCER.len_utf8()
+                }
+                Escape::Unfinished => return escape_start,
+            };
+    }
+    normalized.push_str(&raw[copied..]);
+    raw.len()
+}
+
+fn read_escape(escape: &[u8]) -> Escape {
+    let Some(&kind) = escape.get(ESCAPE_INTRODUCER.len_utf8()) else {
+        return Escape::Unfinished;
+    };
+    let character = match kind {
+        b'"' => '"',
+        b'\\' => '\\',
+        b'/' => '/',
+        b'b' => '\u{8}',
+        b'f' => '\u{c}',
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        b'u' => return read_unicode_escape(escape),
+        _ => return Escape::Invalid,
+    };
+    Escape::Decoded {
+        character,
+        len: SHORT_ESCAPE_LEN,
+    }
+}
+
+fn read_unicode_escape(escape: &[u8]) -> Escape {
+    let first = match read_utf16_unit(escape) {
+        Ok(unit) => unit,
+        Err(stopped) => return stopped,
+    };
+    if let Some(Ok(character)) = char::decode_utf16([first]).next() {
+        return Escape::Decoded {
+            character,
+            len: UNICODE_ESCAPE_LEN,
+        };
+    }
+    let second = match read_utf16_unit(&escape[UNICODE_ESCAPE_LEN..]) {
+        Ok(unit) => unit,
+        Err(stopped) => return stopped,
+    };
+    match char::decode_utf16([first, second]).next() {
+        Some(Ok(character)) => Escape::Decoded {
+            character,
+            len: 2 * UNICODE_ESCAPE_LEN,
+        },
+        _ => Escape::Invalid,
+    }
+}
+
+fn read_utf16_unit(escape: &[u8]) -> Result<u16, Escape> {
+    let shown = &escape[..escape.len().min(UNICODE_ESCAPE_LEN)];
+    let (prefix, digits) = shown.split_at(shown.len().min(UNICODE_ESCAPE_PREFIX.len()));
+    if !UNICODE_ESCAPE_PREFIX.starts_with(prefix) {
+        return Err(Escape::Invalid);
+    }
+    let unit = digits
+        .iter()
+        .try_fold(0, |unit: u16, &digit| {
+            let value = char::from(digit).to_digit(HEX_RADIX)?;
+            Some(unit << HEX_DIGIT_BITS | u16::try_from(value).ok()?)
+        })
+        .ok_or(Escape::Invalid)?;
+    if shown.len() < UNICODE_ESCAPE_LEN {
+        return Err(Escape::Unfinished);
+    }
+    Ok(unit)
 }
 
 pub fn redact_parts(secrets: &Secrets, parts: Vec<Piece>) -> Vec<Piece> {
