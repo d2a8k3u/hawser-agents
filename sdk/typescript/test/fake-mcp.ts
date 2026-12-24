@@ -408,6 +408,7 @@ export class FakeMcpHttp {
   readonly #server: Server;
   readonly #isFirstArrival = firstArrivals([]);
   readonly #liveSessions = new Set<string>();
+  readonly #holds = new Map<unknown, Promise<void>>();
   #openedSessions = 0;
   #refusesRequests = false;
   #refusals = 0;
@@ -453,6 +454,16 @@ export class FakeMcpHttp {
     this.#liveSessions.clear();
   }
 
+  expireSession(sessionId: string): void {
+    this.#liveSessions.delete(sessionId);
+  }
+
+  holdNext(method: string): () => void {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#holds.set(method, promise);
+    return resolve;
+  }
+
   refuseSessionRequests(): void {
     this.#refusesRequests = true;
   }
@@ -479,6 +490,7 @@ export class FakeMcpHttp {
     const message = JSON.parse(await readBody(request)) as Message;
     const arrived = recorded(message);
     this.records.push({ ...arrived, headers });
+    await this.#unheld(message.method);
     if (this.script.legacy === true) {
       send(response, 404, "text/plain", "Not Found");
       return;
@@ -531,6 +543,12 @@ export class FakeMcpHttp {
     } finally {
       this.#inFlight -= 1;
     }
+  }
+
+  async #unheld(method: unknown): Promise<void> {
+    const hold = this.#holds.get(method);
+    this.#holds.delete(method);
+    await hold;
   }
 
   #openedSession(): string {

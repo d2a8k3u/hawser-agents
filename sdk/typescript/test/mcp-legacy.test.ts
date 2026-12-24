@@ -510,6 +510,9 @@ const OPENING_AUTHORIZATION = `Bearer ${OPENING_BEARER}`;
 const OPENING_BEARERS: Bearers = { [SERVER]: OPENING_BEARER };
 const ROTATED_BEARER = "rotated-bearer-8e4b";
 const ROTATED_AUTHORIZATION = `Bearer ${ROTATED_BEARER}`;
+const ROTATED_BEARERS: Bearers = { [SERVER]: ROTATED_BEARER };
+const OPENING_SESSION = [SESSION_ID, OPENING_AUTHORIZATION];
+const ROTATED_SESSION = [REOPENED_SESSION_ID, ROTATED_AUTHORIZATION];
 const NOTIFY_TIMEOUT_MS = 2_000;
 const BACKGROUND_POST_SLACK_MS = 1_000;
 const SESSION_END_FAILED = "mcp_session_end_failed";
@@ -536,25 +539,40 @@ async function closedWithinMs(servers: McpServers): Promise<number> {
   return performance.now() - closingAtMs;
 }
 
-type SessionEnd = { readonly name: string; readonly script: Partial<Script>; readonly failures: number };
+type SessionEnd = {
+  readonly name: string;
+  readonly script: Partial<Script>;
+  readonly laterBearers: readonly Bearers[];
+  readonly ended: readonly unknown[][];
+  readonly failures: number;
+};
 
 const SESSION_ENDS: readonly SessionEnd[] = [
-  { name: "204", script: { sessionEndStatus: 204 }, failures: 0 },
-  { name: "404", script: { sessionEndStatus: 404 }, failures: 0 },
-  { name: "405", script: { sessionEndStatus: 405 }, failures: 0 },
-  { name: "500", script: { sessionEndStatus: 500 }, failures: 1 },
-  { name: "hung", script: { holdMs: { session_end: HANG_MS } }, failures: 1 },
+  { name: "204", script: { sessionEndStatus: 204 }, laterBearers: [], ended: [OPENING_SESSION], failures: 0 },
+  { name: "404", script: { sessionEndStatus: 404 }, laterBearers: [], ended: [OPENING_SESSION], failures: 0 },
+  { name: "405", script: { sessionEndStatus: 405 }, laterBearers: [], ended: [OPENING_SESSION], failures: 0 },
+  { name: "500", script: { sessionEndStatus: 500 }, laterBearers: [], ended: [OPENING_SESSION], failures: 1 },
+  {
+    name: "hung with two sessions",
+    script: { holdMs: { session_end: HANG_MS } },
+    laterBearers: [ROTATED_BEARERS],
+    ended: [OPENING_SESSION, ROTATED_SESSION],
+    failures: 2,
+  },
 ];
 
 test("close deletes session with opening bearer", async (t) => {
-  for (const { name, script, failures } of SESSION_ENDS) {
+  for (const { name, script, laterBearers, ended, failures } of SESSION_ENDS) {
     await t.test(name, async (t) => {
       const { fake, servers } = await listedSession(t, script, {}, OPENING_BEARERS);
       const logs = logCapture(t);
+      for (const bearers of laterBearers) {
+        await searchAs(servers, bearers);
+      }
 
       const closingTookMs = await closedWithinMs(servers);
 
-      assert.deepEqual(sessionEnds(fake.records), [[SESSION_ID, OPENING_AUTHORIZATION]]);
+      assert.deepEqual(sessionEnds(fake.records).sort(), ended);
       assert.deepEqual(
         warnings(logs, SESSION_END_FAILED),
         Array.from({ length: failures }, () => ({ event: SESSION_END_FAILED, level: "warn", server: SERVER })),
@@ -635,7 +653,8 @@ test("abandoned request sends cancel notice", async (t) => {
 test("rotated bearer opens new session", async (t) => {
   const { fake, servers } = await listedSession(t, {}, {}, OPENING_BEARERS);
 
-  const outcome = await searchAs(servers, { [SERVER]: ROTATED_BEARER });
+  const outcome = await searchAs(servers, ROTATED_BEARERS);
+  const endedBeforeClose = sessionEnds(fake.records);
   await servers.close();
 
   assert.deepEqual(outcome, OSLO_ECHOED);
@@ -644,11 +663,137 @@ test("rotated bearer opens new session", async (t) => {
   const inOpeningSession = fake.records.filter((record) => credentials(record)[0] === SESSION_ID);
   assert.deepEqual(authorizations(initializes), [OPENING_AUTHORIZATION, ROTATED_AUTHORIZATION]);
   assert.deepEqual(sessionIds(fake.records, TOOLS_CALL), [REOPENED_SESSION_ID]);
-  assert.deepEqual(sessionEnds(fake.records).sort(), [
-    [SESSION_ID, OPENING_AUTHORIZATION],
-    [REOPENED_SESSION_ID, ROTATED_AUTHORIZATION],
-  ]);
+  assert.deepEqual(endedBeforeClose, []);
+  assert.deepEqual(sessionEnds(fake.records).sort(), [OPENING_SESSION, ROTATED_SESSION]);
   assert.deepEqual([...new Set(authorizations(inOpeningSession))], [OPENING_AUTHORIZATION]);
+});
+
+const RUNS_PER_BEARER = 4;
+const CALLS_PER_RUN = 5;
+const OVERLAPPING_CALLS = 2 * RUNS_PER_BEARER * CALLS_PER_RUN;
+
+async function runAs(servers: McpServers, bearers: Bearers): Promise<McpOutcome[]> {
+  const outcomes: McpOutcome[] = [];
+  for (let call = 0; call < CALLS_PER_RUN; call += 1) {
+    outcomes.push(await searchAs(servers, bearers));
+  }
+  return outcomes;
+}
+
+function callsIn(records: readonly FakeRecord[], session: readonly unknown[]): number {
+  const sent = records.filter((record) => record.method === TOOLS_CALL).map(credentials);
+  return sent.filter((pair) => pair[0] === session[0] && pair[1] === session[1]).length;
+}
+
+test("overlapping bearers keep their sessions", async (t) => {
+  const { fake, servers } = await listedSession(t, {}, {}, OPENING_BEARERS);
+  const runs = Array.from({ length: RUNS_PER_BEARER }, () => [OPENING_BEARERS, ROTATED_BEARERS]).flat();
+
+  const outcomes = (await Promise.all(runs.map((bearers) => runAs(servers, bearers)))).flat();
+  const endedBeforeClose = sessionEnds(fake.records);
+
+  assert.deepEqual(
+    outcomes,
+    Array.from({ length: OVERLAPPING_CALLS }, () => OSLO_ECHOED),
+  );
+  assert.equal(count(fake.records, INITIALIZE), 2);
+  assert.deepEqual(endedBeforeClose, []);
+  assert.deepEqual(
+    [callsIn(fake.records, OPENING_SESSION), callsIn(fake.records, ROTATED_SESSION)],
+    [OVERLAPPING_CALLS / 2, OVERLAPPING_CALLS / 2],
+  );
+});
+
+const THIRD_BEARER = "third-bearer-1a7f";
+const THIRD_BEARERS: Bearers = { [SERVER]: THIRD_BEARER };
+const THIRD_SESSION = [`${SESSION_ID}-3`, `Bearer ${THIRD_BEARER}`];
+
+type EvictedInUse = ListedSession & { readonly held: Promise<McpOutcome>; readonly release: () => void };
+
+async function sessionEvictedInUse(t: TestContext): Promise<EvictedInUse> {
+  const { fake, servers } = await listedSession(t, {}, {}, OPENING_BEARERS);
+  const release = fake.holdNext(TOOLS_CALL);
+  const held = searchAs(servers, OPENING_BEARERS);
+  await until(() => count(fake.records, TOOLS_CALL) === 1);
+  const others = [await searchAs(servers, ROTATED_BEARERS), await searchAs(servers, THIRD_BEARERS)];
+  assert.deepEqual(others, [OSLO_ECHOED, OSLO_ECHOED]);
+  return { fake, servers, held, release };
+}
+
+test("third bearer evicts least recently used session", async (t) => {
+  const { fake, held, release } = await sessionEvictedInUse(t);
+  const endedWhileInUse = sessionEnds(fake.records);
+
+  release();
+  const outcome = await held;
+  await until(() => sessionEnds(fake.records).length > 0);
+
+  assert.deepEqual(outcome, OSLO_ECHOED);
+  assert.equal(count(fake.records, INITIALIZE), 3);
+  assert.deepEqual(endedWhileInUse, []);
+  assert.deepEqual(sessionEnds(fake.records), [OPENING_SESSION]);
+});
+
+test("close deletes an evicted session still in use", async (t) => {
+  const { fake, servers, held, release } = await sessionEvictedInUse(t);
+
+  await servers.close();
+  release();
+  await held;
+
+  assert.deepEqual(sessionEnds(fake.records).sort(), [OPENING_SESSION, ROTATED_SESSION, THIRD_SESSION]);
+});
+
+test("request keeps its session from eviction by a third bearer", async (t) => {
+  const { fake, servers } = await listedSession(t, {}, {}, OPENING_BEARERS);
+  await searchAs(servers, ROTATED_BEARERS);
+  await searchAs(servers, OPENING_BEARERS);
+
+  await searchAs(servers, THIRD_BEARERS);
+  await until(() => sessionEnds(fake.records).length > 0);
+
+  assert.deepEqual(sessionEnds(fake.records), [ROTATED_SESSION]);
+});
+
+test("open for one bearer does not block another", async (t) => {
+  const { fake, servers } = await listedSession(t, {}, {}, OPENING_BEARERS);
+  const answerInitialize = fake.holdNext(INITIALIZE);
+  const opening = searchAs(servers, ROTATED_BEARERS);
+  await until(() => count(fake.records, INITIALIZE) === 2);
+
+  const duringOpen = await searchAs(servers, OPENING_BEARERS);
+  const opensCompletedByThen = count(fake.records, INITIALIZED);
+  answerInitialize();
+
+  assert.deepEqual([duringOpen, await opening], [OSLO_ECHOED, OSLO_ECHOED]);
+  assert.equal(opensCompletedByThen, 1);
+});
+
+test("expired session leaves the other bearer's session open", async (t) => {
+  const { fake, servers } = await listedSession(t, {}, {}, OPENING_BEARERS);
+  await searchAs(servers, ROTATED_BEARERS);
+  fake.expireSession(SESSION_ID);
+
+  const outcomes = [await searchAs(servers, OPENING_BEARERS), await searchAs(servers, ROTATED_BEARERS)];
+
+  assert.deepEqual(outcomes, [OSLO_ECHOED, OSLO_ECHOED]);
+  assert.deepEqual(sessionIds(fake.records, TOOLS_CALL), [
+    REOPENED_SESSION_ID,
+    SESSION_ID,
+    THIRD_SESSION[0],
+    REOPENED_SESSION_ID,
+  ]);
+  assert.deepEqual(sessionEnds(fake.records), []);
+});
+
+test("stateless session serves every bearer", async (t) => {
+  const { fake, servers } = await listedSession(t, { stateless: true }, {}, OPENING_BEARERS);
+
+  const outcome = await searchAs(servers, ROTATED_BEARERS);
+
+  assert.deepEqual(outcome, OSLO_ECHOED);
+  const [call] = fake.records.filter((record) => record.method === TOOLS_CALL);
+  assert.deepEqual([count(fake.records, INITIALIZE), credentials(call)], [1, [undefined, ROTATED_AUTHORIZATION]]);
 });
 
 const PING = { jsonrpc: "2.0", id: "ping-1", method: "ping" };

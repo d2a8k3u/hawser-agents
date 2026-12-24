@@ -102,7 +102,9 @@ type EraVerdict = "modern" | "legacy" | typeof FALLBACK | undefined;
 
 type Received = { readonly status: number; readonly reply: Reply | undefined };
 
-type Session = { readonly id: string | undefined; readonly bearer: string | undefined; answered: boolean };
+type Credentials = { readonly id: string | undefined; readonly bearer: string | undefined };
+
+type Session = Credentials & { answered: boolean; requestsInFlight: number };
 
 type AnswerServerRequest = (reply: JsonObject) => void;
 
@@ -142,6 +144,7 @@ const HARMLESS_SESSION_END_STATUSES: ReadonlySet<number> = new Set([
   SESSION_END_UNSUPPORTED_STATUS,
 ]);
 const NOTIFY_TIMEOUT_S = 2;
+const MAX_SESSIONS_PER_SERVER = 2;
 const MAX_SERVER_REQUESTS_PER_STREAM = 16;
 const MCP_REPLY_FAILED = "mcp_reply_failed";
 const MCP_SESSION_END_FAILED = "mcp_session_end_failed";
@@ -830,9 +833,10 @@ export class HttpTransport implements Transport {
   readonly #connectTimeoutMs: number;
   readonly #closed = new AbortController();
   readonly #background = new Set<Promise<void>>();
+  readonly #openings = new Map<string | undefined, Promise<Session>>();
+  readonly #evicted = new Set<Session>();
   #era: Era = "unknown";
-  #session: Session | undefined;
-  #opening: Promise<Session> | undefined;
+  #sessionsByLastRequest: readonly Session[] = [];
   #nextId = 1;
 
   constructor(server: McpHttp) {
@@ -851,7 +855,7 @@ export class HttpTransport implements Transport {
   ): Promise<Reply> {
     signal.throwIfAborted();
     if (this.#era === "legacy") {
-      return this.#requestedIn(await this.#sessionOf(bearer, signal), method, params, signal);
+      return this.#requestedIn(await this.#sessionOf(bearer, signal), bearer, method, params, signal);
     }
     const era = this.#era;
     const id = this.#takenId();
@@ -867,9 +871,10 @@ export class HttpTransport implements Transport {
 
   async close(): Promise<void> {
     this.#closed.abort(new Fault(SERVER_UNAVAILABLE));
-    await Promise.allSettled([this.#opening]);
+    await Promise.allSettled([...this.#openings.values()]);
+    const open = [...this.#sessionsByLastRequest, ...this.#evicted];
     try {
-      await Promise.all([...this.#background, this.#sessionEnded(this.#session)]);
+      await Promise.all([...this.#background, ...open.map((session) => this.#sessionEnded(session))]);
     } finally {
       this.#pool.close();
     }
@@ -900,30 +905,33 @@ export class HttpTransport implements Transport {
     } else if (verdict === "legacy") {
       throw new Legacy();
     } else if (verdict === FALLBACK) {
-      await this.#replaced(undefined, bearer, undefined, signal);
+      await this.#sessionOf(bearer, signal);
       throw new Unsent();
     }
   }
 
   async #sessionOf(bearer: string | undefined, signal: AbortSignal): Promise<Session> {
-    const held = this.#session;
-    if (held !== undefined && held.bearer === bearer) {
-      return held;
-    }
-    const opened = await this.#replaced(held, bearer, held, signal);
-    if (opened.bearer !== bearer) {
-      throw new Unsent();
-    }
-    return opened;
+    const held = this.#sessionsByLastRequest.find((session) => session.id === undefined || session.bearer === bearer);
+    return held ?? (await this.#opened(bearer, signal));
   }
 
-  async #requestedIn(session: Session, method: string, params: JsonObject, signal: AbortSignal): Promise<Reply> {
+  async #requestedIn(
+    session: Session,
+    bearer: string | undefined,
+    method: string,
+    params: JsonObject,
+    signal: AbortSignal,
+  ): Promise<Reply> {
     const id = this.#takenId();
-    const abandon = (): void => this.#inBackground(() => this.#cancelNotified(id, session));
+    const request = requestText(id, method, params, false);
+    const sender: Credentials = { id: session.id, bearer };
+    const abandon = (): void => this.#inBackground(() => this.#cancelNotified(id, sender));
     signal.addEventListener("abort", abandon, { once: true });
-    const answered = await this.#answeredIn(session, id, requestText(id, method, params, false), signal).finally(() =>
-      signal.removeEventListener("abort", abandon),
-    );
+    this.#requestStarted(session);
+    const answered = await this.#answeredIn(sender, id, request, signal).finally(() => {
+      signal.removeEventListener("abort", abandon);
+      this.#requestEnded(session);
+    });
     if (answered.status === SESSION_GONE_STATUS && session.id !== undefined) {
       await this.#reopenedAfter(session, signal);
       throw new Unsent();
@@ -933,50 +941,66 @@ export class HttpTransport implements Transport {
     return reply;
   }
 
-  async #answeredIn(session: Session, id: number, request: string, signal: AbortSignal): Promise<Received> {
-    const response = await this.#posted(request, NO_HEADERS, legacyHeaders(session.id), session.bearer, signal);
+  async #answeredIn(sender: Credentials, id: number, request: string, signal: AbortSignal): Promise<Received> {
+    const response = await this.#posted(request, NO_HEADERS, legacyHeaders(sender.id), sender.bearer, signal);
     return this.#receivedFrom(response, id, signal, (reply) =>
-      this.#inBackground(() => this.#serverRequestAnswered(reply, session)),
+      this.#inBackground(() => this.#serverRequestAnswered(reply, sender)),
     );
   }
 
+  #requestStarted(session: Session): void {
+    session.requestsInFlight += 1;
+    if (this.#sessionsByLastRequest.includes(session)) {
+      this.#sessionsByLastRequest = [...this.#sessionsByLastRequest.filter((held) => held !== session), session];
+    }
+  }
+
+  #requestEnded(session: Session): void {
+    session.requestsInFlight -= 1;
+    this.#endedOnceIdle(session);
+  }
+
   async #reopenedAfter(expired: Session, signal: AbortSignal): Promise<void> {
+    this.#sessionsByLastRequest = this.#sessionsByLastRequest.filter((held) => held !== expired);
     if (!expired.answered) {
-      if (this.#session === expired) {
-        this.#session = undefined;
-      }
       throw new Fault(SERVER_UNAVAILABLE);
     }
-    await this.#replaced(expired, expired.bearer, undefined, signal);
+    await this.#sessionOf(expired.bearer, signal);
   }
 
-  #replaced(
-    stale: Session | undefined,
-    bearer: string | undefined,
-    retired: Session | undefined,
-    signal: AbortSignal,
-  ): Promise<Session> {
-    const held = this.#session;
-    if (held !== undefined && held !== stale) {
-      return Promise.resolve(held);
-    }
-    this.#opening ??= this.#sessionOpened(bearer, retired).finally(() => {
-      this.#opening = undefined;
-    });
-    return untilAborted(this.#opening, signal);
+  #opened(bearer: string | undefined, signal: AbortSignal): Promise<Session> {
+    const opening =
+      this.#openings.get(bearer) ?? this.#sessionOpened(bearer).finally(() => this.#openings.delete(bearer));
+    this.#openings.set(bearer, opening);
+    return untilAborted(opening, signal);
   }
 
-  async #sessionOpened(bearer: string | undefined, retired: Session | undefined): Promise<Session> {
+  async #sessionOpened(bearer: string | undefined): Promise<Session> {
     const expiry = new Fault(SERVER_UNAVAILABLE);
     const opened = await within(HANDSHAKE_TIMEOUT_MS, this.#closed.signal, expiry, async ({ signal }) => {
       const id = await this.#initialized(bearer, signal);
       await this.#notified(INITIALIZED, legacyHeaders(id), bearer, signal);
-      return { id, bearer, answered: false };
+      return { id, bearer, answered: false, requestsInFlight: 0 };
     });
-    this.#session = opened;
     this.#era = "legacy";
-    this.#track(this.#sessionEnded(retired));
+    this.#held(opened);
     return opened;
+  }
+
+  #held(opened: Session): void {
+    const sessions = [...this.#sessionsByLastRequest, opened];
+    this.#sessionsByLastRequest = sessions.slice(-MAX_SESSIONS_PER_SERVER);
+    for (const session of sessions.slice(0, -MAX_SESSIONS_PER_SERVER)) {
+      this.#evicted.add(session);
+      this.#endedOnceIdle(session);
+    }
+  }
+
+  #endedOnceIdle(evicted: Session): void {
+    const isIdle = evicted.requestsInFlight === 0 && !this.#closed.signal.aborted;
+    if (isIdle && this.#evicted.delete(evicted)) {
+      this.#track(this.#sessionEnded(evicted));
+    }
   }
 
   #inBackground(send: () => Promise<void>): void {
@@ -990,19 +1014,19 @@ export class HttpTransport implements Transport {
     this.#background.add(tracked);
   }
 
-  async #cancelNotified(id: number, session: Session): Promise<void> {
-    await this.#delivered("POST", cancellationText(id), session);
+  async #cancelNotified(id: number, sender: Credentials): Promise<void> {
+    await this.#delivered("POST", cancellationText(id), sender);
   }
 
-  async #serverRequestAnswered(reply: JsonObject, session: Session): Promise<void> {
-    const status = await this.#delivered("POST", JSON.stringify(reply), session);
+  async #serverRequestAnswered(reply: JsonObject, sender: Credentials): Promise<void> {
+    const status = await this.#delivered("POST", JSON.stringify(reply), sender);
     if (status === undefined || !isSuccess(status)) {
       logWarning(MCP_REPLY_FAILED, { server: this.#name });
     }
   }
 
-  async #sessionEnded(session: Session | undefined): Promise<void> {
-    if (session?.id === undefined) {
+  async #sessionEnded(session: Session): Promise<void> {
+    if (session.id === undefined) {
       return;
     }
     if (!endsSession(await this.#delivered("DELETE", "", session))) {
@@ -1010,11 +1034,11 @@ export class HttpTransport implements Transport {
     }
   }
 
-  async #delivered(method: HttpMethod, body: string, session: Session): Promise<number | undefined> {
+  async #delivered(method: HttpMethod, body: string, sender: Credentials): Promise<number | undefined> {
     const limit = AbortSignal.timeout(NOTIFY_TIMEOUT_S * MS_PER_S);
     try {
       const response = await this.#pool.send(method, this.#url, {
-        headers: requestHeaders(NO_HEADERS, legacyHeaders(session.id), session.bearer),
+        headers: requestHeaders(NO_HEADERS, legacyHeaders(sender.id), sender.bearer),
         body,
         signal: limit,
         connectTimeoutMs: this.#connectTimeoutMs,
