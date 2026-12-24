@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 
 import pytest
 from fake_provider import (
@@ -489,3 +489,34 @@ def test_stream_events_bounded_with_slow_reader(
     ]
     assert len(deltas) <= STREAM_QUEUE_EVENTS + 1
     assert result_of(events).status == "completed"
+
+
+STREAM_OPENERS: dict[str, Callable[[Agent], AsyncIterator[RunEvent]]] = {
+    "stream": lambda agent: agent.stream("Hello?", run_id=RUN_ID),
+    "stream_events": lambda agent: agent.stream_events("Hello?", run_id=RUN_ID),
+}
+
+
+@pytest.mark.parametrize(
+    "open_stream", STREAM_OPENERS.values(), ids=STREAM_OPENERS.keys()
+)
+def test_loop_shutdown_closes_a_held_stream_without_loop_errors(
+    open_stream: Callable[[Agent], AsyncIterator[RunEvent]],
+) -> None:
+    loop_errors: list[dict[str, object]] = []
+    held: list[AsyncIterator[RunEvent]] = []
+
+    async def break_after_first_event(agent: Agent) -> None:
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _, context: loop_errors.append(context)
+        )
+        stream = open_stream(agent)
+        held.append(stream)
+        async for _ in stream:
+            break
+
+    replies = [sse_fixture("openai-stream-text", event_interval_s=EVENT_INTERVAL_S)]
+    with FakeProvider(replies) as fake:
+        asyncio.run(break_after_first_event(tool_agent("gpt-5.5", fake.url)))
+
+    assert loop_errors == []

@@ -3,7 +3,6 @@ import os
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import aclosing
 from dataclasses import dataclass
 
 from opentelemetry import trace
@@ -263,7 +262,7 @@ class Agent(TreeRuns):
         request = start_request(input, run_id, memory_namespace)
         return await self._start(request, tenant, stream=None)
 
-    async def stream(
+    def stream(
         self,
         input: str,
         *,
@@ -271,13 +270,15 @@ class Agent(TreeRuns):
         tenant: str | None = None,
         memory_namespace: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        request = start_request(input, run_id, memory_namespace)
-        buffer = StreamBuffer(STREAM_QUEUE_EVENTS)
-        async with aclosing(self._produce(buffer, request, tenant)) as events:
-            async for event in events:
-                yield event
+        return self._produce(
+            StreamBuffer(STREAM_QUEUE_EVENTS),
+            input,
+            run_id=run_id,
+            tenant=tenant,
+            memory_namespace=memory_namespace,
+        )
 
-    async def stream_events(
+    def stream_events(
         self,
         input: str,
         *,
@@ -285,18 +286,24 @@ class Agent(TreeRuns):
         tenant: str | None = None,
         memory_namespace: str | None = None,
     ) -> AsyncIterator[RunEvent]:
-        request = start_request(input, run_id, memory_namespace)
-        buffer = StreamBuffer(STREAM_QUEUE_EVENTS, project=run_events_of)
-        async with aclosing(self._produce(buffer, request, tenant)) as events:
-            async for event in events:
-                yield event
+        return self._produce(
+            StreamBuffer(STREAM_QUEUE_EVENTS, project=run_events_of),
+            input,
+            run_id=run_id,
+            tenant=tenant,
+            memory_namespace=memory_namespace,
+        )
 
     async def _produce(
         self,
         events: StreamBuffer[BufferedEvent],
-        request: StartRequest,
+        input: str,
+        *,
+        run_id: str | None,
         tenant: str | None,
+        memory_namespace: str | None,
     ) -> AsyncGenerator[BufferedEvent, None]:
+        request = start_request(input, run_id, memory_namespace)
         producer = asyncio.create_task(self._run_into(events, request, tenant))
         try:
             while True:
