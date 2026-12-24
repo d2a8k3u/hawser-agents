@@ -65,7 +65,7 @@ MODEL_CALLED = "model_called"
 MODEL_FAILED = "model_failed"
 MODEL_RESPONDED = "model_responded"
 STEP_END_EVENTS = frozenset(
-    {"tool_called", "approval_requested", "tool_denied", MODEL_CALLED}
+    {"tool_called", "child_started", "approval_requested", "tool_denied", MODEL_CALLED}
 )
 
 

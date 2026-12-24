@@ -265,8 +265,16 @@ def test_stream_batches_bound_count_and_bytes() -> None:
             ],
             [StepEnd()],
         ),
+        (
+            [
+                {"type": "model_responded", "seq": 3},
+                {"type": "child_started", "seq": 4},
+                {"type": "child_started", "seq": 5},
+            ],
+            [StepEnd()],
+        ),
     ],
-    ids=["fallback", "final_reply", "rejected_tool_calls"],
+    ids=["fallback", "final_reply", "rejected_tool_calls", "agent_tool_or_handoff"],
 )
 def test_doc_stream_events(
     events: list[dict[str, object]], stream_events: list[StreamEvent]

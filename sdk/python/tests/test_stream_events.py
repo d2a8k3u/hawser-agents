@@ -2,7 +2,7 @@ import asyncio
 import itertools
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 
 import pytest
 from fake_provider import (
@@ -544,18 +544,22 @@ WEATHER_REPLIES: dict[int, Reply | str] = {0: TOOL_CALLS_FIXTURE, 2: TEXT_FIXTUR
 AgentReplies = Mapping[int, Reply | str]
 
 
-def agent_calls(tool_name: str, *call_ids: str) -> Reply:
+def agent_calls(
+    tool_name: str, *call_ids: str, text: str = "", arguments: str = AGENT_INPUT
+) -> Reply:
     calls = [
         {
             "index": index,
             "id": call_id,
             "type": "function",
-            "function": {"name": tool_name, "arguments": AGENT_INPUT},
+            "function": {"name": tool_name, "arguments": arguments},
         }
         for index, call_id in enumerate(call_ids)
     ]
+    text_chunks = [("message", openai_stream_chunk({"content": text}, None))]
     return Reply(
         events=[
+            *(text_chunks if text else []),
             ("message", openai_stream_chunk({"tool_calls": calls}, None)),
             ("message", openai_stream_chunk({}, "tool_calls")),
             ("message", "[DONE]"),
@@ -952,4 +956,97 @@ def test_stream_of_a_tree_unchanged() -> None:
         False,
         False,
     ]
+
+
+FIRST_STEP_TEXT = "First step. "
+HANDOFF_TOOL = "handoff__child"
+
+
+def texts_around_step_end(events: Sequence[RunEvent]) -> tuple[str, str]:
+    [step_end] = [
+        index for index, event in enumerate(events) if isinstance(event, StepEnd)
+    ]
+    return joined_text(events[:step_end]), joined_text(events[step_end:])
+
+
+@pytest.mark.parametrize(
+    "consume", [consume_stream, consume_events], ids=["stream", "stream_events"]
+)
+def test_agent_tool_reply_ends_its_step(
+    consume: Callable[[Agent], Coroutine[object, object, Sequence[RunEvent]]],
+) -> None:
+    script = tree_script(
+        {
+            ROOT_INSTRUCTIONS: {
+                0: agent_calls("child", "call_c", text=FIRST_STEP_TEXT),
+                1: TEXT_FIXTURE,
+            },
+            CHILD_INSTRUCTIONS: WEATHER_REPLIES,
+        }
+    )
+    with FakeProvider((), reply_to=script) as fake:
+        events = asyncio.run(consume(tree_agent(fake.url)))
+
+    assert texts_around_step_end(events) == (
+        FIRST_STEP_TEXT,
+        result_of(events).output,
+    )
+
+
+def test_child_agent_tool_reply_ends_its_step() -> None:
+    script = tree_script(
+        {
+            ROOT_INSTRUCTIONS: root_calling_children("call_c"),
+            CHILD_INSTRUCTIONS: {
+                0: agent_calls("grandchild", "call_g", text=FIRST_STEP_TEXT),
+                1: TEXT_FIXTURE,
+            },
+            GRANDCHILD_INSTRUCTIONS: WEATHER_REPLIES,
+        }
+    )
+    with FakeProvider((), reply_to=script) as fake:
+        agent = tree_agent(fake.url, grandchild=True)
+        events = asyncio.run(consume_tree_events(agent, children=True))
+
+    [child_run_id] = child_run_ids(events)
+    assert texts_around_step_end(events_of_run(events, child_run_id)) == (
+        FIRST_STEP_TEXT,
+        STREAMED_TEXT,
+    )
+
+
+def handoff_agent(base_url: str) -> Agent:
+    providers = all_providers(base_url)
+    child = Agent("child", "gpt-5.5", CHILD_INSTRUCTIONS, providers=providers)
+    return Agent(
+        "root",
+        "gpt-5.5",
+        ROOT_INSTRUCTIONS,
+        handoffs=[child],
+        providers=providers,
+        permissions=Permissions(allow=[Rule(HANDOFF_TOOL)]),
+    )
+
+
+def test_handoff_reply_ends_its_step_before_child_events() -> None:
+    script = tree_script(
+        {
+            ROOT_INSTRUCTIONS: {
+                0: agent_calls(
+                    HANDOFF_TOOL, "call_h", text=FIRST_STEP_TEXT, arguments="{}"
+                )
+            },
+            CHILD_INSTRUCTIONS: {0: TEXT_FIXTURE},
+        }
+    )
+    with FakeProvider((), reply_to=script) as fake:
+        events = asyncio.run(
+            consume_tree_events(handoff_agent(fake.url), children=True)
+        )
+
+    first_child_event = next(
+        index for index, event in enumerate(events) if isinstance(event, ChildEvent)
+    )
+    assert texts_around_step_end(root_events(events)) == (FIRST_STEP_TEXT, "")
+    assert events.index(StepEnd()) < first_child_event
     assert result_of(events).status == "completed"

@@ -704,10 +704,14 @@ test("children share the root queue", async (t) => {
   const { store, root } = await twoNotingChildren(t, streamedNote);
   const stream = root.streamEvents("Go.", { runId: RUN_ID, children: true });
 
-  const first = await stream.next();
-  assert.ok(first.done !== true);
+  const head: RunEvent[] = [];
+  while (head.at(-1)?.type !== "child") {
+    const next = await stream.next();
+    assert.ok(next.done !== true);
+    head.push(next.value);
+  }
   await sleep(STALL_PAST_TIMEOUT_MS);
-  const events = [first.value, ...(await collect(stream))];
+  const events = [...head, ...(await collect(stream))];
 
   const started = await startedChildren(store, RUN_ID);
   const childDeltas = childEvents(events).filter((event) => event.event.type === "tool_call_delta");
@@ -730,4 +734,77 @@ test("stream of a tree unchanged", async (t) => {
   assert.equal(joinedText(events), ROOT_ANSWER);
   assert.ok(bodiesOf(server.requests, CHILD_AGENT).every((body) => !("stream" in body)));
   assert.equal(doneOf(events).result.output, ROOT_ANSWER);
+});
+
+const FIRST_STEP_TEXT = "First step. ";
+const HANDOFF_TOOL = `handoff__${CHILD_AGENT}`;
+
+function textAndCallsTurn(text: string, ...calls: readonly Call[]): Turn {
+  return (streamed) =>
+    streamed ? streamReply([chatChunk({ role: "assistant", content: text }, null), ...chatCallsStream(calls)]) : openaiReply({ text, calls });
+}
+
+function textsAroundStepEnd(events: readonly RunEvent[]): [string, string] {
+  const stepEnds = events.flatMap((event, index) => (event.type === "step_end" ? [index] : []));
+  assert.equal(stepEnds.length, 1, eventTypes(events).join(", "));
+  const [stepEnd] = stepEnds;
+  return [joinedText(events.slice(0, stepEnd)), joinedText(events.slice(stepEnd))];
+}
+
+async function steppingRoot(t: TestContext): Promise<Agent> {
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    respond: byAgent({
+      [ROOT_AGENT]: [textAndCallsTurn(FIRST_STEP_TEXT, { name: `ask_${CHILD_AGENT}`, arguments: { input: "go" } }), textTurn(ROOT_ANSWER)],
+      [CHILD_AGENT]: [textTurn(CHILD_ANSWER)],
+    }),
+  });
+  return parentOf(ROOT_AGENT, member(CHILD_AGENT, server.url, store), CHILD_AGENT, server.url, store);
+}
+
+test("agent tool reply ends its step", async (t) => {
+  const streamed = await collect((await steppingRoot(t)).stream("Go.", { runId: RUN_ID }));
+  const evented = await collect((await steppingRoot(t)).streamEvents("Go.", { runId: RUN_ID }));
+
+  for (const events of [streamed, evented]) {
+    assert.deepEqual(textsAroundStepEnd(events), [FIRST_STEP_TEXT, doneOf(events).result.output]);
+  }
+});
+
+test("child agent tool reply ends its step", async (t) => {
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    respond: byAgent({
+      [ROOT_AGENT]: [asking("go")(CHILD_AGENT), textTurn(ROOT_ANSWER)],
+      [CHILD_AGENT]: [textAndCallsTurn(FIRST_STEP_TEXT, { name: `ask_${GRANDCHILD_AGENT}`, arguments: { input: "deeper" } }), textTurn(CHILD_ANSWER)],
+      [GRANDCHILD_AGENT]: [textTurn(GRANDCHILD_ANSWER)],
+    }),
+  });
+  const child = parentOf(CHILD_AGENT, member(GRANDCHILD_AGENT, server.url, store), GRANDCHILD_AGENT, server.url, store);
+  const root = parentOf(ROOT_AGENT, child, CHILD_AGENT, server.url, store);
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID, children: true }));
+
+  const [childRun] = await startedChildren(store, RUN_ID);
+  assert.deepEqual(textsAroundStepEnd(eventsOfRun(events, childRun)), [FIRST_STEP_TEXT, CHILD_ANSWER]);
+});
+
+test("handoff reply ends its step before child events", async (t) => {
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    respond: byAgent({
+      [ROOT_AGENT]: [textAndCallsTurn(FIRST_STEP_TEXT, { name: HANDOFF_TOOL, arguments: {} })],
+      [CHILD_AGENT]: [textTurn(CHILD_ANSWER)],
+    }),
+  });
+  const root = member(ROOT_AGENT, server.url, store, {
+    handoffs: [member(CHILD_AGENT, server.url, store)],
+    permissions: { allow: [{ tool: HANDOFF_TOOL }] },
+  });
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID, children: true }));
+
+  assert.deepEqual(textsAroundStepEnd(rootEvents(events)), [FIRST_STEP_TEXT, ""]);
+  assert.ok(eventTypes(events).indexOf("step_end") < eventTypes(events).indexOf("child"), eventTypes(events).join(", "));
+  assert.equal(doneOf(events).result.status, "completed");
 });

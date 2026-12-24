@@ -43,7 +43,7 @@ const VALUE_PADDING = " ";
 const MODEL_CALLED = "model_called";
 const MODEL_FAILED = "model_failed";
 const MODEL_RESPONDED = "model_responded";
-const STEP_END_EVENTS: ReadonlySet<string> = new Set(["tool_called", "approval_requested", "tool_denied", MODEL_CALLED]);
+const STEP_END_EVENTS: ReadonlySet<string> = new Set(["tool_called", "child_started", "approval_requested", "tool_denied", MODEL_CALLED]);
 const STEP_END: StepEnd = Object.freeze({ type: "step_end" });
 
 export class SseTooLarge extends Error {
