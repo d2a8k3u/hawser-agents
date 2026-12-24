@@ -47,7 +47,17 @@ from hawser_agents.stores.contract import DEFAULT_TENANT
 MODEL = "gpt-5.5"
 RESPONSES_MODEL = "gpt-6.2-sol"
 REASONING_CIPHER = "enc-cipher-7f2a"
-ENCRYPTED_VALUE = '"[encrypted]"'
+ENCRYPTED_PLACEHOLDER = "[encrypted]"
+CONTENT_ATTRIBUTES = frozenset(
+    {
+        "gen_ai.system_instructions",
+        "gen_ai.tool.definitions",
+        "gen_ai.input.messages",
+        "gen_ai.output.messages",
+        "gen_ai.tool.call.arguments",
+        "gen_ai.tool.call.result",
+    }
+)
 SECRET_NAME = "canary"
 SECRET = 'cnry"qx7z\\kwvt'
 SECRET_FRAGMENTS = ("cnry", "qx7z", "kwvt")
@@ -324,7 +334,7 @@ def test_capture_content_redacted(run_id: str) -> None:
     [execution] = [span for span in spans if span.name.startswith("execute_tool")]
     carriers = {
         "gen_ai.system_instructions": invoke,
-        "gen_ai.tool.definitions": invoke,
+        "gen_ai.tool.definitions": first_chat,
         "gen_ai.input.messages": first_chat,
         "gen_ai.output.messages": last_chat,
         "gen_ai.tool.call.arguments": execution,
@@ -377,10 +387,6 @@ REASONING_TOOL_TASK = (
         }
     ),
 )
-CHAT_TOOL_TASK = (
-    openai_tool_calls(("call_orders", "lookup_orders", {"customer": "c-1"})),
-    openai_text("Two."),
-)
 
 
 @dataclass(frozen=True)
@@ -427,39 +433,32 @@ def traced_run(
     )
 
 
-def test_capture_masks_reasoning_ciphertext(run_id: str) -> None:
+def test_reasoning_ciphertext_absent_from_spans(run_id: str) -> None:
     run = traced_run(RESPONSES_MODEL, REASONING_TOOL_TASK, run_id, capture_content=True)
 
     first_chat, second_chat = run.chats()
-    masked = [
-        str(first_chat["gen_ai.output.messages"]),
-        str(second_chat["gen_ai.input.messages"]),
-    ]
-    assert [s.name for s in run.spans if REASONING_CIPHER in span_text(s)] == []
-    assert [ENCRYPTED_VALUE in text for text in masked] == [True, True]
+    assert {"gen_ai.output.messages", "gen_ai.input.messages"} <= (
+        first_chat.keys() & second_chat.keys()
+    )
+    assert [
+        span.name
+        for span in run.spans
+        if REASONING_CIPHER in span_text(span)
+        or ENCRYPTED_PLACEHOLDER in span_text(span)
+    ] == []
     assert REASONING_CIPHER in run.request_bodies[1]
 
 
-def test_capture_without_reasoning_unchanged(run_id: str) -> None:
-    run = traced_run(MODEL, CHAT_TOOL_TASK, run_id, capture_content=True)
-
-    replies = of_type(run.entries, "model_responded")
-    assert [
-        (chat["gen_ai.input.messages"], chat["gen_ai.output.messages"])
-        for chat in run.chats()
-    ] == [
-        (body, json.dumps(reply["response"]["content"], ensure_ascii=False))
-        for body, reply in zip(run.request_bodies, replies, strict=True)
-    ]
-
-
-def test_capture_off_records_no_reasoning(run_id: str) -> None:
+def test_capture_off_records_no_content(run_id: str) -> None:
     run = traced_run(
         RESPONSES_MODEL, REASONING_TOOL_TASK, run_id, capture_content=False
     )
 
-    captured = {"gen_ai.input.messages", "gen_ai.output.messages"}
-    assert [captured & chat.keys() for chat in run.chats()] == [set(), set()]
+    assert [
+        span.name
+        for span in run.spans
+        if CONTENT_ATTRIBUTES & (span.attributes or {}).keys()
+    ] == []
 
 
 def test_long_secret_redacted(run_id: str) -> None:

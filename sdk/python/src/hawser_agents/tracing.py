@@ -4,7 +4,7 @@ import logging
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import TypedDict, cast
 
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -66,9 +66,6 @@ MEMORY_FALLBACK_ATTRIBUTE = "hawser_agents.memory.fallback"
 MEMORY_UNAVAILABLE = "memory_unavailable"
 STREAM_ATTRIBUTE = "hawser_agents.stream"
 WORKFLOW_STEP_ATTRIBUTE = "hawser_agents.workflow.step"
-ENCRYPTED_CONTENT = "encrypted_content"
-ENCRYPTED_CONTENT_MEMBER = f'"{ENCRYPTED_CONTENT}"'
-ENCRYPTED_PLACEHOLDER = "[encrypted]"
 BARE_VALUE_FIRST = "\x21"
 BARE_VALUE_LAST = "\x7e"
 QUOTED_CHARACTERS = frozenset('"=\\')
@@ -276,32 +273,16 @@ def _denying_rule(event: Event) -> str | None:
     return None if rule is None else doc_string(rule, "tool_denied.rule")
 
 
-def _json_text(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False)
+def _parsed_json(value: object) -> AttributeValue:
+    return cast(AttributeValue, value)
 
 
-def _masked_ciphertext(value: object) -> object:
-    if isinstance(value, dict):
-        return {
-            key: ENCRYPTED_PLACEHOLDER
-            if key == ENCRYPTED_CONTENT and isinstance(member, str)
-            else _masked_ciphertext(member)
-            for key, member in value.items()
-        }
-    if isinstance(value, list):
-        return [_masked_ciphertext(item) for item in value]
-    return value
-
-
-def _without_reasoning_ciphertext(text: str) -> str:
-    if ENCRYPTED_CONTENT_MEMBER not in text:
-        return text
-    return _json_text(_masked_ciphertext(json.loads(text)))
-
-
-def _capture(span: Span, attribute: str, event: Event, member: str) -> None:
-    if member in event:
-        span.set_attribute(attribute, _json_text(event[member]))
+def _captured_array(
+    attribute: str, doc: Mapping[str, object], member: str, at: str
+) -> Attributes:
+    if member not in doc:
+        return {}
+    return {attribute: _parsed_json(doc_array(doc[member], at))}
 
 
 def _end_failed(span: Span, error_type: str, end_time_ns: int | None = None) -> None:
@@ -362,16 +343,13 @@ class RunTracing:
     def run_started(self, entry: str) -> None:
         if not self._capture_content or self._traces_workflow:
             return
-        agent = journaled_agent(entry)
-        self._span.set_attributes(
-            {
-                "gen_ai.system_instructions": doc_string(
-                    agent.get("instructions"), "run_started.agent.instructions"
-                ),
-                "gen_ai.tool.definitions": _json_text(
-                    doc_array(agent.get("tools", []), "run_started.agent.tools")
-                ),
-            }
+        instructions = doc_string(
+            journaled_agent(entry).get("instructions"),
+            "run_started.agent.instructions",
+        )
+        self._span.set_attribute(
+            "gen_ai.system_instructions",
+            [{"type": "text", "content": instructions}],
         )
 
     def model_dispatched(self, seq: int, effect: Effect) -> None:
@@ -382,11 +360,19 @@ class RunTracing:
                 effect.get("provider"), "model_call.provider"
             ),
             "gen_ai.request.model": model,
+            **_captured_array(
+                "gen_ai.input.messages",
+                effect,
+                "gen_ai_input",
+                "model_call.gen_ai_input",
+            ),
+            **_captured_array(
+                "gen_ai.tool.definitions",
+                effect,
+                "gen_ai_tools",
+                "model_call.gen_ai_tools",
+            ),
         }
-        if self._capture_content:
-            attributes["gen_ai.input.messages"] = _without_reasoning_ciphertext(
-                doc_string(effect.get("request"), "model_call.request")
-            )
         if doc_object(effect.get("http"), "model_call.http").get("stream") is True:
             attributes[STREAM_ATTRIBUTE] = True
         self._model_spans[seq] = self._child(
@@ -408,7 +394,7 @@ class RunTracing:
         if memory_namespace is not None:
             attributes[MEMORY_NAMESPACE_ATTRIBUTE] = memory_namespace
         if self._capture_content:
-            attributes["gen_ai.tool.call.arguments"] = _json_text(arguments)
+            attributes["gen_ai.tool.call.arguments"] = _parsed_json(arguments)
         self._tool_spans[seq] = self._child(
             f"{EXECUTE_TOOL} {tool}", SpanKind.INTERNAL, attributes
         )
@@ -596,11 +582,14 @@ class RunTracing:
         if failure_class is not None:
             _end_failed(span, failure_class)
             return
-        if "content" in event:
-            span.set_attribute(
+        span.set_attributes(
+            _captured_array(
                 "gen_ai.output.messages",
-                _without_reasoning_ciphertext(_json_text(event["content"])),
+                event,
+                "gen_ai_output",
+                "model_responded.gen_ai_output",
             )
+        )
         span.end()
 
     def _end_child_span(self, event: Event) -> None:
@@ -622,7 +611,9 @@ class RunTracing:
         self._timed_out.discard(seq)
         if span is None:
             return
-        _capture(span, "gen_ai.tool.call.result", event, "output")
+        output = event.get("output")
+        if output is not None:
+            span.set_attribute("gen_ai.tool.call.result", _parsed_json(output))
         if timed_out:
             _end_failed(span, TOOL_TIMEOUT)
         elif event.get("error") is True:
