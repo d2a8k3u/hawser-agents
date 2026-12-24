@@ -25,7 +25,7 @@ pub mod yaml;
 use canonical::Canonical;
 use codec::stream::StreamItem;
 use journal::Decisions;
-use protocol::{Call, CoreError, Input};
+use protocol::{Call, CoreError, Input, Path};
 use run::State;
 use step::Step;
 
@@ -79,6 +79,11 @@ fn call(input: &[u8]) -> Result<String, CoreError> {
             canonical::object(&[])
         }
         Call::McpTools { server, tools } => mcp::normalize_tools(&server, &tools).to_canonical(),
+        Call::McpHeaders {
+            tool,
+            parameters,
+            arguments,
+        } => mcp::mcp_headers(&tool, &parameters, &arguments, &Path::Root)?,
         Call::LoadAgentFile {
             format,
             text,

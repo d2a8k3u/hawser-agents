@@ -85,6 +85,30 @@ fn listing(tools: &[Value]) -> Value {
         .clone()
 }
 
+fn mcp_headers_request(tool: &str, parameters: Value, arguments: Value) -> Value {
+    json!({"type": "mcp_headers", "tool": tool, "parameters": parameters, "arguments": arguments})
+}
+
+fn mcp_headers_call(request: &Value) -> (String, Value) {
+    let doc = call_json(&serde_json::to_vec(request).unwrap());
+    let parsed = serde_json::from_str(&doc).unwrap();
+    (doc, parsed)
+}
+
+fn recomputed_headers(request: &Value) -> Value {
+    let (doc, parsed) = mcp_headers_call(request);
+    parsed
+        .get("ok")
+        .unwrap_or_else(|| panic!("mcp_headers rejected: {doc}"))
+        .clone()
+}
+
+fn mcp_headers_error(request: &Value) -> String {
+    let (doc, parsed) = mcp_headers_call(request);
+    assert_eq!(parsed["error"]["kind"], "invalid_input", "{doc}");
+    parsed["error"]["message"].as_str().unwrap().to_owned()
+}
+
 fn mcp_tool(tool: &str, parameters: Value) -> Value {
     json!({"mcp": {"server": SERVER, "tool": tool}, "description": "Find", "parameters": parameters})
 }
@@ -542,6 +566,149 @@ fn effect_carries_mcp_headers() {
         effects[1]["mcp"],
         json!({"server": SERVER, "tool": "files.search", "headers": expected})
     );
+}
+
+#[test]
+fn mcp_headers_adds_header_of_new_annotation() {
+    let relisted = json!({
+        "type": "object",
+        "properties": {"region": {"type": "string", "x-mcp-header": "Region"}},
+    });
+
+    let ok = recomputed_headers(&mcp_headers_request(
+        "search",
+        relisted,
+        json!({"region": "eu"}),
+    ));
+
+    assert_eq!(
+        ok,
+        json!({"headers": {
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "search",
+            "Mcp-Param-Region": "eu",
+        }})
+    );
+}
+
+#[test]
+fn mcp_headers_equal_tool_called_effect_headers() {
+    let arguments = json!({
+        "region": "eu",
+        "limit": 5,
+        "dry": true,
+        "note": "n",
+        "filter": {"owner": "me"},
+    });
+    let called = call_once(
+        granting(
+            start(vec![mcp_tool("search", header_schema())], json!([SERVER])),
+            &[SERVER_WILDCARD],
+        ),
+        "docs__search",
+        arguments.clone(),
+    );
+    let effect_headers = effects(&called)[0]["mcp"]["headers"].clone();
+
+    let ok = recomputed_headers(&mcp_headers_request("search", header_schema(), arguments));
+
+    assert_eq!(effect_headers.as_object().unwrap().len(), 7, "{called}");
+    assert_eq!(ok, json!({"headers": effect_headers}));
+}
+
+#[test]
+fn mcp_headers_skip_null_and_absent_arguments() {
+    let ok = recomputed_headers(&mcp_headers_request(
+        "search",
+        header_schema(),
+        json!({"region": "eu", "note": null}),
+    ));
+
+    assert_eq!(
+        ok,
+        json!({"headers": {
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "search",
+            "Mcp-Param-Region": "eu",
+        }})
+    );
+}
+
+#[test]
+fn mcp_headers_encode_unsafe_value() {
+    let ok = recomputed_headers(&mcp_headers_request(
+        "search",
+        header_schema(),
+        json!({"region": "eu\r\nX-Evil: 1"}),
+    ));
+
+    assert_eq!(
+        ok["headers"]["Mcp-Param-Region"],
+        "=?base64?ZXUNClgtRXZpbDogMQ==?="
+    );
+    for value in ok["headers"].as_object().unwrap().values() {
+        let value = value.as_str().unwrap();
+        assert!(!value.contains(['\r', '\n']), "{value:?}");
+    }
+}
+
+#[test]
+fn mcp_headers_reject_wrong_argument_type() {
+    let message = mcp_headers_error(&mcp_headers_request(
+        "search",
+        header_schema(),
+        json!({"limit": "ten"}),
+    ));
+
+    assert!(
+        message.starts_with("arguments: arguments.limit: "),
+        "{message}"
+    );
+}
+
+#[test]
+fn mcp_headers_reject_invalid_annotation() {
+    for schema in invalid_annotation_schemas() {
+        let message = mcp_headers_error(&mcp_headers_request("search", schema, json!({})));
+
+        assert!(message.starts_with("parameters."), "{message}");
+    }
+}
+
+#[test]
+fn mcp_headers_reject_unknown_key() {
+    let mut request = mcp_headers_request("search", header_schema(), json!({}));
+    request["server"] = json!(SERVER);
+
+    let message = mcp_headers_error(&request);
+
+    assert!(message.starts_with("server: "), "{message}");
+}
+
+#[test]
+fn mcp_headers_reject_tool_name_out_of_bounds() {
+    let request = |tool: &str| mcp_headers_request(tool, header_schema(), json!({}));
+    for tool in [String::new(), "t".repeat(TOOL_NAME_MAX_CHARS + 1)] {
+        let message = mcp_headers_error(&request(&tool));
+
+        assert!(message.starts_with("tool: "), "{message}");
+    }
+
+    let longest = "t".repeat(TOOL_NAME_MAX_CHARS);
+    let ok = recomputed_headers(&request(&longest));
+    assert_eq!(ok["headers"]["Mcp-Name"], longest);
+}
+
+#[test]
+fn mcp_headers_reject_missing_member() {
+    for member in ["tool", "parameters", "arguments"] {
+        let mut request = mcp_headers_request("search", header_schema(), json!({}));
+        request.as_object_mut().unwrap().remove(member);
+
+        let message = mcp_headers_error(&request);
+
+        assert_eq!(message, format!("{member}: is required"));
+    }
 }
 
 #[test]

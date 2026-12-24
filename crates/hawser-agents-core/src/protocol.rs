@@ -469,6 +469,11 @@ pub enum Call {
         server: String,
         tools: Vec<Value>,
     },
+    McpHeaders {
+        tool: String,
+        parameters: Value,
+        arguments: Value,
+    },
     LoadAgentFile {
         format: Format,
         text: String,
@@ -565,6 +570,14 @@ pub fn parse_call(input: &[u8]) -> Result<Call, CoreError> {
             Ok(Call::McpTools {
                 server: fields.token("server", &MCP_SERVER_NAME_TOKEN)?.to_owned(),
                 tools: fields.array("tools")?.to_vec(),
+            })
+        }
+        "mcp_headers" => {
+            fields.reject_unknown(&["arguments", "parameters", "tool", "type"])?;
+            Ok(Call::McpHeaders {
+                tool: fields.string("tool")?.to_owned(),
+                parameters: fields.required("parameters")?.clone(),
+                arguments: fields.required("arguments")?.clone(),
             })
         }
         "load_agent_file" => {

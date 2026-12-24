@@ -313,6 +313,30 @@ fn is_token(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || TOKEN_PUNCTUATION.contains(&byte))
 }
 
+pub fn mcp_headers(
+    tool: &str,
+    parameters: &Value,
+    arguments: &Value,
+    path: &Path,
+) -> Result<Canonical, CoreError> {
+    check_tool_name(tool, &path.key("tool"))?;
+    let plan = header_plan(parameters, &path.key("parameters"))?;
+    let headers = header_object(&plan, tool, arguments)
+        .map_err(|problem| invalid_input(&path.key(ARGUMENTS), &problem))?;
+    Ok(canonical::encode(&json!({"headers": headers})))
+}
+
+pub(crate) fn header_object(
+    plan: &HeaderPlan,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Map<String, Value>, String> {
+    Ok(headers(plan, tool, arguments)?
+        .into_iter()
+        .map(|(name, value)| (name, Value::String(value)))
+        .collect())
+}
+
 pub fn headers(
     plan: &HeaderPlan,
     tool: &str,

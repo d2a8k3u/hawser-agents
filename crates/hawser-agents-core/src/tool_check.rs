@@ -1,4 +1,4 @@
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::canonical::{self, Canonical};
 use crate::mcp::{self, HeaderPlan};
@@ -81,12 +81,8 @@ impl ToolCheck {
         let RouteCheck::Mcp(route) = &self.route else {
             return None;
         };
-        let headers: Map<String, Value> =
-            mcp::headers(&route.plan, &route.tool, &arguments.to_value())
-                .unwrap_or_else(|problem| panic!("verdict checked the header values: {problem}"))
-                .into_iter()
-                .map(|(name, value)| (name, Value::String(value)))
-                .collect();
+        let headers = mcp::header_object(&route.plan, &route.tool, &arguments.to_value())
+            .unwrap_or_else(|problem| panic!("verdict checked the header values: {problem}"));
         Some(canonical::encode(&json!({
             "headers": headers,
             "server": route.server,
