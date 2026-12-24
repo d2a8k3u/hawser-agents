@@ -21,12 +21,13 @@ pub use bench::{
     GOVERNED_TOOL_RESULT_P99_US, HISTORY_REQUEST_P99_MS, HistorySetup,
     LARGE_REDACTION_PAYLOAD_BYTES, LargeRedaction, Latencies, NextInput,
     OPENAI_HISTORY_REQUEST_P99_MS, OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS, ProviderCodec,
-    REDACT_LARGE_PAYLOAD_P99_US, START_P99_US, STEP_P99_US, STREAM_BATCH_1EVENT_P99_US,
-    STREAM_BATCH_64KIB_P99_US, STREAM_BATCH_BYTES, STREAM_BATCH_FIXTURE,
-    TREE_HISTORY_REQUEST_P99_MS, TREE_STEP_P99_US, TREE_TOOL_RESULT_P99_US, WORKFLOW_STEP_P99_US,
-    YAML_BOMB_PARSE_P99_MS, YamlBomb, bench_fixture, budget_scale, child_start,
-    governed_step_model_result, large_redaction, over_budget, p99, resume_input, resume_journal,
-    stream_batch, stream_event, tree_step, tree_tool_result, workflow_step, yaml_bombs,
+    REDACT_HEX_PAYLOAD_P99_US, REDACT_LARGE_PAYLOAD_P99_US, START_P99_US, STEP_P99_US,
+    STREAM_BATCH_1EVENT_P99_US, STREAM_BATCH_64KIB_P99_US, STREAM_BATCH_BYTES,
+    STREAM_BATCH_FIXTURE, TREE_HISTORY_REQUEST_P99_MS, TREE_STEP_P99_US, TREE_TOOL_RESULT_P99_US,
+    WORKFLOW_STEP_P99_US, YAML_BOMB_PARSE_P99_MS, YamlBomb, bench_fixture, budget_scale,
+    child_start, governed_step_model_result, large_hex_redaction, large_redaction, over_budget,
+    p99, resume_input, resume_journal, stream_batch, stream_event, tree_step, tree_tool_result,
+    workflow_step, yaml_bombs,
 };
 pub use bless::{Blessed, Reason, Refusal, bless, commit_blessing};
 pub use counting::CountingAllocator;

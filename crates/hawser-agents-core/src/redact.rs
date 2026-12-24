@@ -19,6 +19,9 @@ const WORD_BITS: usize = u64::BITS as usize;
 const BYTE_VALUES: usize = 1 << u8::BITS;
 const PAIR_WORDS: usize = BYTE_VALUES * BYTE_VALUES / WORD_BITS;
 const BYTE_WORDS: usize = BYTE_VALUES / WORD_BITS;
+const PREFIX_BYTES: usize = size_of::<u64>();
+const PREFIX_SLOT_WORDS: usize = (1 << u16::BITS) / WORD_BITS;
+const PREFIX_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 const JSON_ESCAPED_BELOW: u8 = 0x20;
 const PLACEHOLDER_OPEN: &str = "[REDACTED:";
 const PLACEHOLDER_CLOSE: char = ']';
@@ -42,7 +45,14 @@ struct Matcher {
     patterns: Vec<Pattern>,
     first_pairs: Vec<u64>,
     first_bytes: [u64; BYTE_WORDS],
+    prefixes: PrefixFilter,
     named_text: Arc<NamedText>,
+}
+
+#[derive(Default)]
+struct PrefixFilter {
+    compared_bits: u64,
+    slots: Vec<u64>,
 }
 
 struct Pattern {
@@ -114,10 +124,12 @@ impl Matcher {
                 .then_with(|| name(left).cmp(&name(right)))
         });
         forms.dedup_by(|later, kept| value(later) == value(kept));
+        let prefixes = PrefixFilter::of(forms.iter().map(value));
         let mut matcher = Matcher {
             patterns: Vec::with_capacity(forms.len()),
             first_pairs: vec![0; PAIR_WORDS],
             first_bytes: [0; BYTE_WORDS],
+            prefixes,
             named_text,
         };
         for form in forms {
@@ -207,9 +219,11 @@ impl Matcher {
     }
 
     fn next_candidate(&self, bytes: &[u8], from: usize) -> Option<usize> {
-        let pair_start = bytes[from..]
-            .windows(2)
-            .position(|pair| bit(&self.first_pairs, pair_index(pair[0], pair[1])));
+        let unscanned = &bytes[from..];
+        let pair_start = unscanned.windows(2).enumerate().position(|(offset, pair)| {
+            bit(&self.first_pairs, pair_index(pair[0], pair[1]))
+                && self.prefixes.may_start_pattern(&unscanned[offset..])
+        });
         if let Some(offset) = pair_start {
             return Some(from + offset);
         }
@@ -233,6 +247,39 @@ impl Matcher {
             candidate = pattern.longest_shorter_prefix;
         }
         None
+    }
+}
+
+impl PrefixFilter {
+    fn of<'p>(patterns: impl Iterator<Item = &'p [u8]> + Clone) -> PrefixFilter {
+        let compared_bytes = patterns
+            .clone()
+            .map(<[u8]>::len)
+            .fold(PREFIX_BYTES, usize::min);
+        let mut compared = [0; PREFIX_BYTES];
+        compared[..compared_bytes].fill(u8::MAX);
+        let mut filter = PrefixFilter {
+            compared_bits: u64::from_le_bytes(compared),
+            slots: vec![0; PREFIX_SLOT_WORDS],
+        };
+        for pattern in patterns {
+            let mut prefix = [0; PREFIX_BYTES];
+            prefix[..compared_bytes].copy_from_slice(&pattern[..compared_bytes]);
+            let slot = filter.slot(prefix);
+            set_bit(&mut filter.slots, slot);
+        }
+        filter
+    }
+
+    fn may_start_pattern(&self, rest: &[u8]) -> bool {
+        rest.first_chunk()
+            .is_none_or(|&prefix| bit(&self.slots, self.slot(prefix)))
+    }
+
+    fn slot(&self, prefix: [u8; PREFIX_BYTES]) -> usize {
+        let compared = u64::from_le_bytes(prefix) & self.compared_bits;
+        let [.., low, high] = compared.wrapping_mul(PREFIX_HASH_MULTIPLIER).to_le_bytes();
+        usize::from(u16::from_le_bytes([low, high]))
     }
 }
 

@@ -28,6 +28,7 @@ pub const TREE_HISTORY_REQUEST_P99_MS: &str = "tree_history_request_p99_ms";
 pub const TREE_STEP_P99_US: &str = "tree_step_p99_us";
 pub const WORKFLOW_STEP_P99_US: &str = "workflow_step_p99_us";
 pub const REDACT_LARGE_PAYLOAD_P99_US: &str = "redact_64kib_p99_us";
+pub const REDACT_HEX_PAYLOAD_P99_US: &str = "redact_64kib_hex_p99_us";
 pub const LARGE_REDACTION_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const YAML_BOMB_PARSE_P99_MS: &str = "yaml_bomb_parse_p99_ms";
 pub const OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS: &str = "openai_responses_history_request_p99_ms";
@@ -53,6 +54,11 @@ const REDACTION_SECRET_COUNT: usize = 100;
 const REDACTION_SECRET_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 const REDACTION_LCG_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
 const REDACTION_LCG_INCREMENT: u64 = 1_442_695_040_888_963_407;
+const REDACTION_LCG_LOW_BITS: u32 = 33;
+const RANDOM_SECRET_BYTES: usize = 32;
+const RANDOM_SECRET_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const HEX_DIGITS: &[u8] = b"0123456789abcdef";
 const REDACTION_FILLER: &str =
     "The quarterly report lists revenue, costs and risks for each desk. ";
 const YAML_LAUGH_LEVELS: usize = 9;
@@ -175,6 +181,7 @@ pub struct Latencies {
     pub tree_step: Duration,
     pub workflow_step: Duration,
     pub redact_large_payload: Duration,
+    pub redact_hex_payload: Duration,
     pub yaml_bomb_parse: Duration,
     pub stream_batch_64kib: Duration,
     pub stream_batch_1event: Duration,
@@ -249,27 +256,67 @@ pub struct LargeRedaction {
     pub marker: String,
 }
 
+struct Lcg(u64);
+
+impl Lcg {
+    fn advance(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(REDACTION_LCG_MULTIPLIER)
+            .wrapping_add(REDACTION_LCG_INCREMENT);
+        self.0
+    }
+
+    fn pick(&mut self, characters: &[u8]) -> char {
+        let random = usize::try_from(self.advance() >> REDACTION_LCG_LOW_BITS)
+            .expect("the high bits of the state fit in usize");
+        char::from(characters[random % characters.len()])
+    }
+}
+
 pub fn large_redaction() -> LargeRedaction {
-    let mut state = REDACTION_SECRET_SEED;
-    let named: Vec<(String, String)> = (0..REDACTION_SECRET_COUNT)
-        .map(|index| {
-            state = state
-                .wrapping_mul(REDACTION_LCG_MULTIPLIER)
-                .wrapping_add(REDACTION_LCG_INCREMENT);
-            (format!("key{index}"), format!("sk-{state:016x}-{index:03}"))
-        })
+    let mut random = Lcg(REDACTION_SECRET_SEED);
+    let secrets = named_secrets(|index| format!("sk-{:016x}-{index:03}", random.advance()));
+    let written_secret = secrets[0].1.clone();
+    redaction_of(secrets, &written_secret, REDACTION_FILLER.chars().cycle())
+}
+
+pub fn large_hex_redaction() -> LargeRedaction {
+    let mut random = Lcg(REDACTION_SECRET_SEED);
+    let secrets = named_secrets(|_| {
+        (0..RANDOM_SECRET_BYTES)
+            .map(|_| random.pick(RANDOM_SECRET_ALPHABET))
+            .collect()
+    });
+    let hex_secret: String = secrets[0]
+        .1
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
         .collect();
-    let (first_name, first_secret) = named[0].clone();
-    let mut payload: String = REDACTION_FILLER
-        .chars()
-        .cycle()
-        .take(LARGE_REDACTION_PAYLOAD_BYTES - first_secret.len())
+    let hex_filler = std::iter::repeat_with(|| random.pick(HEX_DIGITS));
+    redaction_of(secrets, &hex_secret, hex_filler)
+}
+
+fn named_secrets(mut secret: impl FnMut(usize) -> String) -> Vec<(String, String)> {
+    (0..REDACTION_SECRET_COUNT)
+        .map(|index| (format!("key{index}"), secret(index)))
+        .collect()
+}
+
+fn redaction_of(
+    secrets: Vec<(String, String)>,
+    first_secret_text: &str,
+    filler: impl Iterator<Item = char>,
+) -> LargeRedaction {
+    let marker = format!("[REDACTED:{}]", secrets[0].0);
+    let mut payload: String = filler
+        .take(LARGE_REDACTION_PAYLOAD_BYTES - first_secret_text.len())
         .collect();
-    payload.insert_str(LARGE_REDACTION_PAYLOAD_BYTES / 2, &first_secret);
+    payload.insert_str(LARGE_REDACTION_PAYLOAD_BYTES / 2, first_secret_text);
     LargeRedaction {
-        matcher: Secrets::new(named),
+        matcher: Secrets::new(secrets),
         payload,
-        marker: format!("[REDACTED:{first_name}]"),
+        marker,
     }
 }
 
@@ -911,6 +958,11 @@ pub fn over_budget(latencies: &Latencies, scale: f64) -> Vec<&'static str> {
         (
             REDACT_LARGE_PAYLOAD_P99_US,
             latencies.redact_large_payload,
+            budgets.redact_large_payload,
+        ),
+        (
+            REDACT_HEX_PAYLOAD_P99_US,
+            latencies.redact_hex_payload,
             budgets.redact_large_payload,
         ),
         (

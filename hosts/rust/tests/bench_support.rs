@@ -7,10 +7,11 @@ use hawser_agents_host_rust::{
     GOVERNED_START_P99_US, GOVERNED_STEP_P99_US, GOVERNED_TOOL_RESULT_P99_US,
     HISTORY_REQUEST_P99_MS, LARGE_REDACTION_PAYLOAD_BYTES, Latencies,
     OPENAI_HISTORY_REQUEST_P99_MS, OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS, ProviderCodec,
-    REDACT_LARGE_PAYLOAD_P99_US, START_P99_US, STEP_P99_US, STREAM_BATCH_64KIB_P99_US,
-    STREAM_BATCH_BYTES, STREAM_BATCH_FIXTURE, TREE_HISTORY_REQUEST_P99_MS, TREE_STEP_P99_US,
-    TREE_TOOL_RESULT_P99_US, WORKFLOW_STEP_P99_US, YAML_BOMB_PARSE_P99_MS, bench_fixture,
-    budget_scale, large_redaction, over_budget, p99, resume_input, resume_journal,
+    REDACT_HEX_PAYLOAD_P99_US, REDACT_LARGE_PAYLOAD_P99_US, START_P99_US, STEP_P99_US,
+    STREAM_BATCH_64KIB_P99_US, STREAM_BATCH_BYTES, STREAM_BATCH_FIXTURE,
+    TREE_HISTORY_REQUEST_P99_MS, TREE_STEP_P99_US, TREE_TOOL_RESULT_P99_US, WORKFLOW_STEP_P99_US,
+    YAML_BOMB_PARSE_P99_MS, bench_fixture, budget_scale, large_hex_redaction, large_redaction,
+    over_budget, p99, resume_input, resume_journal,
 };
 use serde_json::Value;
 
@@ -41,6 +42,7 @@ fn at_budget() -> Latencies {
         tree_step: Duration::from_micros(500),
         workflow_step: Duration::from_millis(1),
         redact_large_payload: Duration::from_millis(1),
+        redact_hex_payload: Duration::from_millis(1),
         yaml_bomb_parse: Duration::from_secs(1),
         stream_batch_64kib: Duration::from_millis(2),
         stream_batch_1event: Duration::from_secs(60),
@@ -161,11 +163,26 @@ fn over_budget_names_a_slow_large_payload_redaction() {
 }
 
 #[test]
-fn large_redaction_payload_holds_one_secret_in_64_kib() {
-    let redaction = large_redaction();
+fn over_budget_names_a_slow_hex_payload_redaction() {
+    let hex_redaction_over = Latencies {
+        redact_hex_payload: Duration::from_micros(1_001),
+        ..at_budget()
+    };
 
-    assert_eq!(redaction.payload.len(), LARGE_REDACTION_PAYLOAD_BYTES);
-    assert!(redact_text(&redaction.matcher, &redaction.payload).contains(&redaction.marker));
+    assert_eq!(
+        over_budget(&hex_redaction_over, 1.0),
+        [REDACT_HEX_PAYLOAD_P99_US]
+    );
+}
+
+#[test]
+fn large_redaction_payloads_hold_one_secret_in_64_kib() {
+    for redaction in [large_redaction(), large_hex_redaction()] {
+        let redacted = redact_text(&redaction.matcher, &redaction.payload);
+
+        assert_eq!(redaction.payload.len(), LARGE_REDACTION_PAYLOAD_BYTES);
+        assert_eq!(redacted.matches(&redaction.marker).count(), 1);
+    }
 }
 
 #[test]
@@ -331,6 +348,7 @@ fn budget_scale_applies_and_rejects_invalid() {
             TREE_STEP_P99_US,
             WORKFLOW_STEP_P99_US,
             REDACT_LARGE_PAYLOAD_P99_US,
+            REDACT_HEX_PAYLOAD_P99_US,
             YAML_BOMB_PARSE_P99_MS,
             STREAM_BATCH_64KIB_P99_US
         ]

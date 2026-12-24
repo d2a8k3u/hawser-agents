@@ -824,6 +824,10 @@ fn leftmost_longest_overlapping() {
         "x[REDACTED:short]d [REDACTED:late]"
     );
     assert_eq!(
+        redact_text(&overlapping, "ab before unrelated words"),
+        "[REDACTED:short] before unrelated words"
+    );
+    assert_eq!(
         redact_text(&twice_registered, "same-value"),
         "[REDACTED:a-name]"
     );
