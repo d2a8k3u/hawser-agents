@@ -121,7 +121,7 @@ With a 2025-11-25 server:
 
 - The SDK offers no sampling, elicitation or roots. It answers `ping` and refuses every other request from the server with error `-32601`. Over HTTP, a reply stream with more than 16 server requests fails.
 - The SDK does not resume a reply stream and opens no standalone `GET` stream. A server that closes a stream before it sends the reply counts as unavailable.
-- Over HTTP, an agent keeps one session per server, shared by every run and tenant, so state the server keeps in the session crosses tenants (see [Tenancy](#tenancy)). When the server drops a session that has already answered a request (HTTP 404), the SDK opens a new one and sends the request again. `aclose()` (`close()` in TypeScript) ends the session with a `DELETE`.
+- Over HTTP, an agent keeps one session per bearer token (one in all without `bearer_env`) and at most two per server. Every run and tenant of that agent with the same token shares the session, so state the server keeps in it crosses tenants (see [Tenancy](#tenancy)). When a third token needs a session, for example after you rotate it twice, the SDK ends the least recently used session with a `DELETE` once that session's requests have finished. When the server drops a session that has already answered a request (HTTP 404), the SDK opens a new one and sends the request again. `aclose()` (`close()` in TypeScript) ends the sessions the agent holds with a `DELETE`.
 
 ### HTTP servers
 

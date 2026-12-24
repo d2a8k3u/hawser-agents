@@ -8,7 +8,7 @@ Every error derives from `HawserAgentsError`. Python raises them; TypeScript rej
 | `AgentCycle` | A start document has agents calling each other as tools in a loop. Agents built in code cannot form one; an agent file with a loop raises `AgentFileError`. A `StartError`. | Break the loop. |
 | `InvalidWorkflow` | A workflow definition breaks a rule; `path` and `problem` say where. A `StartError`. | Fix the workflow. Nothing was stored. |
 | `McpServerUnavailable` | A server of the agent could not be reached or listed at the start. A `StartError`. | Fix or restore the server. Nothing was stored. |
-| `McpLegacyServer` | A server does not speak the MCP protocol version the SDK uses. A `StartError`. | Upgrade the server. |
+| `McpLegacyServer` | A server speaks neither MCP 2026-07-28 nor 2025-11-25, the [protocol versions](mcp.md#protocol-versions) the SDK supports. A `StartError`. | Upgrade the server. |
 | `AgentFileError` | An agent file is unreadable, invalid, or names a tool or server you did not pass; `path` and `problem` say where. | Fix the file. |
 | `MissingApiKey` | No key in the provider configuration or the environment for a provider the run uses. | Set the key. |
 | `AmbiguousApproval` | `approve` or `deny` for a call id that waits in more than one run of the tree; `run_ids` lists them. | Decide on the run id of the child you mean. |
