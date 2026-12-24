@@ -34,7 +34,7 @@ export type MemoryRoute = {
 };
 
 export type ToolCall = {
-  readonly type: "tool_call" | "approval_request";
+  readonly type: "tool_call" | "approval_request" | "tool_interrupted";
   readonly seq: number;
   readonly key: string;
   readonly call_id: string;
@@ -155,6 +155,7 @@ export type CoreInput = {
     | "model_result"
     | "model_stream"
     | "tool_result"
+    | "tool_interrupted"
     | "approval"
     | "continue"
     | "close"

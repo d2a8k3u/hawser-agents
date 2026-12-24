@@ -35,6 +35,7 @@ export type ScenarioSetup = {
   readonly providerUrl: string;
   readonly executionLog: string;
   readonly parkAtExecution?: number;
+  readonly atMostOnce?: boolean;
 };
 
 export const PARKED_SIGNAL = "parked";
@@ -70,13 +71,20 @@ export function park(): never {
   throw new Error("a parked process resumed");
 }
 
-export function scenarioAgent({ store, providerUrl, executionLog, parkAtExecution }: ScenarioSetup): Agent {
+export function scenarioAgent({
+  store,
+  providerUrl,
+  executionLog,
+  parkAtExecution,
+  atMostOnce = false,
+}: ScenarioSetup): Agent {
   let executions = 0;
   const recorded = (name: string, delayMs: number, requiresApproval: boolean) =>
     tool({
       name,
       description: name,
       requiresApproval,
+      atMostOnce,
       execute: async (_args, ctx: ToolContext) => {
         appendFileSync(executionLog, `${process.pid} ${ctx.idempotencyKey}\n`);
         executions += 1;
@@ -263,6 +271,7 @@ async function main(args: readonly string[]): Promise<void> {
       "park-when": { type: "string" },
       "park-execution": { type: "string" },
       "gate-claim": { type: "boolean", default: false },
+      "at-most-once": { type: "boolean", default: false },
       "lock-path": { type: "string" },
     },
   });
@@ -278,6 +287,7 @@ async function main(args: readonly string[]): Promise<void> {
     providerUrl: required(values["provider-url"], "--provider-url"),
     executionLog: required(values["execution-log"], "--execution-log"),
     parkAtExecution: optionalOrdinal(values["park-execution"], "--park-execution"),
+    atMostOnce: values["at-most-once"],
   });
   let outcome: ChildOutcome;
   try {

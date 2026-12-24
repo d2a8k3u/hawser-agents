@@ -19,6 +19,7 @@ export type McpToolSettings = {
   readonly requiresApproval?: boolean;
   readonly redact?: readonly string[];
   readonly idempotent?: boolean;
+  readonly atMostOnce?: boolean;
 };
 
 type ToolSettings = Readonly<Record<string, McpToolSettings>>;
@@ -297,11 +298,18 @@ function frozenToolSettings({
   requiresApproval = false,
   redact = [],
   idempotent = false,
+  atMostOnce = false,
 }: McpToolSettings): McpToolSettings {
   if (typeof idempotent !== "boolean") {
     throw new TypeError("idempotent must be a boolean");
   }
-  return Object.freeze({ requiresApproval, redact: Object.freeze([...redact]), idempotent });
+  if (typeof atMostOnce !== "boolean") {
+    throw new TypeError("atMostOnce must be a boolean");
+  }
+  if (atMostOnce && idempotent) {
+    throw new TypeError("atMostOnce and idempotent exclude each other");
+  }
+  return Object.freeze({ requiresApproval, redact: Object.freeze([...redact]), idempotent, atMostOnce });
 }
 
 function frozenSettings(tools: ToolSettings): ToolSettings {
@@ -632,9 +640,13 @@ function isIdempotent(settings: ToolSettings, tool: string): boolean {
 
 function toolDoc(spec: JsonObject, settings: ToolSettings): JsonObject {
   const { tool } = spec.mcp as { readonly tool: string };
-  const { requiresApproval = false, redact = [] } = Object.hasOwn(settings, tool) ? settings[tool] : {};
-  const doc = { ...spec, requires_approval: requiresApproval };
-  return redact.length === 0 ? doc : { ...doc, redact: [...redact] };
+  const { requiresApproval = false, redact = [], atMostOnce } = Object.hasOwn(settings, tool) ? settings[tool] : {};
+  return {
+    ...spec,
+    requires_approval: requiresApproval,
+    ...(redact.length === 0 ? {} : { redact: [...redact] }),
+    ...(atMostOnce ? { at_most_once: true } : {}),
+  };
 }
 
 function recomputedHeaders(

@@ -12,6 +12,7 @@ export type ToolSpec = {
   readonly parameters?: JsonObject;
   readonly requiresApproval?: boolean;
   readonly redact?: readonly string[];
+  readonly atMostOnce?: boolean;
   execute(args: JsonObject, ctx: ToolContext): Promise<unknown>;
 };
 
@@ -21,6 +22,7 @@ export type Tool = {
   readonly parameters: JsonObject;
   readonly requiresApproval: boolean;
   readonly redact: readonly string[];
+  readonly atMostOnce: boolean;
   execute(args: JsonObject, ctx: ToolContext): Promise<unknown>;
 };
 
@@ -88,6 +90,7 @@ export type TypedToolSpec<P extends ObjectSchema> = {
   readonly parameters: P;
   readonly requiresApproval?: boolean;
   readonly redact?: readonly string[];
+  readonly atMostOnce?: boolean;
   execute(args: ArgsOf<P>, ctx: ToolContext): Promise<unknown>;
 };
 
@@ -96,12 +99,17 @@ const ANY_OBJECT_SCHEMA: JsonObject = Object.freeze({ type: "object" });
 export function tool<const P extends ObjectSchema>(spec: TypedToolSpec<P>): Tool;
 export function tool(spec: ToolSpec): Tool;
 export function tool(spec: ToolSpec): Tool {
+  const { atMostOnce = false } = spec;
+  if (typeof atMostOnce !== "boolean") {
+    throw new TypeError("atMostOnce must be a boolean");
+  }
   return Object.freeze({
     name: spec.name,
     description: spec.description,
     parameters: spec.parameters ?? ANY_OBJECT_SCHEMA,
     requiresApproval: spec.requiresApproval ?? false,
     redact: Object.freeze([...(spec.redact ?? [])]),
+    atMostOnce,
     execute: spec.execute,
   });
 }

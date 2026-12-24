@@ -181,9 +181,15 @@ function runtimeDoc(
   };
 }
 
-export function toolDoc({ name, description, parameters, requiresApproval, redact }: Tool): JsonObject {
-  const doc = { name, description, parameters, requires_approval: requiresApproval };
-  return redact.length === 0 ? doc : { ...doc, redact: [...redact] };
+export function toolDoc({ name, description, parameters, requiresApproval, redact, atMostOnce }: Tool): JsonObject {
+  return {
+    name,
+    description,
+    parameters,
+    requires_approval: requiresApproval,
+    ...(redact.length === 0 ? {} : { redact: [...redact] }),
+    ...(atMostOnce ? { at_most_once: true } : {}),
+  };
 }
 
 function isAgentTool(spec: Tool | AgentTool): spec is AgentTool {

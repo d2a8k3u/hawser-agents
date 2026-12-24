@@ -12,6 +12,7 @@ import {
   type Doc,
   type Effect,
   type ModelCall,
+  type ToolCall,
 } from "./core.ts";
 import { runnerInputDefect } from "./core-calls.ts";
 import type { Decided } from "./approvals.ts";
@@ -19,6 +20,7 @@ import type { StreamPauses } from "./deadline.ts";
 import { closesRun, isApprovalRequest, isChildRun, isCloseChild, isHalted, recordedChild } from "./doc-state.ts";
 import { CoreDefect } from "./errors.ts";
 import { calledToolNames } from "./journal-reading.ts";
+import { logWarning } from "./log.ts";
 import type { RunEndpoints, StreamBatchSink } from "./providers.ts";
 import type { PendingApproval } from "./result.ts";
 import {
@@ -273,9 +275,18 @@ export class RunLoop {
         return this.#driven(effect, recordedChild(doc, effect.seq));
       case "close_child":
         return this.#tracked(this.#closeChild(effect, childEffect(this.#runId, doc, effect.run_id)));
-      default:
+      case "tool_call":
         return this.#tools.run(effect);
+      case "tool_interrupted":
+        return this.#interrupted(effect);
+      default:
+        throw new CoreDefect(`core returned unknown effect type ${effect.type} in run ${this.#runId}`);
     }
+  }
+
+  async #interrupted({ seq, call_id, tool }: ToolCall): Promise<Completion> {
+    logWarning("tool_interrupted", { run_id: this.#runId, call_id, tool });
+    return { kind: "input", input: { type: "tool_interrupted", effect: seq } };
   }
 
   #tracked(task: Promise<Completion>): Promise<Completion> {
