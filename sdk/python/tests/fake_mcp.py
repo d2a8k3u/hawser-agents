@@ -15,15 +15,30 @@ from types import TracebackType
 from typing import Self
 
 PROTOCOL_VERSION = "2026-07-28"
+LEGACY_VERSION = "2025-11-25"
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 TOOLS_CALL = "tools/call"
 TOOLS_LIST = "tools/list"
 DISCOVER = "server/discover"
+INITIALIZE = "initialize"
+INITIALIZED = "notifications/initialized"
+CANCELLED = "notifications/cancelled"
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
+SERVER_ERROR = -32000
 HEADER_MISMATCH = -32020
 UNSUPPORTED_VERSION = -32022
+SESSION_ID = "session-3c9f"
+NO_SESSION = "Bad Request: No valid session ID provided"
+LEGACY_ONLY_RESULT_KEYS = ("resultType", "ttlMs", "cacheScope")
+REJECT_EMPTY = "empty"
+REJECT_TEXT = "text"
+REJECT_JSONRPC = "jsonrpc"
+RPC_ERROR = "rpc_error"
+BAD_REQUEST = "bad_request"
+BAD_VERSION = "bad_version"
+HTTP_REJECTIONS = frozenset({BAD_REQUEST, BAD_VERSION})
 OVERSIZED_TEXT_BYTES = 1024 * 1024 + 1
 OVERSIZED_LINE_TEXT_BYTES = 2 * 1024 * 1024 + 1
 NAN = float("nan")
@@ -69,6 +84,13 @@ class Script:
     sse: bool = False
     redirect_to: str = ""
     texts: dict[str, str] = field(default_factory=dict)
+    era: str = PROTOCOL_VERSION
+    stateless: bool = False
+    session_id: str = SESSION_ID
+    initialize_version: str = LEGACY_VERSION
+    rejection: str = REJECT_JSONRPC
+    legacy_status: int = 404
+    server_requests: list[Message] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -134,8 +156,11 @@ def answer(
     request_id = message["id"]
     params = message.get("params")
     meta = params.get("_meta") if isinstance(params, dict) else None
+    method = message.get("method")
     if script.legacy:
         return Answer(error_of(request_id, METHOD_NOT_FOUND, "Method not found"))
+    if script.era == LEGACY_VERSION:
+        return _legacy_answer(script, message, authorization, first)
     if (
         not isinstance(params, dict)
         or not isinstance(meta, dict)
@@ -145,7 +170,6 @@ def answer(
         return Answer(
             error_of(request_id, UNSUPPORTED_VERSION, "Unsupported protocol version")
         )
-    method = message.get("method")
     if method == DISCOVER:
         return Answer(
             result_of(
@@ -158,14 +182,70 @@ def answer(
                 },
             )
         )
+    return _tools_answer(script, request_id, method, params, authorization, first)
+
+
+def _tools_answer(
+    script: Script,
+    request_id: object,
+    method: object,
+    params: Message,
+    authorization: str,
+    first: bool,
+) -> Answer:
     if method == TOOLS_LIST:
+        fault = script.faults.get(TOOLS_LIST)
+        if fault in HTTP_REJECTIONS:
+            return Answer(_rejection_of(request_id, str(fault)), fault)
         opens_listing = "cursor" not in params
-        if opens_listing and fault_now(script.faults.get(TOOLS_LIST), first) == DROP:
+        if opens_listing and fault_now(fault, first) == DROP:
             return Answer(None, DROP)
         return Answer(_page(script, request_id, params.get("cursor")))
     if method == TOOLS_CALL:
         return _call(script, request_id, params, authorization, first)
     return Answer(error_of(request_id, METHOD_NOT_FOUND, "Method not found"))
+
+
+def _rejection_of(request_id: object, fault: str) -> Message:
+    if fault == BAD_VERSION:
+        return error_of(request_id, UNSUPPORTED_VERSION, "Unsupported protocol version")
+    return error_of(None, SERVER_ERROR, NO_SESSION)
+
+
+def _legacy_answer(
+    script: Script, message: Message, authorization: str, first: bool
+) -> Answer:
+    request_id = message["id"]
+    method = message.get("method")
+    params = message.get("params", {})
+    fault = script.faults.get(str(method))
+    if method in (DISCOVER, INITIALIZE) and fault == HANG:
+        return Answer(None, HANG)
+    if method == INITIALIZE:
+        if fault == RPC_ERROR:
+            return Answer(error_of(request_id, INVALID_PARAMS, "Unsupported version"))
+        initialized = {
+            "protocolVersion": script.initialize_version,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "fake-mcp", "version": "1.0.0"},
+        }
+        return Answer({"jsonrpc": "2.0", "id": request_id, "result": initialized})
+    if not isinstance(params, dict):
+        return Answer(error_of(request_id, INVALID_PARAMS, "Invalid params"))
+    answered = _tools_answer(script, request_id, method, params, authorization, first)
+    return Answer(_legacy_shaped(answered.reply), answered.fault)
+
+
+def _legacy_shaped(reply: Message | None) -> Message | None:
+    result = None if reply is None else reply.get("result")
+    if reply is None or not isinstance(result, dict):
+        return reply
+    kept = {
+        key: value
+        for key, value in result.items()
+        if key not in LEGACY_ONLY_RESULT_KEYS
+    }
+    return {**reply, "result": kept}
 
 
 def _page(script: Script, request_id: object, cursor: object) -> Message:
@@ -194,6 +274,8 @@ def _call(
     fault = fault_now(script.faults.get(str(name)), first)
     if fault in (DROP, EXIT, HANG):
         return Answer(None, fault)
+    if fault in HTTP_REJECTIONS:
+        return Answer(_rejection_of(request_id, str(fault)), fault)
     if fault == HEADER_MISMATCHED:
         return Answer(error_of(request_id, HEADER_MISMATCH, "Header mismatch"))
     if fault == TOOL_ERROR:
@@ -256,7 +338,18 @@ def _recorded(message: Message) -> Record:
         if isinstance(params, dict)
         else {}
     )
-    return {"id": message.get("id"), "method": message.get("method"), "params": visible}
+    return {
+        "id": message.get("id"),
+        "method": message.get("method"),
+        "params": visible,
+        "meta": isinstance(params, dict) and "_meta" in params,
+    }
+
+
+def _in_session(script: Script, headers: Mapping[str, str]) -> bool:
+    return headers.get("mcp-protocol-version") == LEGACY_VERSION and (
+        script.stateless or headers.get("mcp-session-id") == script.session_id
+    )
 
 
 class _BurstTolerantHTTPServer(ThreadingHTTPServer):
@@ -355,13 +448,16 @@ class FakeMcpHttp:
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 first = fake._record_request({**_recorded(message), "headers": headers})
                 if fake.script.legacy:
-                    self._send(404, "text/plain", b"Not Found")
+                    self._send(fake.script.legacy_status, "text/plain", b"Not Found")
                     return
                 if fake.script.redirect_to:
                     self.send_response(307)
                     self.send_header("location", fake.script.redirect_to)
                     self.send_header("content-length", "0")
                     self.end_headers()
+                    return
+                if fake.script.era == LEGACY_VERSION:
+                    self._serve_legacy(message, headers, first)
                     return
                 if headers.get(
                     "mcp-protocol-version"
@@ -376,6 +472,23 @@ class FakeMcpHttp:
                 answered = answer(
                     fake.script, message, headers.get("authorization", ""), first
                 )
+                self._answer(message, answered)
+
+            def _serve_legacy(
+                self, message: Message, headers: Mapping[str, str], first: bool
+            ) -> None:
+                if message.get("method") == INITIALIZE:
+                    self._send_session(answer(fake.script, message, first=first))
+                    return
+                if not _in_session(fake.script, headers):
+                    self._send_rejection()
+                    return
+                answered = answer(
+                    fake.script, message, headers.get("authorization", ""), first
+                )
+                self._answer(message, answered)
+
+            def _answer(self, message: Message, answered: Answer) -> None:
                 if message.get("method") != TOOLS_CALL:
                     self._reply(answered)
                     return
@@ -385,9 +498,33 @@ class FakeMcpHttp:
                 finally:
                     fake._end_call()
 
+            def _send_session(self, answered: Answer) -> None:
+                if answered.reply is None:
+                    self._reply(answered)
+                    return
+                payload = json.dumps(answered.reply).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                if not fake.script.stateless:
+                    self.send_header("mcp-session-id", fake.script.session_id)
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def _send_rejection(self) -> None:
+                if fake.script.rejection == REJECT_EMPTY:
+                    self._send(400, "text/plain", b"")
+                elif fake.script.rejection == REJECT_TEXT:
+                    self._send(400, "text/plain", NO_SESSION.encode())
+                else:
+                    self._send_json(400, error_of(None, SERVER_ERROR, NO_SESSION))
+
             def _reply(self, answered: Answer) -> None:
                 if answered.fault == DROP:
                     self._disconnect()
+                    return
+                if answered.fault in HTTP_REJECTIONS and answered.reply is not None:
+                    self._send_json(400, answered.reply)
                     return
                 waited_s = HANG_S if answered.fault == HANG else fake.script.delay_s
                 if not self._client_stays(waited_s):
@@ -483,7 +620,12 @@ def _serve_stdio(script: Script, log_path: Path) -> None:
         if answered.fault == HANG or answered.reply is None:
             return
         time.sleep(script.delay_s)
+        server_requests = (
+            script.server_requests if message.get("method") == TOOLS_CALL else []
+        )
         with out_lock:
+            for server_request in server_requests:
+                sys.stdout.write(json.dumps(server_request) + "\n")
             sys.stdout.write(json.dumps(answered.reply) + "\n")
             sys.stdout.flush()
 
@@ -495,6 +637,9 @@ def _serve_stdio(script: Script, log_path: Path) -> None:
     record({"event": "started", "pid": os.getpid(), "env": sorted(os.environ)})
     for line in sys.stdin:
         message: Message = json.loads(line)
+        if "method" not in message:
+            record({"reply": message})
+            continue
         request = _recorded(message)
         first = not repeats(earlier, request)
         earlier.append(request)

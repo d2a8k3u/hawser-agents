@@ -11,10 +11,14 @@ from hawser_agents.errors import CoreDefect
 from hawser_agents.mcp.config import McpStdio
 from hawser_agents.mcp.jsonrpc import (
     DISCOVER,
+    INITIALIZE,
+    INITIALIZED,
+    LEGACY_PROTOCOL_VERSION,
     LISTING_TIMEOUT_S,
     MODERN_ERROR_CODES,
     PROTOCOL_VERSION,
     SERVER_UNAVAILABLE,
+    Era,
     Fault,
     Legacy,
     Reply,
@@ -22,8 +26,14 @@ from hawser_agents.mcp.jsonrpc import (
     Unsent,
     answer,
     cancellation_text,
+    client_version,
+    initialize_params,
+    is_response,
+    message_in,
+    message_text,
+    notification_text,
     request_text,
-    response_in,
+    server_request_reply,
 )
 from hawser_agents.tracing import LogFields, LogRecord, log_event
 
@@ -162,12 +172,26 @@ class _Child:
             raise Fault(SERVER_UNAVAILABLE)
         return delivered
 
+    async def notify(self, notification: bytes) -> None:
+        if self.gone:
+            raise Fault(SERVER_UNAVAILABLE)
+        try:
+            self._stdin.write(notification + b"\n")
+            await self._stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            raise Fault(SERVER_UNAVAILABLE) from None
+
     async def retired(self) -> int:
         exit_code = await _stopped(self._process)
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         return exit_code
+
+    async def killed(self) -> int:
+        with suppress(ProcessLookupError):
+            self._process.kill()
+        return await self.retired()
 
     def kill(self) -> None:
         _reap_in_background(self._process.pid)
@@ -181,9 +205,15 @@ class _Child:
                 if isinstance(line, OversizedLine):
                     self._answer_waiting(OVERSIZED_REPLY)
                     continue
-                message = response_in(line)
-                request_id = None if message is None else message.get("id")
-                if message is None or not isinstance(request_id, int):
+                message = message_in(line)
+                if message is None:
+                    continue
+                server_reply = server_request_reply(message)
+                if server_reply is not None:
+                    await self._answer_server(server_reply)
+                    continue
+                request_id = message.get("id")
+                if not is_response(message) or not isinstance(request_id, int):
                     continue
                 reply = self._waiting.get(request_id)
                 if reply is not None and not reply.done():
@@ -193,6 +223,11 @@ class _Child:
             self.gone = True
             self.gone_at = loop.time()
             self._answer_waiting(None)
+
+    async def _answer_server(self, reply: Mapping[str, object]) -> None:
+        self._stdin.write(message_text(reply) + b"\n")
+        with suppress(BrokenPipeError, ConnectionResetError):
+            await self._stdin.drain()
 
     def _answer_waiting(self, delivery: Reply | None) -> None:
         for reply in self._waiting.values():
@@ -209,7 +244,8 @@ class StdioTransport:
         self._backoff_s = 0.0
         self._respawn_at = 0.0
         self._unreported_exit_code: int | None = None
-        self._confirmed_modern = False
+        self._era: Era | None = None
+        self._negotiating = asyncio.Lock()
 
     async def request(
         self,
@@ -220,13 +256,24 @@ class StdioTransport:
     ) -> Reply:
         child = await self._live_child()
         request_id = next(self._ids)
+        modern = self._era != "legacy"
         return await child.exchange(
-            request_id, request_text(request_id, method, params)
+            request_id, request_text(request_id, method, params, modern)
         )
 
-    async def confirm_modern(self) -> None:
-        if self._confirmed_modern:
-            return
+    async def negotiate(self) -> None:
+        async with self._negotiating:
+            if self._era is not None:
+                return
+            try:
+                await self._probe()
+            except Legacy:
+                self._era = "legacy"
+                await self._initialize_probed_child()
+            else:
+                self._era = "modern"
+
+    async def _probe(self) -> None:
         try:
             async with asyncio.timeout(LISTING_TIMEOUT_S):
                 reply = await self.request(DISCOVER, {}, {}, None)
@@ -240,7 +287,35 @@ class StdioTransport:
         supported = discovered.get("supportedVersions")
         if not isinstance(supported, list) or PROTOCOL_VERSION not in supported:
             raise Fault(SERVER_UNAVAILABLE)
-        self._confirmed_modern = True
+
+    async def _initialize_probed_child(self) -> None:
+        async with self._spawning:
+            if self._child is not None and not self._child.gone:
+                await self._initialize(self._child)
+
+    async def _initialize(self, child: _Child) -> None:
+        try:
+            await self._handshake(child)
+        except BaseException:
+            await self._bury(child, await child.killed())
+            raise
+
+    async def _handshake(self, child: _Child) -> None:
+        request_id = next(self._ids)
+        request = request_text(
+            request_id, INITIALIZE, initialize_params(client_version()), modern=False
+        )
+        try:
+            async with asyncio.timeout(LISTING_TIMEOUT_S):
+                reply = await child.exchange(request_id, request)
+        except TimeoutError:
+            raise Fault(SERVER_UNAVAILABLE) from None
+        initialized = answer(reply)
+        if isinstance(initialized, RpcError):
+            raise Legacy
+        if initialized.get("protocolVersion") != LEGACY_PROTOCOL_VERSION:
+            raise Legacy
+        await child.notify(notification_text(INITIALIZED, {}))
 
     async def aclose(self) -> None:
         child, self._child = self._child, None
@@ -254,15 +329,18 @@ class StdioTransport:
     async def _live_child(self) -> _Child:
         async with self._spawning:
             if self._child is not None and self._child.gone:
-                await self._bury(self._child)
-            if self._child is None:
-                await self._wait_out_backoff()
-                self._child = await self._spawned()
-                self._report_restart()
-            return self._child
+                await self._bury(self._child, await self._child.retired())
+            if self._child is not None:
+                return self._child
+            await self._wait_out_backoff()
+            child = await self._spawned()
+            self._child = child
+            self._report_restart()
+            if self._era == "legacy":
+                await self._initialize(child)
+            return child
 
-    async def _bury(self, exited: _Child) -> None:
-        exit_code = await exited.retired()
+    async def _bury(self, exited: _Child, exit_code: int) -> None:
         self._child = None
         self._backoff_s = next_backoff_s(self._backoff_s, exited.answered)
         self._respawn_at = exited.gone_at + self._backoff_s

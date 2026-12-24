@@ -99,7 +99,6 @@ PAGE_HANG_S = 5.0
 BUDGET_OVERRUN_TOLERANCE_S = 0.1
 MID_CONNECT_AFTER_S = 0.1
 BACKOFF_OUTLASTING_THE_TEST_S = 30.0
-QUICK_BACKOFF_BASE_S = 0.01
 STANDARD_LOG_ATTRIBUTES = frozenset(logging.makeLogRecord({}).__dict__) | {"message"}
 
 
@@ -263,17 +262,6 @@ def test_retry_delay_must_end_before_the_deadline(
     remaining_s: float, delay_s: float | None
 ) -> None:
     assert retry_delay_within_s(1, "unsent", False, remaining_s) == delay_s
-
-
-@pytest.fixture
-def quick_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "hawser_agents.mcp.retry.RETRY_BACKOFF_BASE_S", QUICK_BACKOFF_BASE_S
-    )
-    monkeypatch.setattr(
-        "hawser_agents.mcp.stdio_transport.RESPAWN_BACKOFF_BASE_S",
-        QUICK_BACKOFF_BASE_S,
-    )
 
 
 def route_to(tool: str) -> McpRoute:
@@ -804,7 +792,7 @@ class AbortReportedAsUnsent:
             raise Unsent from None
         raise AssertionError("the call was never aborted")
 
-    async def confirm_modern(self) -> None:
+    async def negotiate(self) -> None:
         return None
 
     async def aclose(self) -> None:

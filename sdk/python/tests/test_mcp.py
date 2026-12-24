@@ -799,7 +799,7 @@ START_FAILURES: dict[
 def test_legacy_server_error_names_the_protocol_version_the_sdk_speaks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("hawser_agents.mcp.connection.PROTOCOL_VERSION", "9999-01-01")
+    monkeypatch.setattr("hawser_agents.mcp.connection.SUPPORTED_VERSIONS", "9999-01-01")
 
     with (
         fake_server(

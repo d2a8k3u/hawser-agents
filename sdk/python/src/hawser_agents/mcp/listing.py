@@ -36,7 +36,7 @@ class Listing:
 async def fetch_listing(
     transport: Transport, server: McpServer, bearer: str | None
 ) -> Listing:
-    await transport.confirm_modern()
+    await transport.negotiate()
     tools: list[object] = []
     ttl_s = float("inf")
     cursor: str | None = None

@@ -11,9 +11,9 @@ from hawser_agents.mcp.http_transport import HttpTransport
 from hawser_agents.mcp.jsonrpc import (
     HEADER_MISMATCH,
     INVALID_PARAMS,
-    PROTOCOL_VERSION,
     RESULT_INVALID,
     SERVER_UNAVAILABLE,
+    SUPPORTED_VERSIONS,
     TOOLS_CALL,
     TOOLS_LIST,
     Fault,
@@ -155,7 +155,7 @@ class Connection:
         try:
             return await self._relisted(bearer)
         except Legacy:
-            raise McpLegacyServer(self._server.name, PROTOCOL_VERSION) from None
+            raise McpLegacyServer(self._server.name, SUPPORTED_VERSIONS) from None
         except Fault as fault:
             raise McpServerUnavailable(self._server.name) from fault
 

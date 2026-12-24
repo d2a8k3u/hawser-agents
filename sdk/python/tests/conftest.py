@@ -30,6 +30,7 @@ SKIP_POSTGRES_ENABLED = "1"
 POSTGRES_MARK = "postgres"
 POSTGRES_FIXTURES = frozenset({"postgres_dsn", "bare_database_dsn"})
 DATABASE_PREFIX = "hawser_agents_py"
+QUICK_BACKOFF_BASE_S = 0.01
 
 
 def _skipping_postgres() -> bool:
@@ -95,6 +96,17 @@ def bare_database_dsn() -> Iterator[str]:
 def vector_database_dsn(bare_database_dsn: str) -> str:
     asyncio.run(run_on_server(bare_database_dsn, "CREATE EXTENSION vector"))
     return bare_database_dsn
+
+
+@pytest.fixture
+def quick_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "hawser_agents.mcp.retry.RETRY_BACKOFF_BASE_S", QUICK_BACKOFF_BASE_S
+    )
+    monkeypatch.setattr(
+        "hawser_agents.mcp.stdio_transport.RESPAWN_BACKOFF_BASE_S",
+        QUICK_BACKOFF_BASE_S,
+    )
 
 
 @pytest.fixture
