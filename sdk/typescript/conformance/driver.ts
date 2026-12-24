@@ -1655,6 +1655,15 @@ function failMessage(args: JsonObject): string {
   return typeof args.message === "string" ? args.message : "fail: message must be a string";
 }
 
+function streamedText(stream: unknown): string {
+  return asArray(stream, "doc.ok.stream")
+    .map((item, index) => {
+      const fields = asObject(item, `doc.ok.stream[${index}]`);
+      return fields.type === "text_delta" ? asString(fields.text, `doc.ok.stream[${index}].text`) : "";
+    })
+    .join("");
+}
+
 export function parseOutput(doc: string): { readonly entries: readonly string[]; readonly output: Output } {
   const parsed = parseObject(doc, "doc");
   if ("error" in parsed) {
@@ -1667,7 +1676,7 @@ export function parseOutput(doc: string): { readonly entries: readonly string[];
   const effects = asArray(required(ok, "effects", "doc.ok"), "doc.ok.effects").map((effect) =>
     asObject(effect, "doc.ok.effects[]"),
   );
-  const delta = ok.delta === undefined ? undefined : asString(ok.delta, "doc.ok.delta");
+  const delta = ok.stream === undefined ? undefined : streamedText(ok.stream);
   const result = ok.result === undefined || ok.result === null ? undefined : asObject(ok.result, "doc.ok.result");
   return { entries, output: { effects, status: asString(ok.status, "doc.ok.status"), delta, result } };
 }

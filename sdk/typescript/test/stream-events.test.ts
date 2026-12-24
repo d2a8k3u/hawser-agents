@@ -1,0 +1,424 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { Agent, STREAM_QUEUE_EVENTS } from "../src/agent.ts";
+import { CoreRun, type CoreInput, type JsonObject } from "../src/core.ts";
+import { Countdown, StreamPauses } from "../src/deadline.ts";
+import { CoreDefect } from "../src/errors.ts";
+import { Providers } from "../src/providers.ts";
+import { InMemoryStore } from "../src/stores/in-memory.ts";
+import { docItems, StreamQueue, type RunEvent } from "../src/stream.ts";
+import { tool, type Tool } from "../src/tool.ts";
+import { collect, fake, journal, recordingClock } from "./agent-helpers.ts";
+import { sseReply, sseTwin, type FakeReply, type SseFixtureEvent } from "./fake-provider.ts";
+
+const RUN_ID = "stream-events";
+const KEY = "sk-stream-events-key";
+const EVENT_INTERVAL_MS = 10;
+const CHAT_MODEL = "gpt-5.5";
+const LOCAL_MODEL = "local:llama3";
+const RESPONSES_MODEL = "gpt-6.2-sol";
+const TOOL_CALL_MODELS: Readonly<Record<string, string>> = {
+  openai: CHAT_MODEL,
+  local: LOCAL_MODEL,
+  anthropic: "claude-haiku-4-5",
+  gemini: "gemini-3.5-flash",
+  "openai-responses": RESPONSES_MODEL,
+};
+const OSLO_ARGUMENTS = '{"city":"Oslo"}';
+const ROME_ARGUMENTS = '{"city":"Rome"}';
+const SLOW_EVENT_INTERVAL_MS = 200;
+const CUT_AFTER_FIRST_DELTA = 3;
+const STALLED_TIMEOUT_S = 1;
+const STALL_PAST_TIMEOUT_MS = 1_500;
+const STALLED_PIECES = 300;
+const MASKED = /^\[REDACTED:(tool_secret)?\]$/;
+const STREAM_TYPES: ReadonlySet<string> = new Set(["text_delta", "step_end", "restart", "done"]);
+
+type StreamedCall = { readonly index: number; readonly callId: string; readonly name: string; readonly arguments: string };
+
+type OpenCall = { readonly index: number; readonly callId: string; readonly name: string; arguments: string };
+
+type AgentSetup = {
+  readonly tools?: readonly Tool[];
+  readonly store?: InMemoryStore;
+  readonly secrets?: Readonly<Record<string, string>>;
+  readonly timeoutS?: number;
+};
+
+function countedWeather(calls: { count: number } = { count: 0 }): Tool {
+  return tool({
+    name: "get_weather",
+    description: "Weather for a city",
+    parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+    execute: async ({ city }) => {
+      calls.count += 1;
+      return `sunny in ${String(city)}`;
+    },
+  });
+}
+
+const note = tool({
+  name: "note",
+  description: "Keep a note",
+  parameters: { type: "object", properties: { note: { type: "string" } }, required: ["note"] },
+  execute: async () => "noted",
+});
+
+function providersAt(baseUrl: string): Providers {
+  const keyed = { baseUrl, apiKey: KEY };
+  return new Providers({ openai: keyed, anthropic: keyed, gemini: keyed, local: { baseUrl }, clock: recordingClock() });
+}
+
+function streamingAgent(
+  model: string,
+  baseUrl: string,
+  { tools = [countedWeather()], store = new InMemoryStore(), secrets = {}, timeoutS }: AgentSetup = {},
+): Agent {
+  return new Agent({
+    name: "assistant",
+    model,
+    tools,
+    store,
+    secrets,
+    providers: providersAt(baseUrl),
+    models: {
+      [LOCAL_MODEL]: { contextWindow: 8_192, maxOutputTokens: 1_024 },
+      ...(timeoutS === undefined ? {} : { [model]: { timeoutS } }),
+    },
+  });
+}
+
+function streamedCalls(events: readonly RunEvent[]): StreamedCall[] {
+  const open = new Map<number, OpenCall>();
+  const started: OpenCall[] = [];
+  for (const event of events) {
+    switch (event.type) {
+      case "tool_call_start": {
+        assert.ok(!open.has(event.index), `call ${event.index} started while open`);
+        const call = { index: event.index, callId: event.callId, name: event.name, arguments: "" };
+        open.set(event.index, call);
+        started.push(call);
+        break;
+      }
+      case "tool_call_delta": {
+        const call = open.get(event.index);
+        assert.ok(call !== undefined, `delta for call ${event.index} that is not open`);
+        call.arguments += event.arguments;
+        break;
+      }
+      case "tool_call_end":
+        assert.ok(open.delete(event.index), `end for call ${event.index} that is not open`);
+        break;
+      case "text_delta":
+        break;
+      default:
+        assert.deepEqual([...open.keys()], [], `${event.type} while calls are open`);
+    }
+  }
+  assert.deepEqual([...open.keys()], [], "calls open when the stream ended");
+  return started.map((call) => ({ ...call }));
+}
+
+function eventTypes(events: readonly RunEvent[]): string[] {
+  return events.map((event) => event.type);
+}
+
+function joinedText(events: readonly RunEvent[]): string {
+  return events.map((event) => (event.type === "text_delta" ? event.text : "")).join("");
+}
+
+function doneOf(events: readonly RunEvent[]): Extract<RunEvent, { readonly type: "done" }> {
+  const done = events.at(-1);
+  assert.ok(done?.type === "done");
+  return done;
+}
+
+function chatChunk(delta: JsonObject, finishReason: string | null): SseFixtureEvent {
+  return {
+    event: "message",
+    data: JSON.stringify({ id: "chatcmpl-events", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finishReason }] }),
+  };
+}
+
+function chatToolCallStream(name: string, argumentPieces: readonly string[]): SseFixtureEvent[] {
+  return [
+    chatChunk({ role: "assistant", tool_calls: [{ index: 0, id: "call_events", type: "function", function: { name, arguments: "" } }] }, null),
+    ...argumentPieces.map((piece) => chatChunk({ tool_calls: [{ index: 0, function: { arguments: piece } }] }, null)),
+    chatChunk({}, "tool_calls"),
+    { event: "message", data: "[DONE]" },
+  ];
+}
+
+function streamReply(events: readonly SseFixtureEvent[], eventIntervalMs = EVENT_INTERVAL_MS): FakeReply {
+  return { events, eventIntervalMs };
+}
+
+function toolCallReplies(provider: string): FakeReply[] {
+  return [sseReply(`${provider}-stream-tool-calls`, EVENT_INTERVAL_MS), sseReply(`${provider}-stream-text`, EVENT_INTERVAL_MS)];
+}
+
+async function calledToolIds(store: InMemoryStore): Promise<unknown[]> {
+  return (await journal(store, RUN_ID)).filter((entry) => entry.type === "tool_called").map((entry) => entry.call_id);
+}
+
+test("streamEvents yields tool call events", async (t) => {
+  const server = await fake(t, { replies: toolCallReplies("openai") });
+
+  const events = await collect(streamingAgent(CHAT_MODEL, server.url).streamEvents("Weather?", { runId: RUN_ID }));
+
+  assert.deepEqual(streamedCalls(events), [
+    { index: 0, callId: "call_a", name: "get_weather", arguments: OSLO_ARGUMENTS },
+    { index: 1, callId: "call_b", name: "get_weather", arguments: ROME_ARGUMENTS },
+  ]);
+  const stepEnd = events.findIndex((event) => event.type === "step_end");
+  assert.equal(events.findLastIndex((event) => event.type.startsWith("tool_call_")), stepEnd - 1);
+  assert.deepEqual(new Set(eventTypes(events.slice(stepEnd + 1, -1))), new Set(["text_delta"]));
+  assert.equal(joinedText(events.slice(stepEnd)), doneOf(events).result.output);
+  assert.equal(doneOf(events).result.status, "completed");
+});
+
+test("every start has one end", async (t) => {
+  for (const [provider, model] of Object.entries(TOOL_CALL_MODELS)) {
+    await t.test(provider, async (t) => {
+      const store = new InMemoryStore();
+      const server = await fake(t, { replies: toolCallReplies(provider) });
+
+      const events = await collect(streamingAgent(model, server.url, { store }).streamEvents("Weather?", { runId: RUN_ID }));
+
+      const calls = streamedCalls(events);
+      assert.deepEqual(
+        calls.map((call) => [call.name, JSON.parse(call.arguments)]),
+        [
+          ["get_weather", { city: "Oslo" }],
+          ["get_weather", { city: "Rome" }],
+        ],
+      );
+      assert.deepEqual(
+        calls.map((call) => call.callId),
+        await calledToolIds(store),
+      );
+      assert.equal(doneOf(events).result.status, "completed");
+    });
+  }
+});
+
+test("no tool runs before its call end is read", async (t) => {
+  const calls = { count: 0 };
+  const server = await fake(t, {
+    replies: [sseReply("openai-stream-tool-calls", SLOW_EVENT_INTERVAL_MS), sseReply("openai-stream-text")],
+  });
+
+  const toolCallsAtEnd: number[] = [];
+  const events: RunEvent[] = [];
+  for await (const event of streamingAgent(CHAT_MODEL, server.url, { tools: [countedWeather(calls)] }).streamEvents("Weather?", {
+    runId: RUN_ID,
+  })) {
+    events.push(event);
+    if (event.type === "tool_call_end") {
+      toolCallsAtEnd.push(calls.count);
+    }
+  }
+
+  assert.deepEqual(toolCallsAtEnd, [0, 0]);
+  assert.equal(calls.count, 2);
+  assert.equal(doneOf(events).result.status, "completed");
+});
+
+test("restart voids the attempt tool events", async (t) => {
+  const [toolCalls, text] = toolCallReplies("openai");
+  const server = await fake(t, { replies: [{ ...toolCalls, cutAfterEvents: CUT_AFTER_FIRST_DELTA }, toolCalls, text] });
+
+  const events = await collect(streamingAgent(CHAT_MODEL, server.url).streamEvents("Weather?", { runId: RUN_ID }));
+
+  const restart = events.findIndex((event) => event.type === "restart");
+  assert.deepEqual(events[restart], { type: "restart", reason: "retry" });
+  assert.deepEqual(
+    eventTypes(events.slice(0, restart)).filter((type, index, types) => type !== types[index - 1]),
+    ["tool_call_start", "tool_call_delta", "tool_call_end"],
+  );
+  assert.deepEqual(streamedCalls(events.slice(0, restart)), [
+    { index: 0, callId: "call_a", name: "get_weather", arguments: '{"city":' },
+  ]);
+  assert.deepEqual(
+    streamedCalls(events.slice(restart + 1)).map((call) => call.arguments),
+    [OSLO_ARGUMENTS, ROME_ARGUMENTS],
+  );
+  assert.equal(doneOf(events).result.status, "completed");
+});
+
+const SECRET_FORMS: Readonly<Record<string, readonly [string, string]>> = {
+  plain: ["canary-tool-5e0c1a7d", "canary-tool-5e0c1a7d"],
+  json_escaped: ['quote"tool-7f3a2c', 'quote\\"tool-7f3a2c'],
+  unicode_escaped: ["canary-tool-5e0c1a7d", "canary\\u002dtool-5e0c1a7d"],
+  slash_escaped: ["slash/tool-91be4d", "slash\\/tool-91be4d"],
+};
+
+test("streamEvents masks secret forms", async (t) => {
+  for (const [form, [secret, written]] of Object.entries(SECRET_FORMS)) {
+    await t.test(form, async (t) => {
+      const store = new InMemoryStore();
+      const split = Math.floor(written.length / 2);
+      const server = await fake(t, {
+        replies: [
+          streamReply(chatToolCallStream("note", ['{"note":"', written.slice(0, split), written.slice(split), '"}'])),
+          sseReply("openai-stream-text"),
+        ],
+      });
+
+      const events = await collect(
+        streamingAgent(CHAT_MODEL, server.url, { tools: [note], store, secrets: { tool_secret: secret } }).streamEvents("Note it.", {
+          runId: RUN_ID,
+        }),
+      );
+
+      const [call] = streamedCalls(events);
+      assert.ok(!call.arguments.includes(written), `${form} written form streamed`);
+      assert.match((JSON.parse(call.arguments) as { note: string }).note, MASKED);
+      const entries = JSON.stringify(await journal(store, RUN_ID));
+      assert.ok(!entries.includes(written) && !entries.includes(JSON.stringify(secret).slice(1, -1)), `${form} journaled`);
+      assert.equal(doneOf(events).result.status, "completed");
+    });
+  }
+});
+
+test("stream projection unchanged", async (t) => {
+  const streamed = await fake(t, { replies: toolCallReplies("openai") });
+  const evented = await fake(t, { replies: toolCallReplies("openai") });
+
+  const events = await collect(streamingAgent(CHAT_MODEL, streamed.url).stream("Weather?", { runId: RUN_ID }));
+  const runEvents = await collect(streamingAgent(CHAT_MODEL, evented.url).streamEvents("Weather?", { runId: RUN_ID }));
+
+  assert.ok(events.every((event) => STREAM_TYPES.has(event.type)), eventTypes(events).join(", "));
+  assert.deepEqual(
+    eventTypes(events).filter((type) => type !== "text_delta"),
+    ["step_end", "done"],
+  );
+  assert.equal(joinedText(events), joinedText(runEvents));
+  assert.deepEqual(doneOf(events).result, doneOf(runEvents).result);
+});
+
+test("one model_stream submit per SSE batch", async (t) => {
+  const submitted: CoreInput[] = [];
+  const original = CoreRun.prototype.submit;
+  t.mock.method(CoreRun.prototype, "submit", function (this: CoreRun, input: CoreInput) {
+    submitted.push(input);
+    return original.call(this, input);
+  });
+  const replies = toolCallReplies("openai");
+  const server = await fake(t, { replies });
+
+  await collect(streamingAgent(CHAT_MODEL, server.url).streamEvents("Weather?", { runId: RUN_ID }));
+
+  const batches = submitted.filter((input) => input.type === "model_stream").map((input) => input.events);
+  assert.ok(batches.every((batch) => Array.isArray(batch) && batch.length > 0));
+  assert.deepEqual(
+    batches.flat(),
+    replies.flatMap((reply) => reply.events ?? []),
+  );
+});
+
+test("overflow joins tool deltas of one index", async () => {
+  const cancel = new AbortController().signal;
+  const deadline = new Countdown(60_000, "deadline");
+  const pauses = new StreamPauses(deadline, new Countdown(0, "pause budget"));
+  await pauses.wait(new Promise(() => {}), cancel);
+  deadline.stop();
+  const queue = new StreamQueue(1);
+  const overflowing: readonly RunEvent[] = [
+    { type: "text_delta", text: "a" },
+    { type: "tool_call_delta", index: 0, arguments: '{"x"' },
+    { type: "tool_call_delta", index: 0, arguments: ":1}" },
+    { type: "tool_call_delta", index: 1, arguments: "{}" },
+    { type: "text_delta", text: "b" },
+    { type: "tool_call_delta", index: 1, arguments: "[]" },
+  ];
+  for (const event of overflowing) {
+    await queue.put(event, cancel, pauses);
+  }
+
+  const taken = [];
+  for (let index = 0; index < 5; index += 1) {
+    taken.push(await queue.take());
+  }
+
+  assert.deepEqual(taken, [
+    { type: "text_delta", text: "a" },
+    { type: "tool_call_delta", index: 0, arguments: '{"x":1}' },
+    { type: "tool_call_delta", index: 1, arguments: "{}" },
+    { type: "text_delta", text: "b" },
+    { type: "tool_call_delta", index: 1, arguments: "[]" },
+  ]);
+});
+
+test("malformed stream item is a CoreDefect", () => {
+  const start = { type: "tool_call_start", index: 0, call_id: "call_a", name: "get_weather" };
+  const cases: Readonly<Record<string, unknown>> = {
+    unknown_type: [{ type: "tool_call_begin", index: 0 }],
+    negative_index: [{ ...start, index: -1 }],
+    fractional_index: [{ type: "tool_call_delta", index: 1.5, arguments: "{}" }],
+    string_index: [{ type: "tool_call_end", index: "0" }],
+    missing_name: [{ type: "tool_call_start", index: 0, call_id: "call_a" }],
+    missing_text: [{ type: "text_delta" }],
+    not_an_object: ["text"],
+    not_an_array: { type: "text_delta", text: "hi" },
+  };
+  for (const [name, stream] of Object.entries(cases)) {
+    assert.throws(() => docItems(stream), CoreDefect, name);
+  }
+  assert.deepEqual(docItems([start, { type: "tool_call_end", index: 0 }]), [
+    { type: "tool_call_start", index: 0, callId: "call_a", name: "get_weather" },
+    { type: "tool_call_end", index: 0 },
+  ]);
+});
+
+test("responses stream events equal body", async (t) => {
+  const streamedStore = new InMemoryStore();
+  const bodyStore = new InMemoryStore();
+  const streamed = await fake(t, { replies: toolCallReplies("openai-responses") });
+  const body = await fake(t, {
+    replies: [sseTwin("openai-responses-stream-tool-calls"), sseTwin("openai-responses-stream-text")],
+  });
+
+  const events = await collect(
+    streamingAgent(RESPONSES_MODEL, streamed.url, { store: streamedStore }).streamEvents("Weather?", { runId: RUN_ID }),
+  );
+  const result = await streamingAgent(RESPONSES_MODEL, body.url, { store: bodyStore }).run("Weather?", { runId: RUN_ID });
+
+  assert.deepEqual(await journal(streamedStore, RUN_ID), await journal(bodyStore, RUN_ID));
+  assert.deepEqual(
+    streamedCalls(events).map(({ callId, name, arguments: args }) => [callId, name, args]),
+    [
+      ["call_a", "get_weather", OSLO_ARGUMENTS],
+      ["call_b", "get_weather", ROME_ARGUMENTS],
+    ],
+  );
+  const stepEnd = events.findIndex((event) => event.type === "step_end");
+  assert.equal(joinedText(events.slice(0, stepEnd)), "Checking both.");
+  assert.ok(!JSON.stringify(events).includes("enc-rs_s2"));
+  assert.deepEqual(doneOf(events).result, result);
+});
+
+test("streamEvents bounded with slow reader", async (t) => {
+  const pieces = Array<string>(STALLED_PIECES).fill("w");
+  const server = await fake(t, {
+    replies: [streamReply(chatToolCallStream("note", ['{"note":"', ...pieces, '"}']), 1), sseReply("openai-stream-text")],
+  });
+  const stream = streamingAgent(CHAT_MODEL, server.url, { tools: [note], timeoutS: STALLED_TIMEOUT_S }).streamEvents("Note it.", {
+    runId: RUN_ID,
+  });
+
+  const first = await stream.next();
+  assert.ok(first.done !== true);
+  await sleep(STALL_PAST_TIMEOUT_MS);
+  const events = [first.value, ...(await collect(stream))];
+
+  const deltas = events.filter((event) => event.type === "tool_call_delta");
+  assert.ok(deltas.length <= STREAM_QUEUE_EVENTS + 1, `${deltas.length} tool call deltas`);
+  assert.deepEqual(
+    streamedCalls(events).map((call) => call.arguments),
+    [JSON.stringify({ note: pieces.join("") })],
+  );
+  assert.equal(doneOf(events).result.status, "completed");
+});

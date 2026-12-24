@@ -1,6 +1,6 @@
 export { Agent, AgentTool } from "./agent.ts";
 export type { AgentFileOptions, AgentOptions, AgentToolOptions, Budgets, ModelSettings } from "./agent.ts";
-export type { Permissions, Retry, Rule, RunOptions } from "./agent.ts";
+export type { Permissions, Retry, Rule, RunOptions, StreamEventsOptions } from "./agent.ts";
 export type { CancelOptions, DecisionOptions, DenyOptions, TenantOptions } from "./runs.ts";
 export type { ListRunsOptions, PurgeOptions } from "./runs.ts";
 export type { JsonObject } from "./core.ts";
@@ -9,6 +9,7 @@ export type { Tool, ToolContext, ToolSpec } from "./tool.ts";
 export { Providers } from "./providers.ts";
 export type { Clock, ProviderAuth, ProviderConfig, ProvidersOptions } from "./providers.ts";
 export type { Done, Restart, StepEnd, StreamEvent, TextDelta } from "./stream.ts";
+export type { ChildStreamEvent, RunEvent, ToolCallDelta, ToolCallEnd, ToolCallStart } from "./stream.ts";
 export { InMemoryStore } from "./stores/in-memory.ts";
 export { SqliteStore } from "./stores/sqlite.ts";
 export { PostgresStore } from "./stores/postgres.ts";

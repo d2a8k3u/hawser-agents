@@ -34,7 +34,6 @@ import {
   type Settled,
 } from "./run-result.ts";
 import type { StoreCalls } from "./store-calls.ts";
-import { docStreamEvents, type StreamEvent } from "./stream.ts";
 import type { ToolOutcome } from "./tool.ts";
 import { ToolEffects } from "./tool-effects.ts";
 import { rejectedOutput } from "./tool-output.ts";
@@ -43,9 +42,9 @@ import { isWorkflow, type RunRoot, type WiredNode } from "./tree-wiring.ts";
 
 const CONTINUE: CoreInput = { type: "continue" };
 
-export type StreamSink = (event: StreamEvent, pauses?: StreamPauses) => Promise<void>;
+export type DocSink = (doc: Doc, pauses?: StreamPauses) => Promise<void>;
 
-export type RunControl = { readonly signal?: AbortSignal; readonly stream?: StreamSink };
+export type RunControl = { readonly signal?: AbortSignal; readonly stream?: DocSink };
 
 export type Claimed = {
   readonly tenant: string;
@@ -172,9 +171,7 @@ export class RunLoop {
     if (stream === undefined) {
       return;
     }
-    for (const event of docStreamEvents(doc.delta, doc.events ?? [])) {
-      await stream(event, pauses);
-    }
+    await stream(doc, pauses);
   }
 
   #streamSink(effect: ModelCall): StreamBatchSink {

@@ -120,7 +120,7 @@ export type Doc = {
   readonly events?: readonly CoreEvent[];
   readonly providers?: readonly ProviderName[];
   readonly result?: CoreResult;
-  readonly delta?: string;
+  readonly stream?: unknown;
 };
 
 export type Session = {

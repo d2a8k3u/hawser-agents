@@ -13,6 +13,17 @@ export type Restart = { readonly type: "restart"; readonly reason: "retry" | "fa
 export type StepEnd = { readonly type: "step_end" };
 export type Done = { readonly type: "done"; readonly result: RunResult };
 export type StreamEvent = TextDelta | Restart | StepEnd | Done;
+export type ToolCallStart = {
+  readonly type: "tool_call_start";
+  readonly index: number;
+  readonly callId: string;
+  readonly name: string;
+};
+export type ToolCallDelta = { readonly type: "tool_call_delta"; readonly index: number; readonly arguments: string };
+export type ToolCallEnd = { readonly type: "tool_call_end"; readonly index: number };
+export type ChildStreamEvent = TextDelta | ToolCallStart | ToolCallDelta | ToolCallEnd | StepEnd | Restart;
+export type RunEvent = ChildStreamEvent | Done;
+export type StreamItem = TextDelta | ToolCallStart | ToolCallDelta | ToolCallEnd;
 
 export type SseEvent = { readonly event: string; readonly data: string };
 
@@ -41,11 +52,83 @@ function restartAttempt(event: CoreEvent): number {
   return event.attempt;
 }
 
-export function docStreamEvents(delta: string | undefined, events: readonly CoreEvent[]): StreamEvent[] {
-  const streamEvents: StreamEvent[] = [];
-  if (delta) {
-    streamEvents.push({ type: "text_delta", text: delta });
+type ItemFields = Readonly<Record<string, unknown>>;
+
+function itemDefect(position: number, problem: string): CoreDefect {
+  return new CoreDefect(`core stream item ${position} ${problem}`);
+}
+
+function itemString(fields: ItemFields, field: string, position: number): string {
+  const value = fields[field];
+  if (typeof value !== "string") {
+    throw itemDefect(position, `has no string ${field}`);
   }
+  return value;
+}
+
+function itemIndex(fields: ItemFields, position: number): number {
+  const { index } = fields;
+  if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) {
+    throw itemDefect(position, "has no non-negative integer index");
+  }
+  return index;
+}
+
+function streamItem(item: unknown, position: number): StreamItem {
+  if (typeof item !== "object" || item === null || Array.isArray(item)) {
+    throw itemDefect(position, "is not an object");
+  }
+  const fields = item as ItemFields;
+  switch (fields.type) {
+    case "text_delta":
+      return { type: "text_delta", text: itemString(fields, "text", position) };
+    case "tool_call_start":
+      return {
+        type: "tool_call_start",
+        index: itemIndex(fields, position),
+        callId: itemString(fields, "call_id", position),
+        name: itemString(fields, "name", position),
+      };
+    case "tool_call_delta":
+      return {
+        type: "tool_call_delta",
+        index: itemIndex(fields, position),
+        arguments: itemString(fields, "arguments", position),
+      };
+    case "tool_call_end":
+      return { type: "tool_call_end", index: itemIndex(fields, position) };
+    default:
+      throw itemDefect(position, "has an unknown type");
+  }
+}
+
+export function docItems(stream: unknown): StreamItem[] {
+  if (stream === undefined) {
+    return [];
+  }
+  if (!Array.isArray(stream)) {
+    throw new CoreDefect("core doc stream is not an array");
+  }
+  return stream.map(streamItem);
+}
+
+export function docText(stream: unknown): string {
+  return docItems(stream)
+    .map((item) => (item.type === "text_delta" ? item.text : ""))
+    .join("");
+}
+
+export function docStreamEvents(delta: string | undefined, events: readonly CoreEvent[]): StreamEvent[] {
+  const text: TextDelta[] = delta ? [{ type: "text_delta", text: delta }] : [];
+  return [...text, ...boundaryEvents(events)];
+}
+
+export function docRunEvents(items: readonly StreamItem[], events: readonly CoreEvent[]): ChildStreamEvent[] {
+  return [...items, ...boundaryEvents(events)];
+}
+
+function boundaryEvents(events: readonly CoreEvent[]): (Restart | StepEnd)[] {
+  const streamEvents: (Restart | StepEnd)[] = [];
   let failed = false;
   let responded = false;
   for (const event of events) {
@@ -164,9 +247,19 @@ export class SseFramer {
 
 type Failure = { readonly error: unknown };
 
-export class StreamQueue {
+function joined<E extends RunEvent>(tail: E | Done, event: E): E | undefined {
+  if (tail.type === "text_delta" && event.type === "text_delta") {
+    return { ...event, text: tail.text + event.text };
+  }
+  if (tail.type === "tool_call_delta" && event.type === "tool_call_delta" && tail.index === event.index) {
+    return { ...event, arguments: tail.arguments + event.arguments };
+  }
+  return undefined;
+}
+
+export class StreamQueue<E extends RunEvent = RunEvent> {
   readonly #capacity: number;
-  readonly #events: StreamEvent[] = [];
+  readonly #events: (E | Done)[] = [];
   #taken = Promise.withResolvers<void>();
   #arrived = Promise.withResolvers<void>();
   #failure: Failure | undefined;
@@ -175,7 +268,7 @@ export class StreamQueue {
     this.#capacity = capacity;
   }
 
-  async put(event: StreamEvent, signal: AbortSignal, pauses?: StreamPauses): Promise<void> {
+  async put(event: E, signal: AbortSignal, pauses?: StreamPauses): Promise<void> {
     for (;;) {
       signal.throwIfAborted();
       if (this.#failure !== undefined) {
@@ -205,14 +298,14 @@ export class StreamQueue {
     return this.#events.length < this.#capacity;
   }
 
-  #overflow(event: StreamEvent): void {
+  #overflow(event: E): void {
     const last = this.#events.length - 1;
-    const tail = this.#events[last];
-    if (event.type === "text_delta" && tail.type === "text_delta") {
-      this.#events[last] = { type: "text_delta", text: tail.text + event.text };
-      return;
+    const merged = joined(this.#events[last], event);
+    if (merged === undefined) {
+      this.#events.push(event);
+    } else {
+      this.#events[last] = merged;
     }
-    this.#events.push(event);
   }
 
   finish(done: Done): void {
@@ -226,7 +319,7 @@ export class StreamQueue {
     this.#taken.resolve();
   }
 
-  async take(): Promise<StreamEvent> {
+  async take(): Promise<E | Done> {
     for (;;) {
       const event = this.#events.shift();
       if (event !== undefined) {
