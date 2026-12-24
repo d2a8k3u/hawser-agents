@@ -24,6 +24,7 @@ from fake_provider import (
     openai_tool_calls,
     reply_by_tool_results,
 )
+from opentelemetry.trace import Tracer
 from test_mcp import SEARCH_THEN_DONE, SERVER, mcp_agent, until
 from test_mcp_retry import (
     ARGUMENTS,
@@ -37,7 +38,7 @@ from test_mcp_retry import (
     route_to,
 )
 from test_tree_kill import TreeWriteRecorder
-from tracing_harness import captured_logs, log_text
+from tracing_harness import captured_logs, log_text, recording_tracer
 
 from hawser_agents import (
     InMemoryStore,
@@ -112,19 +113,23 @@ def crash_and_resume(
     crashing: list[Tool],
     resuming: list[Tool],
     reached: Callable[[], bool],
+    resuming_tracer: Tracer | None = None,
 ) -> RunResult:
     async def scenario() -> RunResult:
         await crash_once(
             build_agent(store, fake.url, crashing).run(USER_INPUT, run_id=run_id),
             reached,
         )
-        return await build_agent(store, fake.url, resuming).resume(run_id)
+        return await build_agent(
+            store, fake.url, resuming, tracer=resuming_tracer
+        ).resume(run_id)
 
     return asyncio.run(scenario())
 
 
 def test_crashed_call_is_reported_interrupted_and_never_rerun(run_id: str) -> None:
     keys: list[str] = []
+    tracer, exporter = recording_tracer()
 
     with (
         FakeProvider((), reply_to=PAY_THEN_DONE) as fake,
@@ -137,8 +142,12 @@ def test_crashed_call_is_reported_interrupted_and_never_rerun(run_id: str) -> No
             [account_tool("pay", keys, at_most_once=True, hangs=True)],
             [account_tool("pay", keys, at_most_once=True)],
             lambda: len(keys) == 1,
+            tracer,
         )
 
+    span_names = [span.name for span in exporter.get_finished_spans()]
+    assert span_names
+    assert not [name for name in span_names if name.startswith("execute_tool")]
     assert len(keys) == 1
     assert INTERRUPTED in tool_results(fake.requests[-1])[PAY_CALL_ID]
     assert (resumed.status, resumed.output) == ("completed", DONE_TEXT)

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol, TypeVar
 
 import asyncpg
+from opentelemetry.trace import Tracer
 from tracing_harness import Sleep, deterministic_clock
 
 from hawser_agents import (
@@ -235,6 +236,7 @@ def build_agent(
     sleep: Sleep = asyncio.sleep,
     fallback: Sequence[str] = (),
     retry: Retry = DEFAULT_RETRY,
+    tracer: Tracer | None = None,
 ) -> Agent:
     return Agent(
         "assistant",
@@ -244,6 +246,7 @@ def build_agent(
         retry=retry,
         store=store,
         providers=deterministic_providers(provider_url, sleep),
+        tracer=tracer,
     )
 
 
