@@ -585,7 +585,9 @@ def root_calling_children(*call_ids: str) -> AgentReplies:
     return {0: agent_calls("child", *call_ids), len(call_ids): TEXT_FIXTURE}
 
 
-def tree_agent(base_url: str, *, grandchild: bool = False) -> Agent:
+def tree_agent(
+    base_url: str, *, grandchild: bool = False, root_secrets: Mapping[str, str] = {}
+) -> Agent:
     providers = all_providers(base_url)
     child_tools: list[Tool | AgentTool] = [recording_tool([])]
     child_permissions = None
@@ -614,6 +616,7 @@ def tree_agent(base_url: str, *, grandchild: bool = False) -> Agent:
         [child.as_tool(description="Ask the child")],
         providers=providers,
         permissions=Permissions(allow=[Rule("child")]),
+        secrets=root_secrets,
     )
 
 
@@ -690,6 +693,28 @@ def test_children_on_wraps_child_events() -> None:
     assert streamed_calls(root_events(events)) == [("call_c", "child", AGENT_INPUT)]
     assert [isinstance(event, Done) for event in events].count(True) == 1
     assert isinstance(events[-1], Done)
+
+
+def test_child_events_mask_a_root_secret() -> None:
+    secret, fragments, redacted = SECRET_FORMS["plain"]
+    leaking_call = Reply(
+        events=openai_tool_call_events("call_a", "get_weather", fragments),
+        event_interval_s=EVENT_INTERVAL_S,
+    )
+    script = tree_script(
+        {
+            ROOT_INSTRUCTIONS: root_calling_children("call_c"),
+            CHILD_INSTRUCTIONS: {0: leaking_call, 1: TEXT_FIXTURE},
+        }
+    )
+    with FakeProvider((), reply_to=script) as fake:
+        agent = tree_agent(fake.url, root_secrets={CANARY: secret})
+        events = asyncio.run(consume_tree_events(agent, children=True))
+
+    [child_run_id] = child_run_ids(events)
+    [(_, _, arguments)] = streamed_calls(events_of_run(events, child_run_id))
+    assert json.loads(arguments) == {"key": redacted}
+    assert not any(secret in repr(event) for event in child_events(events))
 
 
 def test_grandchild_path_has_two_names() -> None:

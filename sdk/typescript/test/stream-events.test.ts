@@ -504,11 +504,19 @@ function member(name: string, baseUrl: string, store: InMemoryStore, options: Pa
   return new Agent({ name, instructions: name, model: CHAT_MODEL, store, providers: providersAt(baseUrl), ...options });
 }
 
-function parentOf(name: string, child: Agent, childName: string, baseUrl: string, store: InMemoryStore): Agent {
+function parentOf(
+  name: string,
+  child: Agent,
+  childName: string,
+  baseUrl: string,
+  store: InMemoryStore,
+  options: Partial<AgentOptions> = {},
+): Agent {
   const askTool = `ask_${childName}`;
   return member(name, baseUrl, store, {
     tools: [child.asTool({ name: askTool, description: `Ask ${childName}` })],
     permissions: { allow: [{ tool: askTool }] },
+    ...options,
   });
 }
 
@@ -575,6 +583,28 @@ test("children on wraps child events", async (t) => {
   assert.deepEqual(streamedCalls(rootEvents(events)).map((call) => call.name), [`ask_${CHILD_AGENT}`]);
   assert.deepEqual(eventTypes(events).filter((type) => type === "done"), ["done"]);
   assert.equal(doneOf(events).result.output, ROOT_ANSWER);
+});
+
+test("child events mask a root secret", async (t) => {
+  const [secret] = SECRET_FORMS.plain;
+  const split = Math.floor(secret.length / 2);
+  const leakingNote: Turn = () => streamReply(chatToolCallStream("note", ['{"note":"', secret.slice(0, split), secret.slice(split), '"}']));
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    respond: byAgent({
+      [ROOT_AGENT]: [asking("go")(CHILD_AGENT), textTurn(ROOT_ANSWER)],
+      [CHILD_AGENT]: [leakingNote, textTurn(CHILD_ANSWER)],
+    }),
+  });
+  const child = member(CHILD_AGENT, server.url, store, { tools: [note] });
+  const root = parentOf(ROOT_AGENT, child, CHILD_AGENT, server.url, store, { secrets: { tool_secret: secret } });
+
+  const events = await collect(root.streamEvents("Go.", { runId: RUN_ID, children: true }));
+
+  const [childRun] = await startedChildren(store, RUN_ID);
+  const [call] = streamedCalls(eventsOfRun(events, childRun));
+  assert.match((JSON.parse(call.arguments) as { note: string }).note, MASKED);
+  assert.ok(!JSON.stringify(childEvents(events)).includes(secret));
 });
 
 test("grandchild path has two names", async (t) => {
@@ -665,9 +695,7 @@ test("child deltas never merged across runs", async () => {
     await queue.put(event, cancel, pauses);
   }
 
-  const taken = [await queue.take(), await queue.take(), await queue.take()];
-
-  assert.deepEqual(taken, [delta("r1r2"), ofRun("run-a", "a1a2"), ofRun("run-b", "b1")]);
+  assert.deepEqual(await drainedEvents(queue), [delta("r1r2"), ofRun("run-a", "a1a2"), ofRun("run-b", "b1")]);
 });
 
 test("children share the root queue", async (t) => {
