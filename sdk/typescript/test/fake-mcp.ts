@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import {
   createServer,
   type IncomingHttpHeaders,
@@ -15,6 +15,7 @@ export type Message = Record<string, unknown>;
 
 export type Fault =
   | "drop"
+  | "drop_once"
   | "exit"
   | "hang"
   | "malformed"
@@ -24,6 +25,8 @@ export type Fault =
   | "gzip"
   | "non_finite"
   | "invalid_arguments"
+  | "header_mismatch_once"
+  | "tool_error"
   | "lone_surrogate_text"
   | "lone_surrogate_error_text"
   | "lone_surrogate_key"
@@ -32,6 +35,7 @@ export type Fault =
 export type Script = {
   tools: Message[];
   readonly faults?: Readonly<Record<string, Fault>>;
+  readonly dropFirstListing?: boolean;
   readonly delayMs?: number;
   readonly legacy?: boolean;
   readonly ttlMs?: number;
@@ -71,7 +75,12 @@ const OVERFLOWING_SCORE = '"score":1e400';
 const TEXT_WITH_LONE_SURROGATE = "a\ud800b";
 const HANG_MS = 30_000;
 const LOOPBACK_HOST = "127.0.0.1";
-const SILENT_FAULTS: ReadonlySet<Fault> = new Set(["drop", "exit", "hang"]);
+const SILENT_FAULTS: ReadonlySet<Fault> = new Set(["drop", "drop_once", "exit", "hang"]);
+const FIRST_ARRIVAL_FAULTS: ReadonlySet<Fault> = new Set(["drop_once", "header_mismatch_once"]);
+const HTTP_DROPS: ReadonlySet<Fault | undefined> = new Set(["drop", "drop_once"]);
+const STDIO_EXITS: ReadonlySet<Fault | undefined> = new Set(["exit", "drop_once"]);
+const HEADER_MISMATCH_STATUS = 400;
+const TOOL_ERROR_TEXT = "boom";
 export const CHILD_EXIT_CODE = 3;
 
 export function textTool(name: string, description = "Find documents"): Message {
@@ -121,12 +130,16 @@ function nested(levels: number): unknown {
   return JSON.parse("[".repeat(levels) + "]".repeat(levels)) as unknown;
 }
 
-function called(script: Script, id: unknown, params: Message, authorization: string): Answer {
+function faultOnArrival(fault: Fault | undefined, isFirstArrival: boolean): Fault | undefined {
+  return fault !== undefined && FIRST_ARRIVAL_FAULTS.has(fault) && !isFirstArrival ? undefined : fault;
+}
+
+function called(script: Script, id: unknown, params: Message, isFirstArrival: boolean, authorization: string): Answer {
   const name = params.name;
   if (!script.tools.some((tool) => tool.name === name)) {
     return { reply: errorOf(id, INVALID_PARAMS, `Unknown tool: ${String(name)}`) };
   }
-  const fault = script.faults?.[String(name)];
+  const fault = faultOnArrival(script.faults?.[String(name)], isFirstArrival);
   if (fault !== undefined && SILENT_FAULTS.has(fault)) {
     return { reply: undefined, fault };
   }
@@ -141,6 +154,10 @@ function called(script: Script, id: unknown, params: Message, authorization: str
       return { reply: resultOf(id, { content: [], structuredContent: nested(DEEP_NESTING_LEVELS) }) };
     case "invalid_arguments":
       return { reply: errorOf(id, INVALID_PARAMS, "Invalid params") };
+    case "header_mismatch_once":
+      return { reply: errorOf(id, HEADER_MISMATCH, "Header mismatch"), fault };
+    case "tool_error":
+      return { reply: resultOf(id, { content: [{ type: "text", text: TOOL_ERROR_TEXT }], isError: true }) };
     case "lone_surrogate_text":
       return { reply: textResult(id, TEXT_WITH_LONE_SURROGATE) };
     case "lone_surrogate_error_text":
@@ -158,7 +175,7 @@ function called(script: Script, id: unknown, params: Message, authorization: str
   }
 }
 
-function answer(script: Script, message: Message, authorization = ""): Answer {
+function answer(script: Script, message: Message, isFirstArrival: boolean, authorization = ""): Answer {
   if (!("id" in message)) {
     return { reply: undefined };
   }
@@ -180,9 +197,12 @@ function answer(script: Script, message: Message, authorization = ""): Answer {
         }),
       };
     case TOOLS_LIST:
+      if (script.dropFirstListing === true && isFirstArrival) {
+        return { reply: undefined, fault: "drop_once" };
+      }
       return { reply: page(script, id, params.cursor) };
     case TOOLS_CALL:
-      return called(script, id, params, authorization);
+      return called(script, id, params, isFirstArrival, authorization);
     default:
       return { reply: errorOf(id, METHOD_NOT_FOUND, "Method not found") };
   }
@@ -191,6 +211,26 @@ function answer(script: Script, message: Message, authorization = ""): Answer {
 function recorded(message: Message): FakeRecord {
   const { _meta: _protocolMeta, ...visible } = isMessage(message.params) ? message.params : {};
   return { id: message.id, method: message.method, params: visible };
+}
+
+function firstArrivals(earlier: readonly FakeRecord[]): (arrived: FakeRecord) => boolean {
+  const requestOf = ({ method, params }: FakeRecord): string => JSON.stringify([method, params]);
+  const seen = new Set(earlier.map(requestOf));
+  return (arrived) => {
+    const isFirst = !seen.has(requestOf(arrived));
+    seen.add(requestOf(arrived));
+    return isFirst;
+  };
+}
+
+export function readLog(logPath: string): FakeRecord[] {
+  if (!existsSync(logPath)) {
+    return [];
+  }
+  return readFileSync(logPath, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as FakeRecord);
 }
 
 async function readBody(request: IncomingMessage): Promise<string> {
@@ -257,6 +297,7 @@ export class FakeMcpHttp {
   readonly script: Script;
   readonly records: FakeRecord[] = [];
   readonly #server: Server;
+  readonly #isFirstArrival = firstArrivals([]);
   #inFlight = 0;
   #maxConcurrency = 0;
 
@@ -269,17 +310,21 @@ export class FakeMcpHttp {
     });
   }
 
-  static async start(script: Script): Promise<FakeMcpHttp> {
+  static async start(script: Script, port = 0): Promise<FakeMcpHttp> {
     const fake = new FakeMcpHttp(script);
     await new Promise<void>((resolve, reject) => {
       fake.#server.once("error", reject);
-      fake.#server.listen(0, LOOPBACK_HOST, () => resolve());
+      fake.#server.listen(port, LOOPBACK_HOST, () => resolve());
     });
     return fake;
   }
 
+  get port(): number {
+    return (this.#server.address() as AddressInfo).port;
+  }
+
   get url(): string {
-    return `http://${LOOPBACK_HOST}:${(this.#server.address() as AddressInfo).port}/mcp`;
+    return `http://${LOOPBACK_HOST}:${this.port}/mcp`;
   }
 
   get maxConcurrency(): number {
@@ -287,6 +332,9 @@ export class FakeMcpHttp {
   }
 
   async close(): Promise<void> {
+    if (!this.#server.listening) {
+      return;
+    }
     this.#server.closeAllConnections();
     await new Promise<void>((resolve, reject) => this.#server.close((error) => (error ? reject(error) : resolve())));
   }
@@ -294,7 +342,8 @@ export class FakeMcpHttp {
   async #serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const message = JSON.parse(await readBody(request)) as Message;
     const headers = request.headers;
-    this.records.push({ ...recorded(message), headers });
+    const arrived = recorded(message);
+    this.records.push({ ...arrived, headers });
     if (this.script.legacy === true) {
       send(response, 404, "text/plain", "Not Found");
       return;
@@ -308,7 +357,7 @@ export class FakeMcpHttp {
       sendJson(response, 400, errorOf(message.id, HEADER_MISMATCH, "Header mismatch"));
       return;
     }
-    const answered = answer(this.script, message, headers.authorization ?? "");
+    const answered = answer(this.script, message, this.#isFirstArrival(arrived), headers.authorization ?? "");
     if (message.method !== TOOLS_CALL) {
       await this.#reply(response, answered);
       return;
@@ -323,7 +372,7 @@ export class FakeMcpHttp {
   }
 
   async #reply(response: ServerResponse, answered: Answer): Promise<void> {
-    if (answered.fault === "drop") {
+    if (HTTP_DROPS.has(answered.fault)) {
       response.destroy();
       return;
     }
@@ -336,6 +385,8 @@ export class FakeMcpHttp {
       response.destroy();
     } else if (answered.reply === undefined) {
       send(response, 202, "application/json", "");
+    } else if (answered.fault === "header_mismatch_once") {
+      sendJson(response, HEADER_MISMATCH_STATUS, answered.reply);
     } else if (answered.fault === "gzip") {
       sendGzipped(response, answered.reply);
     } else if (answered.fault === "non_finite") {
@@ -350,9 +401,10 @@ export class FakeMcpHttp {
 
 async function serveStdio(script: Script, logPath: string): Promise<void> {
   const record = (entry: FakeRecord): void => appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
-  const serve = async (message: Message): Promise<void> => {
-    const answered = answer(script, message);
-    if (answered.fault === "exit") {
+  const isFirstArrival = firstArrivals(readLog(logPath));
+  const serve = async (message: Message, arrived: FakeRecord): Promise<void> => {
+    const answered = answer(script, message, isFirstArrival(arrived));
+    if (STDIO_EXITS.has(answered.fault)) {
       process.exit(CHILD_EXIT_CODE);
     }
     if (answered.reply === undefined) {
@@ -364,8 +416,9 @@ async function serveStdio(script: Script, logPath: string): Promise<void> {
   record({ event: "started", pid: process.pid, env: Object.keys(process.env).sort() });
   for await (const line of createInterface({ input: process.stdin })) {
     const message = JSON.parse(line) as Message;
-    record(recorded(message));
-    void serve(message);
+    const arrived = recorded(message);
+    record(arrived);
+    void serve(message, arrived);
   }
 }
 

@@ -1,11 +1,10 @@
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { Agent, type AgentOptions } from "../src/agent.ts";
@@ -31,6 +30,7 @@ import { fake, journal, openaiAt, openaiReply, requestBody, type Call } from "./
 import {
   CHILD_EXIT_CODE,
   FakeMcpHttp,
+  readLog,
   textTool,
   type FakeRecord,
   type Fault,
@@ -39,6 +39,7 @@ import {
 } from "./fake-mcp.ts";
 import { SCRIPT_USAGE, type FakeProvider } from "./fake-provider.ts";
 import { startProxy, type LoopbackProxy } from "./loopback-proxy.ts";
+import { isAlive, until } from "./observing.ts";
 import { clearProxyEnv } from "./proxy-env.ts";
 import { logCapture, spanCapture, spanText } from "./telemetry.ts";
 import { NODE_TIMER_RESOLUTION_MS } from "./timer-resolution.ts";
@@ -74,26 +75,19 @@ const SEARCH_OSLO: Call = { name: SEARCH, arguments: { q: "oslo" } };
 const DESCRIPTION_CANARY = "canary-description-71c3";
 const BEARER_ENV = "DOCS_MCP_TOKEN";
 const BEARER_CANARY = "canary-bearer-9c41e7";
-const OBSERVATION_TIMEOUT_MS = 5_000;
-const OBSERVATION_POLL_MS = 10;
 const HANGING_TEST_TIMEOUT_MS = 20_000;
 const STALL_CONNECT_TIMEOUT_S = 0.3;
 const STALL_CONNECT_TIMEOUT_MS = STALL_CONNECT_TIMEOUT_S * 1_000;
-const STALL_FAILURE_BOUND_MS = 800;
+const STALL_CONNECT_ATTEMPTS = 3;
+const STALL_BACKOFFS_MS = [500, 1_000];
+const STALL_TIMERS = STALL_CONNECT_ATTEMPTS + STALL_BACKOFFS_MS.length;
+const STALL_FAILURE_AFTER_MS =
+  STALL_CONNECT_ATTEMPTS * STALL_CONNECT_TIMEOUT_MS + STALL_BACKOFFS_MS.reduce((total, backoff) => total + backoff);
+const STALL_FAILURE_BOUND_MS = STALL_FAILURE_AFTER_MS + 500;
 const NEVER_ABORTED = new AbortController().signal;
 let scratchFiles = 0;
 
 after(() => rmSync(SCRATCH, { recursive: true, force: true }));
-
-function readLog(logPath: string): FakeRecord[] {
-  if (!existsSync(logPath)) {
-    return [];
-  }
-  return readFileSync(logPath, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as FakeRecord);
-}
 
 async function fakeServer(
   t: TestContext,
@@ -170,14 +164,6 @@ async function entriesOf(store: InMemoryStore, runId: string, type: string): Pro
   return (await journal(store, runId)).filter((entry) => entry.type === type);
 }
 
-async function until(seen: () => boolean): Promise<void> {
-  const deadline = performance.now() + OBSERVATION_TIMEOUT_MS;
-  while (!seen()) {
-    assert.ok(performance.now() < deadline, "the awaited observation never happened");
-    await sleep(OBSERVATION_POLL_MS);
-  }
-}
-
 function setEnv(t: TestContext, name: string, value: string | undefined): void {
   const saved = process.env[name];
   t.after(() => {
@@ -192,18 +178,6 @@ function setEnv(t: TestContext, name: string, value: string | undefined): void {
   } else {
     process.env[name] = value;
   }
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-      return false;
-    }
-    throw error;
-  }
-  return true;
 }
 
 function childPids(mcp: FakeServer): number[] {
@@ -757,7 +731,8 @@ test(
     assert.ok(failure instanceof StartError);
     assert.equal(failure.server, SERVER);
     assert.ok(
-      elapsedMs > STALL_CONNECT_TIMEOUT_MS - NODE_TIMER_RESOLUTION_MS && elapsedMs < STALL_FAILURE_BOUND_MS,
+      elapsedMs > STALL_FAILURE_AFTER_MS - STALL_TIMERS * NODE_TIMER_RESOLUTION_MS &&
+        elapsedMs < STALL_FAILURE_BOUND_MS,
       `start failed after ${elapsedMs} ms`,
     );
     assert.equal(provider.requests.length, 0);

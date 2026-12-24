@@ -3,17 +3,22 @@ import type { IncomingMessage } from "node:http";
 import { constants } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 import { untilAborted } from "./cancel.ts";
 import { callJson, CoreRejected, type JsonObject, type McpRoute } from "./core.ts";
 import { CoreDefect, McpLegacyServer, McpServerUnavailable, StartError } from "./errors.ts";
 import { ConnectFailed, HttpPool, isSendableHeader } from "./http-pool.ts";
 import { BodyTooLarge, UNENCODED_REPLY_HEADERS, cappedChunks, isContentEncoded } from "./http-reply.ts";
-import { logWarning } from "./log.ts";
+import { logWarning, type LogMessage } from "./log.ts";
 import { baseUrlProblem, bearerAuthorization, requireMaxInFlight, requireTimeoutS } from "./providers.ts";
 import { SseFramer, SseTooLarge } from "./stream.ts";
 
-export type McpToolSettings = { readonly requiresApproval?: boolean; readonly redact?: readonly string[] };
+export type McpToolSettings = {
+  readonly requiresApproval?: boolean;
+  readonly redact?: readonly string[];
+  readonly idempotent?: boolean;
+};
 
 type ToolSettings = Readonly<Record<string, McpToolSettings>>;
 
@@ -86,6 +91,10 @@ type Listing = {
 
 type StdioChild = ChildProcessByStdio<Writable, Readable, null>;
 
+type Limit = { readonly signal: AbortSignal; readonly deadlineAtMs: number };
+
+type Retryable = { readonly kind: typeof RETRYABLE; readonly reason: RetryReason; readonly failure: McpResult };
+
 type Transport = {
   request(
     method: string,
@@ -108,7 +117,8 @@ const TOOLS_CALL = "tools/call";
 const DISCOVER = "server/discover";
 const CANCELLED = "notifications/cancelled";
 const INVALID_PARAMS = -32602;
-const MODERN_ERROR_CODES: ReadonlySet<number> = new Set([-32020, -32021, -32022]);
+const HEADER_MISMATCH = -32020;
+const MODERN_ERROR_CODES: ReadonlySet<number> = new Set([HEADER_MISMATCH, -32021, -32022]);
 const LEGACY_STATUSES: ReadonlySet<number> = new Set([400, 404, 405]);
 const FIRST_SUCCESS_STATUS = 200;
 const FIRST_STATUS_PAST_SUCCESS = 300;
@@ -120,6 +130,8 @@ const COMPLETE = "complete";
 const TEXT_BLOCK = "text";
 const MCP_TOOL_DROPPED = "mcp_tool_dropped";
 const MCP_SERVER_RESTARTED = "mcp_server_restarted";
+const MCP_RETRIED = "mcp_retried";
+const RETRYABLE = "retryable";
 const DEFAULT_CALL_TIMEOUT_S = 60;
 const DEFAULT_CONNECT_TIMEOUT_S = 10;
 const DEFAULT_MAX_IN_FLIGHT = 16;
@@ -128,6 +140,8 @@ const RESPAWN_BACKOFF_CAP_S = 30;
 const MAX_LISTING_PAGES = 10;
 const MAX_LISTED_TOOLS = 500;
 const LISTING_TIMEOUT_MS = 10_000;
+const LISTING_BUDGET_MS = LISTING_TIMEOUT_MS * MAX_LISTING_PAGES;
+const LISTING_IS_IDEMPOTENT = true;
 const LISTING_CONNECTIONS = 1;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
@@ -172,6 +186,16 @@ export function retryDelayS(attempt: number, reason: RetryReason, idempotent: bo
   return RETRY_BACKOFF_BASE_S * RETRY_BACKOFF_FACTOR ** (attempt - 1);
 }
 
+export function retryDelayWithinS(
+  attempt: number,
+  reason: RetryReason,
+  idempotent: boolean,
+  remainingS: number,
+): number | undefined {
+  const delayS = retryDelayS(attempt, reason, idempotent);
+  return delayS !== undefined && delayS < remainingS ? delayS : undefined;
+}
+
 export class Fault extends Error {
   static {
     this.prototype.name = "McpFault";
@@ -204,6 +228,17 @@ class CallTimedOut extends Error {
   }
 }
 
+function retryReason(failure: unknown): RetryReason | undefined {
+  if (failure instanceof Legacy || !(failure instanceof Fault) || failure.message !== SERVER_UNAVAILABLE) {
+    return undefined;
+  }
+  return failure instanceof Unsent ? "unsent" : "unavailable";
+}
+
+function remainingS({ deadlineAtMs }: Limit): number {
+  return (deadlineAtMs - performance.now()) / MS_PER_S;
+}
+
 function requireServer(name: string, callTimeoutS: number, maxInFlight: number): void {
   try {
     callJson({ type: "mcp_tools", server: name, tools: [] });
@@ -217,14 +252,20 @@ function requireServer(name: string, callTimeoutS: number, maxInFlight: number):
   requireMaxInFlight(maxInFlight);
 }
 
+function frozenToolSettings({
+  requiresApproval = false,
+  redact = [],
+  idempotent = false,
+}: McpToolSettings): McpToolSettings {
+  if (typeof idempotent !== "boolean") {
+    throw new TypeError("idempotent must be a boolean");
+  }
+  return Object.freeze({ requiresApproval, redact: Object.freeze([...redact]), idempotent });
+}
+
 function frozenSettings(tools: ToolSettings): ToolSettings {
   return Object.freeze(
-    Object.fromEntries(
-      Object.entries(tools).map(([tool, { requiresApproval = false, redact = [] }]) => [
-        tool,
-        Object.freeze({ requiresApproval, redact: Object.freeze([...redact]) }),
-      ]),
-    ),
+    Object.fromEntries(Object.entries(tools).map(([tool, settings]) => [tool, frozenToolSettings(settings)])),
   );
 }
 
@@ -429,11 +470,35 @@ export function toolOutcome(result: JsonObject): McpResult {
   return failed ? { kind: "failure", message: capped(text) || TOOL_FAILED } : { kind: "output", value: text };
 }
 
+function isIdempotent(settings: ToolSettings, tool: string): boolean {
+  return Object.hasOwn(settings, tool) && settings[tool].idempotent === true;
+}
+
 function toolDoc(spec: JsonObject, settings: ToolSettings): JsonObject {
   const { tool } = spec.mcp as { readonly tool: string };
   const { requiresApproval = false, redact = [] } = Object.hasOwn(settings, tool) ? settings[tool] : {};
   const doc = { ...spec, requires_approval: requiresApproval };
   return redact.length === 0 ? doc : { ...doc, redact: [...redact] };
+}
+
+function recomputedHeaders(
+  listing: Listing,
+  tool: string,
+  args: JsonObject,
+): Readonly<Record<string, string>> | undefined {
+  const doc = listing.docs.find((listed) => (listed.mcp as { readonly tool: string }).tool === tool);
+  if (doc === undefined) {
+    return undefined;
+  }
+  try {
+    const { headers } = callJson({ type: "mcp_headers", tool, parameters: doc.parameters, arguments: args });
+    return headers as Readonly<Record<string, string>>;
+  } catch (error) {
+    if (error instanceof CoreRejected) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 type CoreDropped = { readonly tool?: string; readonly problem: string };
@@ -500,12 +565,13 @@ async function within<T>(
   ms: number,
   parent: AbortSignal,
   expiry: Error,
-  work: (signal: AbortSignal) => Promise<T>,
+  work: (limit: Limit) => Promise<T>,
 ): Promise<T> {
   const deadline = new AbortController();
+  const deadlineAtMs = performance.now() + ms;
   const timer = setTimeout(() => deadline.abort(expiry), ms);
   try {
-    return await work(AbortSignal.any([parent, deadline.signal]));
+    return await work({ signal: AbortSignal.any([parent, deadline.signal]), deadlineAtMs });
   } finally {
     clearTimeout(timer);
   }
@@ -851,7 +917,7 @@ export class StdioTransport implements Transport {
     if (this.#confirmedModern) {
       return;
     }
-    const reply = await within(LISTING_TIMEOUT_MS, closed, new Legacy(), (signal) =>
+    const reply = await within(LISTING_TIMEOUT_MS, closed, new Legacy(), ({ signal }) =>
       this.request(DISCOVER, {}, NO_HEADERS, undefined, signal),
     );
     const discovered = answer(reply);
@@ -1067,8 +1133,8 @@ class Connection {
   ): Promise<McpOutcome> {
     const stopped = AbortSignal.any([cancelled, this.#closed.signal]);
     try {
-      return await within(this.#server.callTimeoutS * MS_PER_S, stopped, new CallTimedOut(), (signal) =>
-        this.#called(route, args, tenant, bearer, signal),
+      return await within(this.#server.callTimeoutS * MS_PER_S, stopped, new CallTimedOut(), (limit) =>
+        this.#called(route, args, tenant, bearer, limit),
       );
     } catch (error) {
       if (error instanceof CallTimedOut) {
@@ -1095,15 +1161,60 @@ class Connection {
     args: JsonObject,
     tenant: string,
     bearer: string | undefined,
-    signal: AbortSignal,
+    limit: Limit,
   ): Promise<McpResult> {
     const heldListsTool = this.#listing?.names.has(route.tool) ?? false;
-    if (!heldListsTool && !(await this.#relists(route.tool, bearer, signal))) {
+    if (!heldListsTool && !(await this.#relists(route.tool, bearer, limit.signal))) {
       return { kind: "failure", message: TOOL_UNAVAILABLE };
     }
-    const reply = await this.#queue.run(tenant, signal, () =>
-      this.#transport.request(TOOLS_CALL, { name: route.tool, arguments: args }, route.headers, bearer, signal),
-    );
+    const idempotent = isIdempotent(this.#server.tools, route.tool);
+    let sent = route;
+    for (let attempt = 1; ; attempt += 1) {
+      const attempted = await this.#attempted(sent, args, tenant, bearer, limit.signal);
+      if (attempted.kind !== RETRYABLE) {
+        return attempted;
+      }
+      const { reason, failure } = attempted;
+      const delayS = retryDelayWithinS(attempt, reason, idempotent, remainingS(limit));
+      if (delayS === undefined) {
+        return failure;
+      }
+      if (reason === "header_mismatch") {
+        const listing = await this.#relisted(bearer, limit.signal);
+        if (!listing.names.has(route.tool)) {
+          return { kind: "failure", message: TOOL_UNAVAILABLE };
+        }
+        const headers = recomputedHeaders(listing, route.tool, args);
+        if (headers === undefined || isDeepStrictEqual(headers, sent.headers)) {
+          return failure;
+        }
+        sent = { ...route, headers };
+      }
+      const retried = { method: TOOLS_CALL, tool: route.tool, attempt: attempt + 1, reason };
+      await this.#backoff(delayS, limit.signal, retried);
+    }
+  }
+
+  async #attempted(
+    route: McpRoute,
+    args: JsonObject,
+    tenant: string,
+    bearer: string | undefined,
+    signal: AbortSignal,
+  ): Promise<McpResult | Retryable> {
+    let reply: Reply;
+    try {
+      reply = await this.#queue.run(tenant, signal, () =>
+        this.#transport.request(TOOLS_CALL, { name: route.tool, arguments: args }, route.headers, bearer, signal),
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      const reason = retryReason(error);
+      if (reason === undefined) {
+        throw error;
+      }
+      return { kind: RETRYABLE, reason, failure: { kind: "failure", message: SERVER_UNAVAILABLE } };
+    }
     if (reply.size > MAX_RESULT_BYTES) {
       return { kind: "failure", message: RESULT_INVALID };
     }
@@ -1115,7 +1226,15 @@ class Connection {
     if (code === INVALID_PARAMS && !(await this.#relists(route.tool, bearer, signal))) {
       return { kind: "failure", message: TOOL_UNAVAILABLE };
     }
-    return { kind: "failure", message: capped(`MCP error ${code}: ${message}`) };
+    const failure: McpResult = { kind: "failure", message: capped(`MCP error ${code}: ${message}`) };
+    return code === HEADER_MISMATCH ? { kind: RETRYABLE, reason: "header_mismatch", failure } : failure;
+  }
+
+  async #backoff(delayS: number, signal: AbortSignal, retried: LogMessage): Promise<void> {
+    logWarning(MCP_RETRIED, { server: this.#server.name, ...retried });
+    await sleep(delayS * MS_PER_S, undefined, { signal }).catch((error: unknown) => {
+      throw transportFailure(error, signal);
+    });
   }
 
   async #relists(tool: string, bearer: string | undefined, signal: AbortSignal): Promise<boolean> {
@@ -1130,7 +1249,7 @@ class Connection {
   }
 
   async #heldListing(bearer: string | undefined): Promise<Listing> {
-    const listing = await this.#fetchedListing(bearer);
+    const listing = await this.#listedWithinBudget(bearer);
     const known = this.#listing?.dropped;
     const newlyDropped = [...listing.dropped].filter(([key]) => known?.has(key) !== true);
     for (const [, { tool, problem }] of newlyDropped.sort(([key], [other]) => (key < other ? -1 : 1))) {
@@ -1140,13 +1259,35 @@ class Connection {
     return listing;
   }
 
-  async #fetchedListing(bearer: string | undefined): Promise<Listing> {
-    await this.#transport.confirmModern(this.#closed.signal);
+  #listedWithinBudget(bearer: string | undefined): Promise<Listing> {
+    const expiry = new Fault(SERVER_UNAVAILABLE);
+    return within(LISTING_BUDGET_MS, this.#closed.signal, expiry, async (budget) => {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await this.#fetchedListing(bearer, budget.signal);
+        } catch (error) {
+          budget.signal.throwIfAborted();
+          const reason = retryReason(error);
+          if (reason === undefined) {
+            throw error;
+          }
+          const delayS = retryDelayWithinS(attempt, reason, LISTING_IS_IDEMPOTENT, remainingS(budget));
+          if (delayS === undefined) {
+            throw error;
+          }
+          await this.#backoff(delayS, budget.signal, { method: TOOLS_LIST, attempt: attempt + 1, reason });
+        }
+      }
+    });
+  }
+
+  async #fetchedListing(bearer: string | undefined, stopped: AbortSignal): Promise<Listing> {
+    await this.#transport.confirmModern(stopped);
     let tools: readonly unknown[] = [];
     let shortestTtlMs = Infinity;
     let cursor: string | undefined;
     for (let pages = 0; pages < MAX_LISTING_PAGES; pages += 1) {
-      const page = await this.#listingPage(cursor, bearer);
+      const page = await this.#listingPage(cursor, bearer, stopped);
       tools = tools.concat(pageTools(page));
       if (tools.length > MAX_LISTED_TOOLS) {
         throw new Fault(LISTING_TOO_LARGE);
@@ -1170,9 +1311,13 @@ class Connection {
     };
   }
 
-  async #listingPage(cursor: string | undefined, bearer: string | undefined): Promise<JsonObject> {
+  async #listingPage(
+    cursor: string | undefined,
+    bearer: string | undefined,
+    stopped: AbortSignal,
+  ): Promise<JsonObject> {
     const params = cursor === undefined ? {} : { cursor };
-    const reply = await within(LISTING_TIMEOUT_MS, this.#closed.signal, new Fault(SERVER_UNAVAILABLE), (signal) =>
+    const reply = await within(LISTING_TIMEOUT_MS, stopped, new Fault(SERVER_UNAVAILABLE), ({ signal }) =>
       this.#transport.request(TOOLS_LIST, params, { [METHOD_HEADER]: TOOLS_LIST }, bearer, signal),
     );
     const page = answer(reply);
