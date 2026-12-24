@@ -281,7 +281,9 @@ def on_servers(
     return asyncio.run(scenario())
 
 
-def retries_logged(records: Sequence[logging.LogRecord]) -> list[dict[str, object]]:
+def events_logged(
+    records: Sequence[logging.LogRecord], event: str
+) -> list[dict[str, object]]:
     return [
         {
             name: value
@@ -289,8 +291,12 @@ def retries_logged(records: Sequence[logging.LogRecord]) -> list[dict[str, objec
             if name not in STANDARD_LOG_ATTRIBUTES
         }
         for record in records
-        if record.__dict__["event"] == MCP_RETRIED
+        if record.__dict__["event"] == event
     ]
+
+
+def retries_logged(records: Sequence[logging.LogRecord]) -> list[dict[str, object]]:
+    return events_logged(records, MCP_RETRIED)
 
 
 def retry_logged(

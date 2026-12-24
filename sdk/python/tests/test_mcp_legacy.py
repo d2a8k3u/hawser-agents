@@ -1,9 +1,11 @@
 import asyncio
-from collections.abc import Sequence
-from dataclasses import replace
+import json
+import time
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
-from typing import cast
+from typing import Generic, TypeVar, cast
 
 import pytest
 from agent_harness import journal, of_type
@@ -11,8 +13,10 @@ from fake_mcp import (
     BAD_REQUEST,
     BAD_VERSION,
     CANCELLED,
+    DELETE,
     DISCOVER,
     EXIT,
+    EXPIRED,
     HANG,
     INITIALIZE,
     INITIALIZED,
@@ -25,13 +29,23 @@ from fake_mcp import (
     TOOLS_CALL,
     TOOLS_LIST,
     FakeMcpHttp,
+    Message,
     Record,
     Script,
+    deletes_of,
+    replies_of,
     requests_of,
     text_tool,
 )
-from fake_provider import FakeProvider, openai_text
+from fake_provider import (
+    FakeProvider,
+    openai_text,
+    openai_tool_calls,
+    reply_by_tool_results,
+)
 from test_mcp import (
+    BEARER_CANARY,
+    BEARER_ENV,
     RUN_ID,
     SEARCH_THEN_DONE,
     child_pids,
@@ -40,12 +54,16 @@ from test_mcp import (
     mcp_agent,
     run,
     started,
+    until,
 )
 from test_mcp_retry import (
     ARGUMENTS,
     ECHOED_ARGUMENTS,
+    MCP_RETRIED,
     SERVER,
     TENANT,
+    UNAVAILABLE,
+    events_logged,
     listed,
     listed_search_call,
     on_servers,
@@ -61,9 +79,17 @@ from hawser_agents import (
     McpLegacyServer,
     McpServerUnavailable,
     McpStdio,
+    McpToolSettings,
 )
-from hawser_agents.mcp import McpFailure, McpOutcome, McpRoute, McpServers
+from hawser_agents.mcp import (
+    McpFailure,
+    McpOutcome,
+    McpRoute,
+    McpServers,
+    McpTimedOut,
+)
 from hawser_agents.mcp.jsonrpc import is_session_id
+from hawser_agents.mcp.retry import MAX_CALL_ATTEMPTS
 from hawser_agents.mcp.stdio_transport import StdioTransport
 from hawser_agents.stores.contract import DEFAULT_TENANT
 
@@ -82,6 +108,27 @@ INITIALIZE_PARAMS = {
 }
 REFUSED = "does not speak protocol version 2026-07-28 or 2025-11-25"
 LEAK_CANARY_SESSION_ID = "canary 5e2b"
+REOPENED_SESSION_ID = f"{SESSION_ID}-2"
+CANARY_SESSION_ID = "canary-session-5e2b"
+OPENING_BEARER = "bearer-opening-4d1a"
+ROTATED_BEARER = "bearer-rotated-8e3c"
+OPENER = {SERVER: OPENING_BEARER}
+MCP_SESSION_END_FAILED = "mcp_session_end_failed"
+MCP_REPLY_FAILED = "mcp_reply_failed"
+MAX_SERVER_REQUESTS_PER_STREAM = 16
+SHORT_CALL_TIMEOUT_S = 0.3
+LONG_CALL_TIMEOUT_S = 60
+CALL_CANCELLED = "cancelled"
+NOTICE_ANSWER_DELAY_S = 0.1
+QUICK_NOTIFY_TIMEOUT_S = 0.3
+HUNG_POST_BOUND_S = 5.0
+REPLY_HOLD_S = 1.5
+PING: Message = {"jsonrpc": "2.0", "id": "ping-1", "method": "ping"}
+Outcome = TypeVar("Outcome")
+
+
+def events_of(records: Sequence[Record], event: str) -> list[Record]:
+    return [record for record in records if record.get("event") == event]
 
 
 def requests_in(records: Sequence[Record]) -> list[Record]:
@@ -434,3 +481,458 @@ def test_era_negotiation_single_flight(tmp_path: Path) -> None:
 
     assert len(requests_of(records, DISCOVER)) == 1
     assert len(requests_of(records, INITIALIZE)) == 1
+
+
+def header_of(record: Record, name: str) -> str | None:
+    return cast(dict[str, str], record["headers"]).get(name)
+
+
+def session_of(record: Record) -> str | None:
+    return header_of(record, "mcp-session-id")
+
+
+def search_call(servers: McpServers) -> Awaitable[McpOutcome]:
+    return servers.call(route_to("search"), ARGUMENTS, TENANT, {})
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_session_expiry_reopens_and_resends() -> None:
+    with FakeMcpHttp(LEGACY) as fake, captured_logs() as logs:
+
+        async def call_before_and_after_expiry(servers: McpServers) -> McpOutcome:
+            await listed_search_call(servers)
+            fake.expire_sessions()
+            return await search_call(servers)
+
+        outcome = on_servers(McpHttp(SERVER, fake.url), call_before_and_after_expiry)
+        records = fake.records
+
+    assert outcome == ECHOED_ARGUMENTS
+    assert len(requests_of(records, INITIALIZE)) == 2
+    assert [session_of(call) for call in requests_of(records, TOOLS_CALL)] == [
+        SESSION_ID,
+        SESSION_ID,
+        REOPENED_SESSION_ID,
+    ]
+    assert [retry for retry in retries_logged(logs) if "tool" in retry] == [
+        retry_logged(TOOLS_CALL, 2, "unsent", tool="search")
+    ]
+
+
+@pytest.mark.usefixtures("quick_backoff")
+@pytest.mark.parametrize(
+    ("idempotent", "sends"),
+    [(False, 2), (True, MAX_CALL_ATTEMPTS)],
+    ids=["default", "idempotent"],
+)
+def test_session_expired_on_every_request_is_unavailable(
+    idempotent: bool, sends: int
+) -> None:
+    settings = {"search": McpToolSettings(idempotent=idempotent)}
+
+    with FakeMcpHttp(replace(LEGACY, faults={"search": EXPIRED})) as fake:
+        outcome = on_servers(
+            McpHttp(SERVER, fake.url, tools=settings), listed_search_call
+        )
+        calls = requests_of(fake.records, TOOLS_CALL)
+
+    assert outcome == UNAVAILABLE
+    assert len(calls) == sends
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_session_expired_before_any_answer_is_replaced_by_the_next_call() -> None:
+    with FakeMcpHttp(replace(LEGACY, faults={"search": EXPIRED})) as fake:
+
+        async def call_before_and_after_recovery(
+            servers: McpServers,
+        ) -> tuple[McpOutcome, McpOutcome]:
+            failed = await listed_search_call(servers)
+            fake.script.faults = {}
+            fake.expire_sessions()
+            return failed, await search_call(servers)
+
+        outcomes = on_servers(McpHttp(SERVER, fake.url), call_before_and_after_recovery)
+
+    assert outcomes == (UNAVAILABLE, ECHOED_ARGUMENTS)
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_concurrent_expiry_reopens_once() -> None:
+    with FakeMcpHttp(LEGACY) as fake:
+
+        async def call_concurrently_after_expiry(
+            servers: McpServers,
+        ) -> list[McpOutcome]:
+            await servers.tool_docs({})
+            fake.expire_sessions()
+            return await asyncio.gather(
+                *(search_call(servers) for _ in range(CONCURRENT_STARTS))
+            )
+
+        outcomes = on_servers(McpHttp(SERVER, fake.url), call_concurrently_after_expiry)
+        records = fake.records
+
+    sent_on_expired = [
+        call
+        for call in requests_of(records, TOOLS_CALL)
+        if session_of(call) == SESSION_ID
+    ]
+    assert len(sent_on_expired) == CONCURRENT_STARTS
+    assert len(requests_of(records, INITIALIZE)) == 2
+    assert outcomes == [ECHOED_ARGUMENTS] * CONCURRENT_STARTS
+
+
+@dataclass(frozen=True)
+class Closed(Generic[Outcome]):
+    outcome: Outcome
+    close_s: float
+    pending_tasks: int
+
+
+def closed_after(
+    server: McpHttp, work: Callable[[McpServers], Awaitable[Outcome]]
+) -> Closed[Outcome]:
+    async def scenario() -> Closed[Outcome]:
+        servers = McpServers([server])
+        try:
+            outcome = await work(servers)
+        except BaseException:
+            await servers.aclose()
+            raise
+        closing_at = time.monotonic()
+        await servers.aclose()
+        close_s = time.monotonic() - closing_at
+        return Closed(outcome, close_s, len(asyncio.all_tasks()) - 1)
+
+    return asyncio.run(scenario())
+
+
+def session_and_bearer(record: Record) -> tuple[str | None, str | None]:
+    return session_of(record), header_of(record, "authorization")
+
+
+async def listed_by_opener(servers: McpServers) -> None:
+    await servers.tool_docs(OPENER)
+
+
+def opener_search_call(servers: McpServers) -> Awaitable[McpOutcome]:
+    return servers.call(route_to("search"), ARGUMENTS, TENANT, OPENER)
+
+
+SESSION_END_FAILED: list[dict[str, object]] = [
+    {"event": MCP_SESSION_END_FAILED, "server": SERVER}
+]
+SESSION_ENDS: dict[str, tuple[int, list[dict[str, object]]]] = {
+    "no_content": (204, []),
+    "not_found": (404, []),
+    "not_allowed": (405, []),
+    "server_error": (500, SESSION_END_FAILED),
+}
+
+
+@pytest.mark.usefixtures("quick_backoff")
+@pytest.mark.parametrize(
+    ("status", "failures"), SESSION_ENDS.values(), ids=SESSION_ENDS.keys()
+)
+def test_aclose_deletes_session_with_opening_bearer(
+    status: int, failures: list[dict[str, object]]
+) -> None:
+    script = replace(LEGACY, delete_status=status)
+
+    with FakeMcpHttp(script) as fake, captured_logs() as logs:
+        closed = closed_after(McpHttp(SERVER, fake.url), listed_by_opener)
+        deletes = deletes_of(fake.records)
+
+    assert [session_and_bearer(delete) for delete in deletes] == [
+        (SESSION_ID, f"Bearer {OPENING_BEARER}")
+    ]
+    assert events_logged(logs, MCP_SESSION_END_FAILED) == failures
+    assert closed.pending_tasks == 0
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_stateless_session_sends_no_delete() -> None:
+    with FakeMcpHttp(replace(LEGACY, stateless=True)) as fake:
+        on_servers(McpHttp(SERVER, fake.url), listed)
+        deletes = deletes_of(fake.records)
+
+    assert deletes == []
+
+
+async def awaited_call(servers: McpServers, fake: FakeMcpHttp) -> object:
+    await servers.tool_docs(OPENER)
+    return await opener_search_call(servers)
+
+
+async def cancelled_call(servers: McpServers, fake: FakeMcpHttp) -> object:
+    await servers.tool_docs(OPENER)
+    calling = asyncio.ensure_future(opener_search_call(servers))
+    await until(lambda: requests_of(fake.records, TOOLS_CALL))
+    calling.cancel()
+    await asyncio.gather(calling, return_exceptions=True)
+    return CALL_CANCELLED if calling.cancelled() else calling.result()
+
+
+Abandon = Callable[[McpServers, FakeMcpHttp], Awaitable[object]]
+ABANDONS: dict[str, tuple[float, Abandon, object]] = {
+    "timeout": (SHORT_CALL_TIMEOUT_S, awaited_call, McpTimedOut()),
+    "cancelled": (LONG_CALL_TIMEOUT_S, cancelled_call, CALL_CANCELLED),
+}
+
+
+@pytest.mark.usefixtures("quick_backoff")
+@pytest.mark.parametrize(
+    ("call_timeout_s", "abandon", "outcome"), ABANDONS.values(), ids=ABANDONS.keys()
+)
+def test_abandoned_request_sends_cancel_notice(
+    call_timeout_s: float, abandon: Abandon, outcome: object
+) -> None:
+    script = replace(LEGACY, faults={"search": HANG}, delay_s=NOTICE_ANSWER_DELAY_S)
+
+    with FakeMcpHttp(script) as fake:
+        closed = closed_after(
+            McpHttp(SERVER, fake.url, call_timeout_s=call_timeout_s),
+            lambda servers: abandon(servers, fake),
+        )
+        records = list(fake.records)
+
+    [call] = requests_of(records, TOOLS_CALL)
+    notices = requests_of(records, CANCELLED)
+    assert [notice["params"] for notice in notices] == [{"requestId": call["id"]}]
+    assert [mcp_headers(notice) for notice in notices] == [
+        {"mcp-protocol-version": LEGACY_VERSION, "mcp-session-id": SESSION_ID}
+    ]
+    assert [header_of(notice, "authorization") for notice in notices] == [
+        f"Bearer {OPENING_BEARER}"
+    ]
+    assert closed.outcome == outcome
+    assert closed.pending_tasks == 0
+
+
+HUNG_POSTS: dict[str, tuple[Script, Abandon, list[dict[str, object]]]] = {
+    "session_delete": (
+        replace(LEGACY, faults={DELETE: HANG}),
+        awaited_call,
+        SESSION_END_FAILED,
+    ),
+    "cancel_notice": (
+        replace(LEGACY, faults={"search": HANG, CANCELLED: HANG}),
+        awaited_call,
+        [],
+    ),
+}
+
+
+@pytest.mark.usefixtures("quick_backoff")
+@pytest.mark.parametrize(
+    ("script", "work", "end_failures"), HUNG_POSTS.values(), ids=HUNG_POSTS.keys()
+)
+def test_hung_background_post_ends_within_notify_timeout(
+    script: Script,
+    work: Abandon,
+    end_failures: list[dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "hawser_agents.mcp.http_transport.NOTIFY_TIMEOUT_S", QUICK_NOTIFY_TIMEOUT_S
+    )
+
+    with FakeMcpHttp(script) as fake, captured_logs() as logs:
+        closed = closed_after(
+            McpHttp(SERVER, fake.url, call_timeout_s=SHORT_CALL_TIMEOUT_S),
+            lambda servers: work(servers, fake),
+        )
+
+    assert QUICK_NOTIFY_TIMEOUT_S / 2 < closed.close_s < HUNG_POST_BOUND_S
+    assert events_logged(logs, MCP_SESSION_END_FAILED) == end_failures
+    assert closed.pending_tasks == 0
+
+
+def search_over_stream(script: Script) -> tuple[McpOutcome, list[Record]]:
+    with FakeMcpHttp(replace(script, sse=True)) as fake:
+        outcome = on_servers(McpHttp(SERVER, fake.url), listed_search_call)
+        return outcome, replies_of(fake.records)
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_ping_on_call_stream_answered_by_post() -> None:
+    script = replace(
+        LEGACY, sse=True, server_requests=[PING], reply_hold_s=REPLY_HOLD_S
+    )
+
+    with FakeMcpHttp(script) as fake:
+
+        async def call_then_see_answered_replies(
+            servers: McpServers,
+        ) -> tuple[McpOutcome, list[Record]]:
+            outcome = await listed_search_call(servers)
+            return outcome, events_of(fake.records, "reply_answered")
+
+        outcome, answered_at_return = on_servers(
+            McpHttp(SERVER, fake.url), call_then_see_answered_replies
+        )
+        replies = replies_of(fake.records)
+
+    assert outcome == ECHOED_ARGUMENTS
+    assert answered_at_return == []
+    assert [reply["reply"] for reply in replies] == [
+        {"jsonrpc": "2.0", "id": PING["id"], "result": {}}
+    ]
+    assert [mcp_headers(reply) for reply in replies] == [
+        {"mcp-protocol-version": LEGACY_VERSION, "mcp-session-id": SESSION_ID}
+    ]
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_unknown_server_request_gets_method_not_found() -> None:
+    sampling: Message = {"jsonrpc": "2.0", "id": 41, "method": "sampling/createMessage"}
+
+    outcome, replies = search_over_stream(replace(LEGACY, server_requests=[sampling]))
+
+    assert [reply["reply"] for reply in replies] == [
+        {
+            "jsonrpc": "2.0",
+            "id": 41,
+            "error": {"code": -32601, "message": "Method not found"},
+        }
+    ]
+    assert outcome == ECHOED_ARGUMENTS
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_server_request_flood_is_invalid() -> None:
+    pings: list[Message] = [
+        {"jsonrpc": "2.0", "id": number, "method": "ping"}
+        for number in range(MAX_SERVER_REQUESTS_PER_STREAM + 1)
+    ]
+
+    outcome, replies = search_over_stream(replace(LEGACY, server_requests=pings))
+
+    assert outcome == McpFailure("MCP result invalid")
+    assert len(replies) == MAX_SERVER_REQUESTS_PER_STREAM
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_reply_post_failure_logged_call_continues() -> None:
+    script = replace(LEGACY, server_requests=[PING], reply_status=500)
+
+    with captured_logs() as logs:
+        outcome, replies = search_over_stream(script)
+
+    assert events_logged(logs, MCP_REPLY_FAILED) == [
+        {"event": MCP_REPLY_FAILED, "server": SERVER}
+    ]
+    assert len(replies) == 1
+    assert outcome == ECHOED_ARGUMENTS
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_server_request_id_over_256_chars_ignored() -> None:
+    oversized: Message = {
+        "jsonrpc": "2.0",
+        "id": "p" * (MAX_REQUEST_ID_CHARS + 1),
+        "method": "ping",
+    }
+
+    outcome, replies = search_over_stream(replace(LEGACY, server_requests=[oversized]))
+
+    assert replies == []
+    assert outcome == ECHOED_ARGUMENTS
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_rotated_bearer_opens_new_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def started_run(servers: McpServers) -> McpOutcome:
+        bearers = servers.bearers()
+        await servers.tool_docs(bearers)
+        return await servers.call(route_to("search"), ARGUMENTS, TENANT, bearers)
+
+    async def run_before_and_after_rotation(servers: McpServers) -> McpOutcome:
+        monkeypatch.setenv(BEARER_ENV, OPENING_BEARER)
+        await started_run(servers)
+        monkeypatch.setenv(BEARER_ENV, ROTATED_BEARER)
+        return await started_run(servers)
+
+    with FakeMcpHttp(LEGACY) as fake:
+        outcome = on_servers(
+            McpHttp(SERVER, fake.url, bearer_env=BEARER_ENV),
+            run_before_and_after_rotation,
+        )
+        records = [record for record in fake.records if "headers" in record]
+
+    opened = [
+        header_of(request, "authorization")
+        for request in requests_of(records, INITIALIZE)
+    ]
+    rotated = f"Bearer {ROTATED_BEARER}"
+    assert opened == [f"Bearer {OPENING_BEARER}", rotated]
+    assert [session_and_bearer(delete) for delete in deletes_of(records)] == [
+        (SESSION_ID, f"Bearer {OPENING_BEARER}"),
+        (REOPENED_SESSION_ID, rotated),
+    ]
+    assert [
+        record
+        for record in records
+        if session_and_bearer(record) == (SESSION_ID, rotated)
+    ] == []
+    assert outcome == ECHOED_ARGUMENTS
+
+
+@pytest.mark.usefixtures("quick_backoff")
+def test_session_id_and_bearer_never_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(BEARER_ENV, BEARER_CANARY)
+    store = InMemoryStore()
+    script = replace(
+        LEGACY,
+        session_id=CANARY_SESSION_ID,
+        tools=[SEARCH_TOOL, text_tool("gone"), text_tool("slow")],
+        faults={"gone": EXPIRED, "slow": HANG},
+        server_requests=[PING],
+        reply_status=500,
+        delete_status=500,
+    )
+    three_calls_then_done = reply_by_tool_results(
+        {
+            0: openai_tool_calls(("call_search", "docs__search", {"q": "oslo"})),
+            1: openai_tool_calls(("call_gone", "docs__gone", {"q": "oslo"})),
+            2: openai_tool_calls(("call_slow", "docs__slow", {"q": "oslo"})),
+            3: openai_text("Done."),
+        }
+    )
+
+    with (
+        fake_server(
+            "http-sse",
+            tmp_path,
+            script,
+            bearer_env=BEARER_ENV,
+            call_timeout_s=SHORT_CALL_TIMEOUT_S,
+        ) as fake,
+        FakeProvider([], reply_to=three_calls_then_done) as provider,
+        captured_logs() as logs,
+    ):
+        run(mcp_agent(provider, [fake.server], store), started)
+        ended = deletes_of(fake.records())
+
+    returned = of_type(journal(store, RUN_ID), "tool_returned")
+    assert [entry.get("output", entry.get("error")) for entry in returned] == [
+        '{"q": "oslo"}',
+        {"message": "MCP server unavailable"},
+        {"message": "Tool timed out"},
+    ]
+    assert {record.__dict__.get("event") for record in logs} >= {
+        MCP_RETRIED,
+        MCP_REPLY_FAILED,
+        MCP_SESSION_END_FAILED,
+    }
+    assert [session_and_bearer(delete) for delete in ended] == [
+        (f"{CANARY_SESSION_ID}-3", f"Bearer {BEARER_CANARY}")
+    ]
+    kept = json.dumps(journal(store, RUN_ID)) + "".join(
+        log_text(record) for record in logs
+    )
+    canaries = (CANARY_SESSION_ID, BEARER_CANARY)
+    assert [canary for canary in canaries if canary in kept] == []

@@ -24,6 +24,7 @@ DISCOVER = "server/discover"
 INITIALIZE = "initialize"
 INITIALIZED = "notifications/initialized"
 CANCELLED = "notifications/cancelled"
+DELETE = "DELETE"
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 SERVER_ERROR = -32000
@@ -54,6 +55,7 @@ HEADER_MISMATCHED = "header_mismatched"
 TOOL_ERROR = "tool_error"
 EXIT = "exit"
 HANG = "hang"
+EXPIRED = "expired"
 MALFORMED = "malformed"
 NON_FINITE = "non_finite"
 OVERSIZE = "oversize"
@@ -91,6 +93,9 @@ class Script:
     rejection: str = REJECT_JSONRPC
     legacy_status: int = 404
     server_requests: list[Message] = field(default_factory=list)
+    delete_status: int = 204
+    reply_status: int = 202
+    reply_hold_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -151,12 +156,13 @@ def fault_now(fault: str | None, first: bool) -> str | None:
 def answer(
     script: Script, message: Message, authorization: str = "", first: bool = True
 ) -> Answer:
+    method = message.get("method")
     if "id" not in message:
-        return Answer(None)
+        hangs = script.faults.get(str(method)) == HANG
+        return Answer(None, HANG if hangs else None)
     request_id = message["id"]
     params = message.get("params")
     meta = params.get("_meta") if isinstance(params, dict) else None
-    method = message.get("method")
     if script.legacy:
         return Answer(error_of(request_id, METHOD_NOT_FOUND, "Method not found"))
     if script.era == LEGACY_VERSION:
@@ -272,7 +278,7 @@ def _call(
     if not any(tool.get("name") == name for tool in script.tools):
         return Answer(error_of(request_id, INVALID_PARAMS, f"Unknown tool: {name}"))
     fault = fault_now(script.faults.get(str(name)), first)
-    if fault in (DROP, EXIT, HANG):
+    if fault in (DROP, EXIT, HANG, EXPIRED):
         return Answer(None, fault)
     if fault in HTTP_REJECTIONS:
         return Answer(_rejection_of(request_id, str(fault)), fault)
@@ -318,14 +324,18 @@ def closed_port() -> int:
     return port
 
 
-def _event_stream(reply: Message) -> bytes:
+def _event_stream(reply: Message, server_requests: Sequence[Message]) -> bytes:
     progress = {
         "jsonrpc": "2.0",
         "method": "notifications/progress",
         "params": {"progress": 1},
     }
+    requests = "".join(
+        f"event: message\ndata: {json.dumps(server_request)}\n\n"
+        for server_request in server_requests
+    )
     return (
-        f"event: message\r\ndata: {json.dumps(progress)}\r\n\r\n"
+        requests + f"event: message\r\ndata: {json.dumps(progress)}\r\n\r\n"
         ": keep-alive\r\n\r\n"
         f"event: message\ndata: {json.dumps(reply)}\n\n"
     ).encode()
@@ -348,8 +358,16 @@ def _recorded(message: Message) -> Record:
 
 def _in_session(script: Script, headers: Mapping[str, str]) -> bool:
     return headers.get("mcp-protocol-version") == LEGACY_VERSION and (
-        script.stateless or headers.get("mcp-session-id") == script.session_id
+        script.stateless or "mcp-session-id" in headers
     )
+
+
+def deletes_of(records: Sequence[Record]) -> list[Record]:
+    return [record for record in records if record.get("http") == DELETE]
+
+
+def replies_of(records: Sequence[Record]) -> list[Record]:
+    return [record for record in records if "reply" in record]
 
 
 class _BurstTolerantHTTPServer(ThreadingHTTPServer):
@@ -363,6 +381,8 @@ class FakeMcpHttp:
         self.records: list[Record] = []
         self.max_concurrency = 0
         self._in_flight = 0
+        self._sessions_opened = 0
+        self._live_sessions: set[str] = set()
         self._connections: set[socket.socket] = set()
         self._lock = threading.Lock()
         self._server = _BurstTolerantHTTPServer(
@@ -400,6 +420,29 @@ class FakeMcpHttp:
         for connection in connections:
             with suppress(OSError):
                 connection.shutdown(socket.SHUT_RDWR)
+
+    def expire_sessions(self) -> None:
+        with self._lock:
+            self._live_sessions.clear()
+
+    def _open_session(self) -> str:
+        with self._lock:
+            self._sessions_opened += 1
+            reopened = f"{self.script.session_id}-{self._sessions_opened}"
+            session_id = (
+                self.script.session_id if self._sessions_opened == 1 else reopened
+            )
+            self._live_sessions.add(session_id)
+        return session_id
+
+    def _end_session(self, session_id: str | None) -> None:
+        with self._lock:
+            self._live_sessions.discard(session_id or "")
+
+    def _is_expired(self, headers: Mapping[str, str]) -> bool:
+        session_id = headers.get("mcp-session-id")
+        with self._lock:
+            return session_id is not None and session_id not in self._live_sessions
 
     def _record(self, record: Record) -> None:
         with self._lock:
@@ -445,7 +488,10 @@ class FakeMcpHttp:
             def do_POST(self) -> None:
                 length = int(self.headers.get("content-length", "0"))
                 message: Message = json.loads(self.rfile.read(length))
-                headers = {name.lower(): value for name, value in self.headers.items()}
+                headers = self._headers()
+                if "method" not in message:
+                    self._serve_reply(message, headers)
+                    return
                 first = fake._record_request({**_recorded(message), "headers": headers})
                 if fake.script.legacy:
                     self._send(fake.script.legacy_status, "text/plain", b"Not Found")
@@ -474,11 +520,34 @@ class FakeMcpHttp:
                 )
                 self._answer(message, answered)
 
+            def do_DELETE(self) -> None:
+                headers = self._headers()
+                fake._record({"http": DELETE, "headers": headers})
+                if fake.script.faults.get(DELETE) == HANG:
+                    self._reply(Answer(None, HANG))
+                    return
+                fake._end_session(headers.get("mcp-session-id"))
+                self._send(fake.script.delete_status, "text/plain", b"")
+
+            def _headers(self) -> dict[str, str]:
+                return {name.lower(): value for name, value in self.headers.items()}
+
+            def _serve_reply(
+                self, message: Message, headers: Mapping[str, str]
+            ) -> None:
+                fake._record({"reply": message, "headers": headers})
+                time.sleep(fake.script.reply_hold_s)
+                fake._record({"event": "reply_answered"})
+                self._send(fake.script.reply_status, "text/plain", b"")
+
             def _serve_legacy(
                 self, message: Message, headers: Mapping[str, str], first: bool
             ) -> None:
                 if message.get("method") == INITIALIZE:
                     self._send_session(answer(fake.script, message, first=first))
+                    return
+                if fake._is_expired(headers):
+                    self._send(404, "text/plain", b"Not Found")
                     return
                 if not _in_session(fake.script, headers):
                     self._send_rejection()
@@ -494,7 +563,7 @@ class FakeMcpHttp:
                     return
                 fake._begin_call()
                 try:
-                    self._reply(answered)
+                    self._reply(answered, fake.script.server_requests)
                 finally:
                     fake._end_call()
 
@@ -506,7 +575,7 @@ class FakeMcpHttp:
                 self.send_response(200)
                 self.send_header("content-type", "application/json")
                 if not fake.script.stateless:
-                    self.send_header("mcp-session-id", fake.script.session_id)
+                    self.send_header("mcp-session-id", fake._open_session())
                 self.send_header("content-length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -519,9 +588,14 @@ class FakeMcpHttp:
                 else:
                     self._send_json(400, error_of(None, SERVER_ERROR, NO_SESSION))
 
-            def _reply(self, answered: Answer) -> None:
+            def _reply(
+                self, answered: Answer, server_requests: Sequence[Message] = ()
+            ) -> None:
                 if answered.fault == DROP:
                     self._disconnect()
+                    return
+                if answered.fault == EXPIRED:
+                    self._send(404, "text/plain", b"Not Found")
                     return
                 if answered.fault in HTTP_REJECTIONS and answered.reply is not None:
                     self._send_json(400, answered.reply)
@@ -538,7 +612,7 @@ class FakeMcpHttp:
                 elif answered.fault == COMPRESSED:
                     self._send_stacked_gzip(answered.reply)
                 elif fake.script.sse:
-                    self._send_sse(answered.reply)
+                    self._send_sse(answered.reply, server_requests)
                 else:
                     self._send_json(200, answered.reply)
 
@@ -561,7 +635,7 @@ class FakeMcpHttp:
 
             def _send_stacked_gzip(self, reply: Message) -> None:
                 content_type, payload = (
-                    (EVENT_STREAM, _event_stream(reply))
+                    (EVENT_STREAM, _event_stream(reply, ()))
                     if fake.script.sse
                     else ("application/json", json.dumps(reply).encode())
                 )
@@ -587,8 +661,10 @@ class FakeMcpHttp:
                 self.end_headers()
                 self.wfile.write(payload)
 
-            def _send_sse(self, reply: Message) -> None:
-                events = _event_stream(reply)
+            def _send_sse(
+                self, reply: Message, server_requests: Sequence[Message]
+            ) -> None:
+                events = _event_stream(reply, server_requests)
                 self.close_connection = True
                 self.send_response(200)
                 self.send_header("content-type", EVENT_STREAM)
