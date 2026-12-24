@@ -457,6 +457,10 @@ export class FakeMcpHttp {
     this.#refusesRequests = true;
   }
 
+  acceptSessionRequests(): void {
+    this.#refusesRequests = false;
+  }
+
   async close(): Promise<void> {
     if (!this.#server.listening) {
       return;

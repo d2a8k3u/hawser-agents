@@ -850,9 +850,8 @@ export class HttpTransport implements Transport {
     signal: AbortSignal,
   ): Promise<Reply> {
     signal.throwIfAborted();
-    const held = this.#session;
-    if (held !== undefined) {
-      return this.#requestedIn(await this.#sessionOf(held, bearer, signal), method, params, signal);
+    if (this.#era === "legacy") {
+      return this.#requestedIn(await this.#sessionOf(bearer, signal), method, params, signal);
     }
     const era = this.#era;
     const id = this.#takenId();
@@ -906,15 +905,16 @@ export class HttpTransport implements Transport {
     }
   }
 
-  async #sessionOf(held: Session, bearer: string | undefined, signal: AbortSignal): Promise<Session> {
-    if (held.bearer === bearer) {
+  async #sessionOf(bearer: string | undefined, signal: AbortSignal): Promise<Session> {
+    const held = this.#session;
+    if (held !== undefined && held.bearer === bearer) {
       return held;
     }
-    const rotated = await this.#replaced(held, bearer, held, signal);
-    if (rotated.bearer !== bearer) {
+    const opened = await this.#replaced(held, bearer, held, signal);
+    if (opened.bearer !== bearer) {
       throw new Unsent();
     }
-    return rotated;
+    return opened;
   }
 
   async #requestedIn(session: Session, method: string, params: JsonObject, signal: AbortSignal): Promise<Reply> {
@@ -942,6 +942,9 @@ export class HttpTransport implements Transport {
 
   async #reopenedAfter(expired: Session, signal: AbortSignal): Promise<void> {
     if (!expired.answered) {
+      if (this.#session === expired) {
+        this.#session = undefined;
+      }
       throw new Fault(SERVER_UNAVAILABLE);
     }
     await this.#replaced(expired, expired.bearer, undefined, signal);

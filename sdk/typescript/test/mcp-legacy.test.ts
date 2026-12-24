@@ -462,12 +462,12 @@ test("session expiry reopens and resends", async (t) => {
 });
 
 const REFUSED_SESSION_CALLS = [
-  { name: "default", tools: {}, sends: 2 },
-  { name: "idempotent", tools: { [SEARCH]: { idempotent: true } }, sends: 3 },
+  { name: "default", tools: {}, sends: 2, opens: 2 },
+  { name: "idempotent", tools: { [SEARCH]: { idempotent: true } }, sends: 3, opens: 3 },
 ] as const;
 
 test("session expired on every request is unavailable", async (t) => {
-  for (const { name, tools, sends } of REFUSED_SESSION_CALLS) {
+  for (const { name, tools, sends, opens } of REFUSED_SESSION_CALLS) {
     await t.test(name, async (t) => {
       const { fake, servers } = await listedSession(t, {}, { tools });
       fake.refuseSessionRequests();
@@ -475,9 +475,21 @@ test("session expired on every request is unavailable", async (t) => {
       const outcome = await search(servers);
 
       assert.deepEqual(outcome, UNAVAILABLE);
-      assert.deepEqual([count(fake.records, TOOLS_CALL), count(fake.records, INITIALIZE)], [sends, 2]);
+      assert.deepEqual([count(fake.records, TOOLS_CALL), count(fake.records, INITIALIZE)], [sends, opens]);
     });
   }
+});
+
+test("session expired before any answer is replaced by the next call", async (t) => {
+  const { fake, servers } = await listedSession(t);
+  fake.refuseSessionRequests();
+  const refused = await search(servers);
+  fake.acceptSessionRequests();
+  fake.expireSessions();
+
+  const recovered = await search(servers);
+
+  assert.deepEqual([refused, recovered], [UNAVAILABLE, OSLO_ECHOED]);
 });
 
 const LATE_EXPIRY_NOTICE_MS = 200;
@@ -747,13 +759,15 @@ test("session id and bearer never logged", async (t) => {
   fake.refuseSessionRequests();
   const refused = await searchAs(servers, bearers);
   const listingFailure = await failureOf(servers.toolDocs(bearers));
+  fake.acceptSessionRequests();
+  const recovered = await searchAs(servers, bearers);
   await servers.close();
 
   const [firstCall] = fake.records.filter((record) => record.method === TOOLS_CALL);
   const loggedEvents = [...new Set(logs.map((logged) => logged.event))].sort();
   assert.deepEqual(credentials(firstCall), [SESSION_CANARY, `Bearer ${BEARER_CANARY}`]);
-  assert.deepEqual([answered, reopened, refused], [OSLO_ECHOED, OSLO_ECHOED, UNAVAILABLE]);
+  assert.deepEqual([answered, reopened, refused, recovered], [OSLO_ECHOED, OSLO_ECHOED, UNAVAILABLE, OSLO_ECHOED]);
   assert.deepEqual(loggedEvents, [REPLY_FAILED, "mcp_retried", SESSION_END_FAILED]);
-  const kept = `${JSON.stringify([logs, answered, reopened, refused])}${inspect(listingFailure)}`;
+  const kept = `${JSON.stringify([logs, answered, reopened, refused, recovered])}${inspect(listingFailure)}`;
   assert.deepEqual([kept.includes(SESSION_CANARY), kept.includes(BEARER_CANARY)], [false, false]);
 });
