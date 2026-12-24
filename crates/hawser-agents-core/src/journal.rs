@@ -371,6 +371,7 @@ pub enum Entry<'a> {
     ModelResponded {
         effect: u64,
         content: &'a Canonical,
+        gen_ai_output: Option<&'a Canonical>,
         stop: Option<Stop>,
         usage: Option<Usage>,
     },
@@ -471,25 +472,33 @@ impl<'a> Entry<'a> {
     pub fn event(&self, seq: u64, capture_content: bool) -> Canonical {
         let mut members = self.event_members();
         if capture_content {
-            members.extend(self.content_member());
+            members.extend(self.content_members());
         }
         self.with_envelope(members, seq)
     }
 
-    fn content_member(&self) -> Option<(&'static str, Cow<'a, str>)> {
+    fn content_members(&self) -> Members<'a> {
         match *self {
-            Entry::ModelResponded { content, .. } => {
-                Some(("content", Cow::Borrowed(content.as_str())))
+            Entry::ModelResponded {
+                content,
+                gen_ai_output,
+                ..
+            } => {
+                let mut members = vec![("content", Cow::Borrowed(content.as_str()))];
+                members.extend(
+                    gen_ai_output.map(|output| ("gen_ai_output", Cow::Borrowed(output.as_str()))),
+                );
+                members
             }
             Entry::ToolReturned {
                 outcome: ToolOutcome::Output(output),
                 ..
-            } => Some(("output", Cow::Borrowed(output.as_str()))),
+            } => vec![("output", Cow::Borrowed(output.as_str()))],
             Entry::ChildReturned {
                 outcome: ChildOutcome::Completed { output, .. },
                 ..
-            } => Some(("output", text(output))),
-            _ => None,
+            } => vec![("output", text(output))],
+            _ => Vec::new(),
         }
     }
 
@@ -582,6 +591,7 @@ impl<'a> Entry<'a> {
                 content,
                 stop,
                 usage,
+                ..
             } => {
                 let stop = stop.map(|stop| canonical::string(stop.wire_name()));
                 let usage = usage.as_ref().map(usage_json);
@@ -718,7 +728,7 @@ impl<'a> Entry<'a> {
             ],
             Entry::ChildReturned { effect, outcome } => {
                 let mut members = returned_members(effect, outcome);
-                members.extend(self.content_member());
+                members.extend(self.content_members());
                 if let Some(spent) = outcome.spent() {
                     members.push(("spent", Cow::Owned(spent.to_json().into())));
                 }

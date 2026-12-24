@@ -11,6 +11,7 @@ use crate::codec::stream::{StreamDecoder, StreamItem};
 use crate::codec::{
     self, Class, Decoded, Failure, RequestView, Stop, Usage, neutral, sanitize_text,
 };
+use crate::genai;
 use crate::history::{self, Dropped, History, Message, Piece};
 use crate::journal::{self, Caller, Decision, Decisions, Entry, ModelCall, Recorded};
 use crate::memory;
@@ -1038,13 +1039,20 @@ impl Started {
     fn provider_call_json(&self, managed: &Managed, key: &Canonical, seq: &str) -> Canonical {
         let entry = managed.entry();
         let offered_tools = self.agent.offered_specs();
+        let messages = self.history.messages();
         let request = codec::encode(&RequestView {
             entry,
             instructions: &self.agent.spec.instructions,
             tools: &offered_tools,
-            messages: self.history.messages(),
+            messages,
             stream: self.stream,
         });
+        let gen_ai_input = self
+            .capture_content
+            .then(|| genai::input_messages(messages));
+        let gen_ai_tools = self
+            .capture_content
+            .then(|| genai::tool_definitions(&offered_tools));
         let header_values: Vec<Canonical> = codec::headers(entry)
             .iter()
             .map(|(_, value)| canonical::string(value))
@@ -1067,6 +1075,8 @@ impl Started {
         canonical::sparse_object(&[
             ("attempt", Some(attempt.as_str())),
             ("delay_ms", delay_ms.as_deref()),
+            ("gen_ai_input", gen_ai_input.as_ref().map(Canonical::as_str)),
+            ("gen_ai_tools", gen_ai_tools.as_ref().map(Canonical::as_str)),
             ("http", Some(http.as_str())),
             ("key", Some(key.as_str())),
             ("model", Some(canonical::string(&entry.model).as_str())),
@@ -1147,6 +1157,9 @@ impl Started {
 
     fn respond(&mut self, reply: Responded, recorded: Decisions<'_>) -> Step {
         let mut step = self.step(recorded);
+        let gen_ai_output = self
+            .capture_content
+            .then(|| genai::output_messages(&reply.parts));
         let message = Message::assistant(reply.parts, step.next_seq());
         let usage = self
             .managed
@@ -1155,6 +1168,7 @@ impl Started {
         let responded = step.entry(Entry::ModelResponded {
             effect: reply.effect,
             content: &reply.content_json,
+            gen_ai_output: gen_ai_output.as_ref(),
             stop: reply.stop,
             usage,
         });

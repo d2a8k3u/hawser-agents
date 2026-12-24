@@ -5,6 +5,7 @@ pub mod agent_file;
 pub mod canonical;
 mod closing;
 pub mod codec;
+pub mod genai;
 pub mod history;
 mod journal;
 pub mod mcp;
