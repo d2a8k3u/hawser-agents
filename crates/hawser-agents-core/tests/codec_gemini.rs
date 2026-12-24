@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use hawser_agents_core::Run;
 use hawser_agents_core::canonical;
 use hawser_agents_core::codec::{
-    Class, Decoded, Failure, Provider, Reply, RequestView, Stop, Usage, gemini,
+    self, Class, Decoded, Failure, Provider, Reply, RequestView, Stop, Usage, gemini,
 };
 use hawser_agents_core::history::{Message, Piece, handoff_seed};
 use hawser_agents_core::protocol::{Route, ToolOutcome, ToolSpec};
-use hawser_agents_core::runtime::ChainEntry;
+use hawser_agents_core::runtime::{Api, ChainEntry};
 use serde_json::{Value, json};
 
 const NOW_MS: u64 = 1_765_362_000_000;
@@ -39,7 +39,7 @@ fn entry() -> ChainEntry {
         provider: Provider::Gemini,
         context_window: 1_048_576,
         max_output_tokens: MAX_OUTPUT_TOKENS,
-        reasoning_effort_none: false,
+        api: Api::ProviderDefault,
     }
 }
 
@@ -227,15 +227,15 @@ fn seeded_zero_tool_request() {
 #[test]
 fn gemini_path_and_headers() {
     assert_eq!(
-        Provider::Gemini.path(GEMINI_MODEL, false),
+        codec::path(&entry(), false),
         "/v1beta/models/gemini-3.5-flash:generateContent"
     );
     assert_eq!(
-        Provider::Gemini.path(GEMINI_MODEL, true),
+        codec::path(&entry(), true),
         "/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse"
     );
     assert_eq!(
-        Provider::Gemini.headers(),
+        codec::headers(&entry()),
         [("content-type", "application/json")]
     );
 }
@@ -682,8 +682,14 @@ fn foreign_opaque_skipped() {
 
 #[test]
 fn local_decodes_openai_compatible_reply() {
+    let local = ChainEntry {
+        model: "llama3".to_owned(),
+        provider: Provider::Local,
+        ..entry()
+    };
     assert_eq!(
-        Provider::Local.decode(
+        codec::decode(
+            &local,
             200,
             &BTreeMap::new(),
             fixture!("governance", "local-tool-call.json"),
@@ -695,9 +701,9 @@ fn local_decodes_openai_compatible_reply() {
             usage(96, 21),
         )
     );
-    assert_eq!(Provider::Local.path("llama3", false), "/chat/completions");
+    assert_eq!(codec::path(&local, false), "/chat/completions");
     assert_eq!(
-        Provider::Local.headers(),
+        codec::headers(&local),
         [("content-type", "application/json")]
     );
 }

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::codec::{Decoded, Provider, anthropic, gemini, invalid_response, openai, present};
+use crate::runtime::ChainEntry;
 
 const MAX_REPLY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_INDEXED_PARTS: u32 = 1024;
@@ -23,8 +24,8 @@ enum StreamedReply {
 struct Malformed;
 
 impl StreamDecoder {
-    pub fn new(provider: Provider) -> StreamDecoder {
-        let reply = match provider {
+    pub fn new(entry: &ChainEntry) -> StreamDecoder {
+        let reply = match entry.provider {
             Provider::OpenAi | Provider::Local => StreamedReply::OpenAi(OpenAiReply::default()),
             Provider::Anthropic => StreamedReply::Anthropic(AnthropicReply::default()),
             Provider::Gemini => StreamedReply::Gemini(GeminiReply::default()),

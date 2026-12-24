@@ -87,7 +87,7 @@ mod tests {
     use crate::history::{History, Message, Piece};
     use crate::journal::Decision;
     use crate::policy::{Next, Position, Reason, StopReason};
-    use crate::runtime::{Budgets, ChainEntry, Retry, Runtime};
+    use crate::runtime::{Api, Budgets, ChainEntry, Retry, Runtime};
 
     const FIRST_MODEL: &str = "m0";
     const SECOND_MODEL: &str = "m1";
@@ -106,7 +106,7 @@ mod tests {
             provider: Provider::OpenAi,
             context_window: 100_000,
             max_output_tokens: 1_000,
-            reasoning_effort_none: false,
+            api: Api::ProviderDefault,
         }
     }
 

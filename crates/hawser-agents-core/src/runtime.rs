@@ -145,7 +145,13 @@ pub struct ChainEntry {
     pub provider: Provider,
     pub context_window: u64,
     pub max_output_tokens: u64,
-    pub reasoning_effort_none: bool,
+    pub api: Api,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    ProviderDefault,
+    ChatEffortNone,
 }
 
 impl Runtime {
@@ -186,7 +192,7 @@ impl ChainEntry {
             "model": self.model,
             "provider": self.provider.wire_name(),
         });
-        if self.reasoning_effort_none {
+        if self.api == Api::ChatEffortNone {
             entry["reasoning_effort"] = REASONING_EFFORT_NONE.into();
         }
         entry
@@ -512,12 +518,17 @@ fn resolve_entry(
     if has_tools && model_trait == Some(ModelTrait::ResponsesTools) {
         return Err(EntryProblem::AtModel(RESPONSES_API_ONLY.to_owned()));
     }
+    let api = if has_tools && model_trait == Some(ModelTrait::EffortNone) {
+        Api::ChatEffortNone
+    } else {
+        Api::ProviderDefault
+    };
     Ok(ChainEntry {
         model: model.to_owned(),
         provider,
         context_window,
         max_output_tokens,
-        reasoning_effort_none: has_tools && model_trait == Some(ModelTrait::EffortNone),
+        api,
     })
 }
 
@@ -637,9 +648,9 @@ fn parse_chain_entry(value: &Value, path: &Path) -> Result<ChainEntry, CoreError
     if let Some(problem) = model_id_problem(provider, model) {
         return Err(invalid_input(&path.key("model"), &problem));
     }
-    let reasoning_effort_none = match entry.optional_string("reasoning_effort")? {
-        None => false,
-        Some(REASONING_EFFORT_NONE) => true,
+    let api = match entry.optional_string("reasoning_effort")? {
+        None => Api::ProviderDefault,
+        Some(REASONING_EFFORT_NONE) => Api::ChatEffortNone,
         Some(_) => {
             return Err(invalid_input(&path.key("reasoning_effort"), "must be none"));
         }
@@ -649,6 +660,6 @@ fn parse_chain_entry(value: &Value, path: &Path) -> Result<ChainEntry, CoreError
         provider,
         context_window,
         max_output_tokens,
-        reasoning_effort_none,
+        api,
     })
 }

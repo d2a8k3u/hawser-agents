@@ -9,7 +9,7 @@ use crate::closing::{
 };
 use crate::codec::stream::StreamDecoder;
 use crate::codec::{
-    Class, Decoded, Failure, Provider, RequestView, Stop, Usage, neutral, sanitize_text,
+    self, Class, Decoded, Failure, RequestView, Stop, Usage, neutral, sanitize_text,
 };
 use crate::history::{self, Dropped, History, Message, Piece};
 use crate::journal::{self, Caller, Decision, Decisions, Entry, ModelCall, Recorded};
@@ -24,7 +24,7 @@ use crate::protocol::{
     require_v1, unexpected,
 };
 use crate::redact::{self, Pointer, Secrets, StreamRedactor};
-use crate::runtime::{Runtime, check_depth};
+use crate::runtime::{ChainEntry, Runtime, check_depth};
 use crate::step::{CHILD_RUN, Step, StepBuilder, ToolEffect, effect_key};
 use crate::tool_check::{INVALID_TOOL_ARGUMENTS, ToolCheck, Verdict, tool_verdict};
 use crate::tree::{self, Child, ChildStart, Lineage, Tree};
@@ -45,6 +45,8 @@ const TOOL_CALL_DENIED: &str = "Tool call denied";
 const TOOL_CALL_NOT_PERMITTED: &str = "Tool call not permitted";
 const MODEL_CALL: &str = "model_call";
 const REQUIRES_RUNTIME: &str = "requires agent.runtime";
+const RUNTIME_MEMBERS_ONLY: &str =
+    "runtime doc members are produced only for a run with agent.runtime";
 const NOT_HALTED: &str = "continue: the run is not suspended by a model failure";
 const NOT_STREAMED: &str = "the session does not stream model calls";
 const REPLAY_PRODUCES_NO_ENTRY: &str = "replay produces no entry here";
@@ -871,9 +873,7 @@ impl Started {
     }
 
     fn managed_ref(&self) -> &Managed {
-        self.managed
-            .as_deref()
-            .expect("runtime doc members are produced only for a run with agent.runtime")
+        self.managed.as_deref().expect(RUNTIME_MEMBERS_ONLY)
     }
 
     fn expect_model_call(&self, effect: u64) -> Result<(), CoreError> {
@@ -907,18 +907,18 @@ impl Started {
                 stream: Some(streaming),
                 ..
             } => finish(&streaming.decoder),
-            _ => finish(&StreamDecoder::new(managed.provider())),
+            _ => finish(&StreamDecoder::new(managed.entry())),
         }
     }
 
     fn stream(&mut self, input: &ModelStream) -> Step {
-        let provider = self.managed_ref().provider();
         let Phase::AwaitingModel { stream, .. } = &mut self.phase else {
             unreachable!("validate accepts model_stream only while its model call is outstanding");
         };
         let streaming = stream.get_or_insert_with(|| {
+            let managed = self.managed.as_deref().expect(RUNTIME_MEMBERS_ONLY);
             Box::new(Streaming {
-                decoder: StreamDecoder::new(provider),
+                decoder: StreamDecoder::new(managed.entry()),
                 redactor: StreamRedactor::default(),
             })
         });
@@ -954,23 +954,20 @@ impl Started {
     }
 
     fn provider_call_json(&self, managed: &Managed, key: &Canonical, seq: &str) -> Canonical {
-        let entry = &managed.runtime.chain[managed.position.model];
-        let provider = entry.provider;
+        let entry = managed.entry();
         let offered_tools = self.agent.offered_specs();
-        let request = provider.encode(&RequestView {
+        let request = codec::encode(&RequestView {
             entry,
             instructions: &self.agent.spec.instructions,
             tools: &offered_tools,
             messages: self.history.messages(),
             stream: self.stream,
         });
-        let header_values: Vec<Canonical> = provider
-            .headers()
+        let header_values: Vec<Canonical> = codec::headers(entry)
             .iter()
             .map(|(_, value)| canonical::string(value))
             .collect();
-        let headers: Vec<(&'static str, &str)> = provider
-            .headers()
+        let headers: Vec<(&'static str, &str)> = codec::headers(entry)
             .iter()
             .zip(&header_values)
             .map(|(&(name, _), value)| (name, value.as_str()))
@@ -979,7 +976,7 @@ impl Started {
             ("headers", Some(canonical::object(&headers).as_str())),
             (
                 "path",
-                Some(canonical::string(&provider.path(&entry.model, self.stream)).as_str()),
+                Some(canonical::string(&codec::path(entry, self.stream)).as_str()),
             ),
             ("stream", self.stream.then_some("true")),
         ]);
@@ -993,7 +990,7 @@ impl Started {
             ("model", Some(canonical::string(&entry.model).as_str())),
             (
                 "provider",
-                Some(canonical::string(provider.wire_name()).as_str()),
+                Some(canonical::string(entry.provider.wire_name()).as_str()),
             ),
             (
                 "request",
@@ -1742,13 +1739,18 @@ impl Managed {
         }
     }
 
-    fn provider(&self) -> Provider {
-        self.runtime.chain[self.position.model].provider
+    fn entry(&self) -> &ChainEntry {
+        &self.runtime.chain[self.position.model]
     }
 
     fn decode(&self, http: &ModelHttp) -> Decoded {
-        self.provider()
-            .decode(http.status, &http.headers, &http.body, http.now_ms)
+        codec::decode(
+            self.entry(),
+            http.status,
+            &http.headers,
+            &http.body,
+            http.now_ms,
+        )
     }
 
     fn accept(&self, effect: u64, random: u32, decoded: Decoded, secrets: &Secrets) -> Accepted {

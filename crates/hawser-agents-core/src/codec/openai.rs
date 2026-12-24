@@ -11,6 +11,7 @@ use crate::codec::{
 };
 use crate::history::{Message, Piece};
 use crate::protocol::{ToolOutcome, ToolSpec};
+use crate::runtime::Api;
 
 pub const PATH: &str = "/chat/completions";
 pub(crate) const REASONING_EFFORT_NONE: &str = "none";
@@ -67,7 +68,7 @@ fn encode_dialect(view: &RequestView, dialect: Dialect) -> Canonical {
         ("messages", messages.as_str()),
         ("model", model.as_str()),
     ];
-    if dialect == Dialect::OpenAi && view.entry.reasoning_effort_none {
+    if dialect == Dialect::OpenAi && view.entry.api == Api::ChatEffortNone {
         members.push(("reasoning_effort", reasoning_effort.as_str()));
     }
     if view.stream {

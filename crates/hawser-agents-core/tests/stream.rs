@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use hawser_agents_core::Run;
 use hawser_agents_core::codec::stream::StreamDecoder;
-use hawser_agents_core::codec::{Class, Decoded, Failure, Provider, Reply, Usage};
+use hawser_agents_core::codec::{self, Class, Decoded, Failure, Provider, Reply, Usage};
 use hawser_agents_core::history::Piece;
+use hawser_agents_core::runtime::{Api, ChainEntry};
 use serde_json::{Value, json};
 
 const NOW_MS: u64 = 1_765_362_000_000;
@@ -70,8 +71,18 @@ fn fixture(name: &str) -> Fixture {
     }
 }
 
+fn entry(provider: Provider) -> ChainEntry {
+    ChainEntry {
+        model: String::new(),
+        provider,
+        context_window: 200_000,
+        max_output_tokens: 1024,
+        api: Api::ProviderDefault,
+    }
+}
+
 fn decode_stream(provider: Provider, events: &[(String, String)]) -> (String, Decoded) {
-    let mut decoder = StreamDecoder::new(provider);
+    let mut decoder = StreamDecoder::new(&entry(provider));
     let deltas = events
         .iter()
         .map(|(event, data)| decoder.push(event, data))
@@ -260,7 +271,13 @@ fn stream_equals_non_stream() {
         let (deltas, decoded) = decode_stream(provider, &fixture.events);
         assert_eq!(
             decoded,
-            provider.decode(OK, &BTreeMap::new(), &fixture.twin, NOW_MS),
+            codec::decode(
+                &entry(provider),
+                OK,
+                &BTreeMap::new(),
+                &fixture.twin,
+                NOW_MS
+            ),
             "{name}"
         );
         assert_eq!(deltas, reply_text(&decoded), "{name}");
@@ -412,7 +429,13 @@ fn anthropic_thinking_signature_stream() {
     let (deltas, decoded) = decode_stream(Provider::Anthropic, &fixture.events);
     assert_eq!(
         decoded,
-        Provider::Anthropic.decode(OK, &BTreeMap::new(), &fixture.twin, NOW_MS)
+        codec::decode(
+            &entry(Provider::Anthropic),
+            OK,
+            &BTreeMap::new(),
+            &fixture.twin,
+            NOW_MS
+        )
     );
     let Decoded::Reply(reply) = &decoded else {
         panic!("expected a reply, got {decoded:?}");
@@ -452,7 +475,13 @@ fn gemini_stream_stop_rows() {
         let (_, decoded) = decode_stream(Provider::Gemini, &events);
         assert_eq!(
             decoded,
-            Provider::Gemini.decode(OK, &BTreeMap::new(), &twin.to_string(), NOW_MS),
+            codec::decode(
+                &entry(Provider::Gemini),
+                OK,
+                &BTreeMap::new(),
+                &twin.to_string(),
+                NOW_MS
+            ),
             "{reason}"
         );
     }
@@ -474,7 +503,13 @@ fn gemini_stream_stop_rows() {
     let (_, decoded) = decode_stream(Provider::Gemini, &sse(&[(SSE_MESSAGE, blocked.clone())]));
     assert_eq!(
         decoded,
-        Provider::Gemini.decode(OK, &BTreeMap::new(), &blocked.to_string(), NOW_MS)
+        codec::decode(
+            &entry(Provider::Gemini),
+            OK,
+            &BTreeMap::new(),
+            &blocked.to_string(),
+            NOW_MS
+        )
     );
 }
 
