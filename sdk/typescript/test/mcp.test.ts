@@ -16,7 +16,7 @@ import {
   McpServers,
   McpStdio,
   OVERSIZED_LINE,
-  PROTOCOL_VERSION,
+  SUPPORTED_VERSIONS,
   ServerQueue,
   nextBackoffS,
   toolOutcome,
@@ -770,7 +770,7 @@ test("legacy error names the protocol version the SDK speaks", async (t) => {
   const failure = await started(mcpAgent(t, await greeting(t), [mcp.server])).catch((thrown: unknown) => thrown);
 
   assert.ok(failure instanceof McpLegacyServer);
-  assert.ok(failure.message.includes(`protocol version ${PROTOCOL_VERSION}`), failure.message);
+  assert.ok(failure.message.includes(`protocol version ${SUPPORTED_VERSIONS}`), failure.message);
 });
 
 test("bearer canary never stored", async (t) => {

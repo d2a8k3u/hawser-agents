@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import type { IncomingMessage } from "node:http";
+import { readFileSync } from "node:fs";
+import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { constants } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -95,6 +96,12 @@ type Limit = { readonly signal: AbortSignal; readonly deadlineAtMs: number };
 
 type Retryable = { readonly kind: typeof RETRYABLE; readonly reason: RetryReason; readonly failure: McpResult };
 
+type Era = "unknown" | "modern" | "legacy";
+
+type EraVerdict = "modern" | "legacy" | typeof FALLBACK | undefined;
+
+type Received = { readonly status: number; readonly reply: Reply | undefined };
+
 type Transport = {
   request(
     method: string,
@@ -103,11 +110,28 @@ type Transport = {
     bearer: string | undefined,
     signal: AbortSignal,
   ): Promise<Reply>;
-  confirmModern(closed: AbortSignal): Promise<void>;
+  negotiate(stopped: AbortSignal): Promise<void>;
   close(): Promise<void>;
 };
 
 export const PROTOCOL_VERSION = "2026-07-28";
+const LEGACY_PROTOCOL_VERSION = "2025-11-25";
+export const SUPPORTED_VERSIONS = `${PROTOCOL_VERSION} or ${LEGACY_PROTOCOL_VERSION}`;
+const CLIENT_NAME = "hawser-agents";
+const PACKAGE_MANIFEST = new URL("../package.json", import.meta.url);
+const INITIALIZE = "initialize";
+const INITIALIZED = "notifications/initialized";
+const PING = "ping";
+const METHOD_NOT_FOUND = -32601;
+const METHOD_NOT_FOUND_TEXT = "Method not found";
+const MAX_REQUEST_ID_CHARS = 256;
+const MAX_SESSION_ID_CHARS = 1024;
+const SESSION_ID_CHARS = /^[\x21-\x7e]+$/;
+const SESSION_HEADER = "mcp-session-id";
+const PROTOCOL_VERSION_HEADER = "mcp-protocol-version";
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const BAD_REQUEST = 400;
+const FALLBACK = "fallback";
 const REQUEST_META: JsonObject = {
   "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
   "io.modelcontextprotocol/clientCapabilities": {},
@@ -119,7 +143,7 @@ const CANCELLED = "notifications/cancelled";
 const INVALID_PARAMS = -32602;
 const HEADER_MISMATCH = -32020;
 const MODERN_ERROR_CODES: ReadonlySet<number> = new Set([HEADER_MISMATCH, -32021, -32022]);
-const LEGACY_STATUSES: ReadonlySet<number> = new Set([400, 404, 405]);
+const OLDER_SERVER_STATUSES: ReadonlySet<number> = new Set([404, 405]);
 const FIRST_SUCCESS_STATUS = 200;
 const FIRST_STATUS_PAST_SUCCESS = 300;
 const TOOL_UNAVAILABLE = "tool_unavailable";
@@ -352,12 +376,105 @@ function isCoreRepresentable(root: unknown, maxNestingLevels: number): boolean {
   return true;
 }
 
-function requestText(id: number, method: string, params: JsonObject): string {
-  return JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, _meta: REQUEST_META } });
+function requestText(id: number, method: string, params: JsonObject, modern: boolean): string {
+  return JSON.stringify({ jsonrpc: "2.0", id, method, params: modern ? { ...params, _meta: REQUEST_META } : params });
 }
 
 function cancellationText(id: number): string {
   return JSON.stringify({ jsonrpc: "2.0", method: CANCELLED, params: { requestId: id } });
+}
+
+function notificationText(method: string): string {
+  return JSON.stringify({ jsonrpc: "2.0", method });
+}
+
+let clientVersion: string | undefined;
+
+function packageVersion(): string {
+  if (clientVersion === undefined) {
+    const manifest = JSON.parse(readFileSync(PACKAGE_MANIFEST, "utf8")) as unknown;
+    if (!isObject(manifest) || typeof manifest.version !== "string") {
+      throw new CoreDefect("the hawser-agents package.json names no version");
+    }
+    clientVersion = manifest.version;
+  }
+  return clientVersion;
+}
+
+function initializeText(id: number): string {
+  const params = {
+    protocolVersion: LEGACY_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: CLIENT_NAME, version: packageVersion() },
+  };
+  return requestText(id, INITIALIZE, params, false);
+}
+
+function requireLegacyVersion(initialized: Answer): void {
+  if ("failure" in initialized || initialized.result.protocolVersion !== LEGACY_PROTOCOL_VERSION) {
+    throw new Legacy();
+  }
+}
+
+function isRequestId(id: unknown): boolean {
+  return typeof id === "number" || (typeof id === "string" && id.length <= MAX_REQUEST_ID_CHARS);
+}
+
+export function serverRequestReply(message: unknown): JsonObject | undefined {
+  if (!isObject(message) || typeof message.method !== "string" || !isRequestId(message.id)) {
+    return undefined;
+  }
+  const { id, method } = message;
+  if (method === PING) {
+    return { jsonrpc: "2.0", id, result: {} };
+  }
+  return { jsonrpc: "2.0", id, error: { code: METHOD_NOT_FOUND, message: METHOD_NOT_FOUND_TEXT } };
+}
+
+export function isSessionId(text: string): boolean {
+  return text.length <= MAX_SESSION_ID_CHARS && SESSION_ID_CHARS.test(text);
+}
+
+function sessionIdIn(headers: IncomingHttpHeaders): string | undefined {
+  const sessionId = headers[SESSION_HEADER];
+  if (sessionId === undefined) {
+    return undefined;
+  }
+  if (typeof sessionId !== "string" || !isSessionId(sessionId)) {
+    throw new Fault(RESULT_INVALID);
+  }
+  return sessionId;
+}
+
+function legacyHeaders(sessionId: string | undefined): Readonly<Record<string, string>> {
+  const versioned = { [PROTOCOL_VERSION_HEADER]: LEGACY_PROTOCOL_VERSION };
+  return sessionId === undefined ? versioned : { ...versioned, [SESSION_HEADER]: sessionId };
+}
+
+function isSuccess(status: number): boolean {
+  return status >= FIRST_SUCCESS_STATUS && status < FIRST_STATUS_PAST_SUCCESS;
+}
+
+function isModernError(message: JsonObject): boolean {
+  const error = message.error;
+  return isObject(error) && typeof error.code === "number" && MODERN_ERROR_CODES.has(error.code);
+}
+
+function eraVerdict({ status, reply }: Received): EraVerdict {
+  if (reply !== undefined && (isSuccess(status) || isModernError(reply.message))) {
+    return "modern";
+  }
+  if (status === BAD_REQUEST) {
+    return FALLBACK;
+  }
+  return OLDER_SERVER_STATUSES.has(status) ? "legacy" : undefined;
+}
+
+function replyOf({ status, reply }: Received): Reply {
+  if (reply === undefined) {
+    throw new Fault(isSuccess(status) ? RESULT_INVALID : SERVER_UNAVAILABLE);
+  }
+  return reply;
 }
 
 function parsedJson(payload: Buffer): unknown {
@@ -372,7 +489,10 @@ function parsedJson(payload: Buffer): unknown {
 }
 
 function responseIn(payload: Buffer): JsonObject | undefined {
-  const message = parsedJson(payload);
+  return responseOf(parsedJson(payload));
+}
+
+function responseOf(message: unknown): JsonObject | undefined {
   const isResponse = isObject(message) && ("result" in message || "error" in message);
   return isResponse && isCoreRepresentable(message, MAX_REPLY_NESTING) ? message : undefined;
 }
@@ -619,9 +739,9 @@ function answersPost(message: JsonObject, id: number): boolean {
   return message.id === id || ((message.id ?? undefined) === undefined && "error" in message);
 }
 
-async function httpReply(response: IncomingMessage, id: number, signal: AbortSignal): Promise<Reply> {
+async function received(response: IncomingMessage, id: number, signal: AbortSignal): Promise<Received> {
   const status = response.statusCode ?? 0;
-  const succeeded = status >= FIRST_SUCCESS_STATUS && status < FIRST_STATUS_PAST_SUCCESS;
+  const succeeded = isSuccess(status);
   if (succeeded && isContentEncoded(response.headers["content-encoding"])) {
     throw new Fault(RESULT_INVALID);
   }
@@ -630,26 +750,29 @@ async function httpReply(response: IncomingMessage, id: number, signal: AbortSig
     for await (const payload of eventStreamData(response, signal)) {
       const message = responseIn(payload);
       if (message?.id === id) {
-        return { message, size: payload.byteLength };
+        return { status, reply: { message, size: payload.byteLength } };
       }
     }
     throw new Fault(SERVER_UNAVAILABLE);
   }
   const body = await receivedBody(response, signal);
   const message = responseIn(body);
-  if (message !== undefined && answersPost(message, id)) {
-    return { message, size: body.byteLength };
-  }
-  if (LEGACY_STATUSES.has(status)) {
-    throw new Legacy();
-  }
-  throw new Fault(succeeded ? RESULT_INVALID : SERVER_UNAVAILABLE);
+  const answers = message !== undefined && answersPost(message, id);
+  return { status, reply: answers ? { message, size: body.byteLength } : undefined };
 }
+
+const MODERN_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  [PROTOCOL_VERSION_HEADER]: PROTOCOL_VERSION,
+});
 
 export class HttpTransport implements Transport {
   readonly #url: URL;
   readonly #pool: HttpPool;
   readonly #connectTimeoutMs: number;
+  readonly #closed = new AbortController();
+  #era: Era = "unknown";
+  #sessionId: string | undefined;
+  #opening: Promise<void> | undefined;
   #nextId = 1;
 
   constructor(server: McpHttp) {
@@ -666,36 +789,106 @@ export class HttpTransport implements Transport {
     signal: AbortSignal,
   ): Promise<Reply> {
     signal.throwIfAborted();
+    const era = this.#era;
+    const modern = era !== "legacy";
+    const id = this.#takenId();
+    const routeHeaders = modern ? headers : NO_HEADERS;
+    const eraHeaders = modern ? MODERN_HEADERS : legacyHeaders(this.#sessionId);
+    const response = await this.#posted(requestText(id, method, params, modern), routeHeaders, eraHeaders, bearer, signal);
+    const answered = await this.#receivedFrom(response, id, signal);
+    if (era === "unknown") {
+      await this.#decided(eraVerdict(answered), bearer, signal);
+    }
+    return replyOf(answered);
+  }
+
+  async negotiate(): Promise<void> {}
+
+  async close(): Promise<void> {
+    this.#closed.abort(new Fault(SERVER_UNAVAILABLE));
+    this.#pool.close();
+  }
+
+  #takenId(): number {
     const id = this.#nextId;
     this.#nextId += 1;
-    const response = await this.#posted(requestText(id, method, params), headers, bearer, signal);
+    return id;
+  }
+
+  async #receivedFrom(response: IncomingMessage, id: number, signal: AbortSignal): Promise<Received> {
     try {
-      return await httpReply(response, id, signal);
+      return await received(response, id, signal);
     } finally {
       response.destroy();
     }
   }
 
-  async confirmModern(): Promise<void> {}
+  async #decided(verdict: EraVerdict, bearer: string | undefined, signal: AbortSignal): Promise<void> {
+    if (verdict === "modern" && this.#era === "unknown") {
+      this.#era = "modern";
+    } else if (verdict === "legacy") {
+      throw new Legacy();
+    } else if (verdict === FALLBACK) {
+      await this.#legacyOpened(bearer, signal);
+      throw new Unsent();
+    }
+  }
 
-  async close(): Promise<void> {
-    this.#pool.close();
+  #legacyOpened(bearer: string | undefined, signal: AbortSignal): Promise<void> {
+    if (this.#era === "legacy") {
+      return Promise.resolve();
+    }
+    this.#opening ??= this.#sessionOpened(bearer).finally(() => {
+      this.#opening = undefined;
+    });
+    return untilAborted(this.#opening, signal);
+  }
+
+  async #sessionOpened(bearer: string | undefined): Promise<void> {
+    const expiry = new Fault(SERVER_UNAVAILABLE);
+    this.#sessionId = await within(HANDSHAKE_TIMEOUT_MS, this.#closed.signal, expiry, async ({ signal }) => {
+      const sessionId = await this.#initialized(bearer, signal);
+      await this.#notified(INITIALIZED, legacyHeaders(sessionId), bearer, signal);
+      return sessionId;
+    });
+    this.#era = "legacy";
+  }
+
+  async #initialized(bearer: string | undefined, signal: AbortSignal): Promise<string | undefined> {
+    const id = this.#takenId();
+    const response = await this.#posted(initializeText(id), NO_HEADERS, NO_HEADERS, bearer, signal);
+    requireLegacyVersion(answer(replyOf(await this.#receivedFrom(response, id, signal))));
+    return sessionIdIn(response.headers);
+  }
+
+  async #notified(
+    method: string,
+    eraHeaders: Readonly<Record<string, string>>,
+    bearer: string | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const response = await this.#posted(notificationText(method), NO_HEADERS, eraHeaders, bearer, signal);
+    response.destroy();
+    if (!isSuccess(response.statusCode ?? 0)) {
+      throw new Fault(SERVER_UNAVAILABLE);
+    }
   }
 
   async #posted(
     body: string,
-    headers: Readonly<Record<string, string>>,
+    routeHeaders: Readonly<Record<string, string>>,
+    eraHeaders: Readonly<Record<string, string>>,
     bearer: string | undefined,
     signal: AbortSignal,
   ): Promise<IncomingMessage> {
     try {
       return await this.#pool.post(this.#url, {
         headers: {
-          ...headers,
+          ...routeHeaders,
           "content-type": "application/json",
           accept: ACCEPTED_MEDIA_TYPES,
           ...UNENCODED_REPLY_HEADERS,
-          "mcp-protocol-version": PROTOCOL_VERSION,
+          ...eraHeaders,
           ...(bearer === undefined ? {} : { authorization: bearerAuthorization(bearer) }),
         },
         body,
@@ -848,6 +1041,10 @@ export class Child {
     return exitStatus(await this.#exited);
   }
 
+  notify(notification: string): void {
+    this.#write(notification);
+  }
+
   #write(line: string): void {
     if (this.#spawned.stdin.writable) {
       this.#spawned.stdin.write(`${line}\n`);
@@ -855,7 +1052,13 @@ export class Child {
   }
 
   #deliver(line: Buffer): void {
-    const message = responseIn(line);
+    const parsed = parsedJson(line);
+    const serverRequestAnswer = serverRequestReply(parsed);
+    if (serverRequestAnswer !== undefined) {
+      this.#write(JSON.stringify(serverRequestAnswer));
+      return;
+    }
+    const message = responseOf(parsed);
     const deliver = typeof message?.id === "number" ? this.#waiting.get(message.id) : undefined;
     if (message === undefined || deliver === undefined) {
       return;
@@ -891,7 +1094,9 @@ export class StdioTransport implements Transport {
   #backoffS = 0;
   #respawnAtMs = 0;
   #unreportedExit: number | undefined;
-  #confirmedModern = false;
+  #era: Era = "unknown";
+  #negotiating: Promise<void> | undefined;
+  #initializedChild: Child | undefined;
   #nextId = 1;
 
   constructor(server: McpStdio, closed: AbortSignal) {
@@ -908,34 +1113,84 @@ export class StdioTransport implements Transport {
   ): Promise<Reply> {
     signal.throwIfAborted();
     const child = await this.#liveChild(signal);
-    const id = this.#nextId;
-    this.#nextId += 1;
-    return child.exchange(id, requestText(id, method, params), signal);
+    const id = this.#takenId();
+    return child.exchange(id, requestText(id, method, params, this.#era !== "legacy"), signal);
   }
 
-  async confirmModern(closed: AbortSignal): Promise<void> {
-    if (this.#confirmedModern) {
+  negotiate(stopped: AbortSignal): Promise<void> {
+    if (this.#era !== "unknown") {
+      return Promise.resolve();
+    }
+    this.#negotiating ??= this.#negotiated().finally(() => {
+      this.#negotiating = undefined;
+    });
+    return untilAborted(this.#negotiating, stopped);
+  }
+
+  async close(): Promise<void> {
+    await Promise.allSettled([this.#reviving, this.#negotiating]);
+    const child = this.#child;
+    this.#child = undefined;
+    await child?.retired();
+  }
+
+  #takenId(): number {
+    const id = this.#nextId;
+    this.#nextId += 1;
+    return id;
+  }
+
+  async #negotiated(): Promise<void> {
+    this.#era = await this.#probedEra();
+    if (this.#era !== "legacy") {
       return;
     }
-    const reply = await within(LISTING_TIMEOUT_MS, closed, new Legacy(), ({ signal }) =>
-      this.request(DISCOVER, {}, NO_HEADERS, undefined, signal),
-    );
+    const child = await this.#liveChild(this.#closed);
+    if (child !== this.#initializedChild) {
+      await this.#initialize(child);
+    }
+  }
+
+  async #probedEra(): Promise<Era> {
+    let reply: Reply;
+    try {
+      reply = await within(LISTING_TIMEOUT_MS, this.#closed, new Legacy(), ({ signal }) =>
+        this.request(DISCOVER, {}, NO_HEADERS, undefined, signal),
+      );
+    } catch (error) {
+      if (error instanceof Legacy) {
+        return "legacy";
+      }
+      throw error;
+    }
     const discovered = answer(reply);
     if ("failure" in discovered) {
-      throw MODERN_ERROR_CODES.has(discovered.failure.code) ? new Fault(SERVER_UNAVAILABLE) : new Legacy();
+      if (MODERN_ERROR_CODES.has(discovered.failure.code)) {
+        throw new Fault(SERVER_UNAVAILABLE);
+      }
+      return "legacy";
     }
     const supported = discovered.result.supportedVersions;
     if (!Array.isArray(supported) || !supported.includes(PROTOCOL_VERSION)) {
       throw new Fault(SERVER_UNAVAILABLE);
     }
-    this.#confirmedModern = true;
+    return "modern";
   }
 
-  async close(): Promise<void> {
-    await Promise.allSettled([this.#reviving]);
-    const child = this.#child;
-    this.#child = undefined;
-    await child?.retired();
+  async #initialize(child: Child): Promise<void> {
+    const id = this.#takenId();
+    const request = initializeText(id);
+    try {
+      const reply = await within(HANDSHAKE_TIMEOUT_MS, this.#closed, new Fault(SERVER_UNAVAILABLE), ({ signal }) =>
+        child.exchange(id, request, signal),
+      );
+      requireLegacyVersion(answer(reply));
+    } catch (error) {
+      await this.#bury(child);
+      throw error;
+    }
+    child.notify(notificationText(INITIALIZED));
+    this.#initializedChild = child;
   }
 
   #liveChild(signal: AbortSignal): Promise<Child> {
@@ -959,9 +1214,13 @@ export class StdioTransport implements Transport {
       });
     }
     this.#closed.throwIfAborted();
-    this.#child = new Child(await spawned(this.#server));
+    const child = new Child(await spawned(this.#server));
     this.#reportRestart();
-    return this.#child;
+    if (this.#era === "legacy") {
+      await this.#initialize(child);
+    }
+    this.#child = child;
+    return child;
   }
 
   async #bury(exited: Child): Promise<void> {
@@ -1115,7 +1374,7 @@ class Connection {
       return await this.#relisted(bearer, this.#closed.signal);
     } catch (error) {
       if (error instanceof Legacy) {
-        throw new McpLegacyServer(this.#server.name, PROTOCOL_VERSION);
+        throw new McpLegacyServer(this.#server.name, SUPPORTED_VERSIONS);
       }
       if (error instanceof Fault) {
         throw new McpServerUnavailable(this.#server.name, { cause: error });
@@ -1282,7 +1541,7 @@ class Connection {
   }
 
   async #fetchedListing(bearer: string | undefined, stopped: AbortSignal): Promise<Listing> {
-    await this.#transport.confirmModern(stopped);
+    await this.#transport.negotiate(stopped);
     let tools: readonly unknown[] = [];
     let shortestTtlMs = Infinity;
     let cursor: string | undefined;

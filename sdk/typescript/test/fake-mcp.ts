@@ -30,7 +30,10 @@ export type Fault =
   | "lone_surrogate_text"
   | "lone_surrogate_error_text"
   | "lone_surrogate_key"
-  | "echo_authorization";
+  | "echo_authorization"
+  | "bad_request";
+
+export type Rejection = { readonly status: number; readonly body: "empty" | "text" | number };
 
 export type Script = {
   tools: Message[];
@@ -38,6 +41,13 @@ export type Script = {
   readonly dropFirstListing?: boolean;
   readonly delayMs?: number;
   readonly legacy?: boolean;
+  readonly legacyVersion?: string;
+  readonly initializeFault?: "error" | "hang";
+  readonly ignoreDiscover?: boolean;
+  readonly rejection?: Rejection;
+  readonly stateless?: boolean;
+  readonly sessionId?: string;
+  readonly serverRequests?: readonly Message[];
   readonly ttlMs?: number;
   readonly pageSize?: number;
   readonly sse?: boolean;
@@ -49,6 +59,9 @@ export type FakeRecord = {
   readonly id?: unknown;
   readonly method?: unknown;
   readonly params?: Message;
+  readonly meta?: unknown;
+  readonly result?: unknown;
+  readonly error?: unknown;
   readonly headers?: IncomingHttpHeaders;
   readonly event?: "started" | "closed";
   readonly pid?: number;
@@ -63,7 +76,13 @@ const META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
 const TOOLS_CALL = "tools/call";
 const TOOLS_LIST = "tools/list";
 const DISCOVER = "server/discover";
+const INITIALIZE = "initialize";
+const INITIALIZED = "notifications/initialized";
+export const LEGACY_PROTOCOL_VERSION = "2025-11-25";
+export const SESSION_ID = "fake-session-7d2e";
+const LEGACY_REJECTION: Rejection = { status: 400, body: -32000 };
 const METHOD_NOT_FOUND = -32601;
+const INTERNAL_ERROR = -32603;
 const INVALID_PARAMS = -32602;
 const HEADER_MISMATCH = -32020;
 const UNSUPPORTED_VERSION = -32022;
@@ -170,32 +189,72 @@ function called(script: Script, id: unknown, params: Message, isFirstArrival: bo
       return { reply: resultOf(id, { content: [], structuredContent: { score: 0 } }), fault };
     case "echo_authorization":
       return { reply: textResult(id, authorization) };
+    case "bad_request":
+      return { reply: undefined, fault };
     default:
       return { reply: textResult(id, script.texts?.[String(name)] ?? JSON.stringify(params.arguments ?? {})) };
   }
 }
 
+function initializeAnswer(script: Script, id: unknown, version: string): Answer {
+  if (script.initializeFault === "hang") {
+    return { reply: undefined, fault: "hang" };
+  }
+  if (script.initializeFault === "error") {
+    return { reply: errorOf(id, INTERNAL_ERROR, "Initialization failed") };
+  }
+  const result = { protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } };
+  return { reply: { jsonrpc: "2.0", id, result } };
+}
+
+function lifecycleAnswer(
+  script: Script,
+  message: Message,
+  version: string,
+  isFirstArrival: boolean,
+  authorization: string,
+): Answer {
+  const { id, method } = message;
+  if (method === DISCOVER) {
+    return { reply: script.ignoreDiscover === true ? undefined : errorOf(id, METHOD_NOT_FOUND, "Method not found") };
+  }
+  if (method === INITIALIZE) {
+    return initializeAnswer(script, id, version);
+  }
+  return toolsAnswer(script, message, isFirstArrival, authorization);
+}
+
 function answer(script: Script, message: Message, isFirstArrival: boolean, authorization = ""): Answer {
-  if (!("id" in message)) {
+  if (!("id" in message) || typeof message.method !== "string") {
     return { reply: undefined };
   }
   const { id, method, params } = message;
   if (script.legacy === true) {
     return { reply: errorOf(id, METHOD_NOT_FOUND, "Method not found") };
   }
+  if (script.legacyVersion !== undefined) {
+    return lifecycleAnswer(script, message, script.legacyVersion, isFirstArrival, authorization);
+  }
   if (!isMessage(params) || !speaksCurrentProtocol(params._meta)) {
     return { reply: errorOf(id, UNSUPPORTED_VERSION, "Unsupported protocol version") };
   }
+  if (method === DISCOVER) {
+    return {
+      reply: resultOf(id, {
+        supportedVersions: [PROTOCOL_VERSION],
+        capabilities: { tools: {} },
+        ttlMs: script.ttlMs ?? 0,
+        cacheScope: "public",
+      }),
+    };
+  }
+  return toolsAnswer(script, message, isFirstArrival, authorization);
+}
+
+function toolsAnswer(script: Script, message: Message, isFirstArrival: boolean, authorization: string): Answer {
+  const { id, method } = message;
+  const params = isMessage(message.params) ? message.params : {};
   switch (method) {
-    case DISCOVER:
-      return {
-        reply: resultOf(id, {
-          supportedVersions: [PROTOCOL_VERSION],
-          capabilities: { tools: {} },
-          ttlMs: script.ttlMs ?? 0,
-          cacheScope: "public",
-        }),
-      };
     case TOOLS_LIST:
       if (script.dropFirstListing === true && isFirstArrival) {
         return { reply: undefined, fault: "drop_once" };
@@ -209,8 +268,15 @@ function answer(script: Script, message: Message, isFirstArrival: boolean, autho
 }
 
 function recorded(message: Message): FakeRecord {
-  const { _meta: _protocolMeta, ...visible } = isMessage(message.params) ? message.params : {};
-  return { id: message.id, method: message.method, params: visible };
+  const { _meta: meta, ...visible } = isMessage(message.params) ? message.params : {};
+  return {
+    id: message.id,
+    method: message.method,
+    params: visible,
+    ...(meta === undefined ? {} : { meta }),
+    ...("result" in message ? { result: message.result } : {}),
+    ...("error" in message ? { error: message.error } : {}),
+  };
 }
 
 function firstArrivals(earlier: readonly FakeRecord[]): (arrived: FakeRecord) => boolean {
@@ -241,13 +307,36 @@ async function readBody(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function send(response: ServerResponse, status: number, contentType: string, payload: string): void {
-  response.writeHead(status, { "content-type": contentType, "content-length": Buffer.byteLength(payload) });
+function send(
+  response: ServerResponse,
+  status: number,
+  contentType: string,
+  payload: string,
+  headers: Readonly<Record<string, string>> = {},
+): void {
+  response.writeHead(status, {
+    ...headers,
+    "content-type": contentType,
+    "content-length": Buffer.byteLength(payload),
+  });
   response.end(payload);
 }
 
-function sendJson(response: ServerResponse, status: number, message: Message): void {
-  send(response, status, "application/json", JSON.stringify(message));
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  message: Message,
+  headers: Readonly<Record<string, string>> = {},
+): void {
+  send(response, status, "application/json", JSON.stringify(message), headers);
+}
+
+function sendRejection(response: ServerResponse, { status, body }: Rejection): void {
+  if (typeof body === "number") {
+    sendJson(response, status, errorOf(null, body, "Bad Request"));
+  } else {
+    send(response, status, "text/plain", body === "text" ? "Bad Request" : "");
+  }
 }
 
 function sendGzipped(response: ServerResponse, message: Message): void {
@@ -353,11 +442,26 @@ export class FakeMcpHttp {
       response.end();
       return;
     }
-    if (headers["mcp-protocol-version"] !== PROTOCOL_VERSION || headers["mcp-method"] !== message.method) {
-      sendJson(response, 400, errorOf(message.id, HEADER_MISMATCH, "Header mismatch"));
+    const rejection =
+      this.script.rejection ?? (this.script.legacyVersion === undefined ? undefined : LEGACY_REJECTION);
+    if (rejection !== undefined && headers["mcp-protocol-version"] === PROTOCOL_VERSION) {
+      sendRejection(response, rejection);
+      return;
+    }
+    if (this.script.legacyVersion === undefined) {
+      if (headers["mcp-protocol-version"] !== PROTOCOL_VERSION || headers["mcp-method"] !== message.method) {
+        sendJson(response, 400, errorOf(message.id, HEADER_MISMATCH, "Header mismatch"));
+        return;
+      }
+    } else if (!this.#inSession(message, headers, this.script.legacyVersion)) {
+      send(response, 400, "text/plain", "Bad Request: no valid session");
       return;
     }
     const answered = answer(this.script, message, this.#isFirstArrival(arrived), headers.authorization ?? "");
+    if (message.method === INITIALIZE && answered.reply !== undefined) {
+      sendJson(response, 200, answered.reply, this.script.stateless === true ? {} : { "mcp-session-id": this.#sessionId });
+      return;
+    }
     if (message.method !== TOOLS_CALL) {
       await this.#reply(response, answered);
       return;
@@ -371,7 +475,23 @@ export class FakeMcpHttp {
     }
   }
 
+  get #sessionId(): string {
+    return this.script.sessionId ?? SESSION_ID;
+  }
+
+  #inSession(message: Message, headers: IncomingHttpHeaders, version: string): boolean {
+    if (message.method === INITIALIZE) {
+      return true;
+    }
+    const session = this.script.stateless === true ? undefined : this.#sessionId;
+    return headers["mcp-protocol-version"] === version && headers["mcp-session-id"] === session;
+  }
+
   async #reply(response: ServerResponse, answered: Answer): Promise<void> {
+    if (answered.fault === "bad_request") {
+      send(response, 400, "text/plain", "");
+      return;
+    }
     if (HTTP_DROPS.has(answered.fault)) {
       response.destroy();
       return;
@@ -418,6 +538,11 @@ async function serveStdio(script: Script, logPath: string): Promise<void> {
     const message = JSON.parse(line) as Message;
     const arrived = recorded(message);
     record(arrived);
+    if (message.method === INITIALIZED) {
+      for (const request of script.serverRequests ?? []) {
+        process.stdout.write(`${JSON.stringify(request)}\n`);
+      }
+    }
     void serve(message, arrived);
   }
 }
