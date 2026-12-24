@@ -1,8 +1,9 @@
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from dataclasses import dataclass
 
 from opentelemetry import trace
@@ -21,7 +22,15 @@ from hawser_agents.run.tree import AgentWiring, Tree, TreeAgent, Wiring
 from hawser_agents.runs import TreeRuns
 from hawser_agents.stores import InMemoryStore
 from hawser_agents.stores.contract import DEFAULT_TENANT, Store
-from hawser_agents.stream import Done, StreamBuffer, StreamEvent
+from hawser_agents.stream import (
+    BufferedEvent,
+    DocStream,
+    Done,
+    RunEvent,
+    StreamBuffer,
+    StreamEvent,
+    run_events_of,
+)
 from hawser_agents.tools import Tool
 from hawser_agents.tracing import TRACER_NAME, AgentTracing
 
@@ -263,8 +272,32 @@ class Agent(TreeRuns):
         memory_namespace: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         request = start_request(input, run_id, memory_namespace)
-        events = StreamBuffer(STREAM_QUEUE_EVENTS)
-        producer = asyncio.create_task(self._produce(events, request, tenant))
+        buffer = StreamBuffer(STREAM_QUEUE_EVENTS)
+        async with aclosing(self._produce(buffer, request, tenant)) as events:
+            async for event in events:
+                yield event
+
+    async def stream_events(
+        self,
+        input: str,
+        *,
+        run_id: str | None = None,
+        tenant: str | None = None,
+        memory_namespace: str | None = None,
+    ) -> AsyncIterator[RunEvent]:
+        request = start_request(input, run_id, memory_namespace)
+        buffer = StreamBuffer(STREAM_QUEUE_EVENTS, project=run_events_of)
+        async with aclosing(self._produce(buffer, request, tenant)) as events:
+            async for event in events:
+                yield event
+
+    async def _produce(
+        self,
+        events: StreamBuffer[BufferedEvent],
+        request: StartRequest,
+        tenant: str | None,
+    ) -> AsyncGenerator[BufferedEvent, None]:
+        producer = asyncio.create_task(self._run_into(events, request, tenant))
         try:
             while True:
                 event = await events.get()
@@ -278,8 +311,11 @@ class Agent(TreeRuns):
             producer.cancel()
             await asyncio.wait({producer})
 
-    async def _produce(
-        self, events: StreamBuffer, request: StartRequest, tenant: str | None
+    async def _run_into(
+        self,
+        events: StreamBuffer[BufferedEvent],
+        request: StartRequest,
+        tenant: str | None,
     ) -> None:
         try:
             result = await self._start(request, tenant, stream=events)
@@ -292,7 +328,7 @@ class Agent(TreeRuns):
         self,
         request: StartRequest,
         tenant: str | None,
-        stream: StreamBuffer | None,
+        stream: DocStream | None,
     ) -> RunResult:
         reached = reached_agents([self])
         if tenant is None and holds_memory(reached):

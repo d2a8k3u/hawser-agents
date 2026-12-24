@@ -40,6 +40,7 @@ COMPLETED = "completed"
 STOPPED = "stopped"
 SUSPENDED = "suspended"
 TERMINAL_STATUSES = (COMPLETED, STOPPED, SUSPENDED)
+TEXT_DELTA_ITEM = "text_delta"
 ENTRIES_WITH_REASON = ("run_stopped", "run_suspended")
 CONTINUE: dict[str, object] = {"type": "continue"}
 JOURNAL_VERSION_1 = 1
@@ -1624,13 +1625,24 @@ def parse_output(doc: str) -> tuple[list[str], Output]:
         for effect in _array(_required(ok, "effects", "doc.ok"), "doc.ok.effects")
     ]
     status = _string(ok.get("status"), "doc.ok.status")
-    delta = ok.get("delta")
+    stream = ok.get("stream")
     result = ok.get("result")
     return entries, Output(
         effects=effects,
         status=status,
-        delta=None if delta is None else _string(delta, "doc.ok.delta"),
+        delta=None if stream is None else _stream_text(stream),
         result=None if result is None else _object(result, "doc.ok.result"),
+    )
+
+
+def _stream_text(value: object) -> str:
+    items = [
+        _object(item, "doc.ok.stream[]") for item in _array(value, "doc.ok.stream")
+    ]
+    return "".join(
+        _string(item.get("text"), "doc.ok.stream[].text")
+        for item in items
+        if _string(item.get("type"), "doc.ok.stream[].type") == TEXT_DELTA_ITEM
     )
 
 

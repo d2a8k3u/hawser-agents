@@ -25,7 +25,7 @@ from hawser_agents.run.tree import (
     TreeWorkflow,
     tree_session,
 )
-from hawser_agents.stream import StreamBuffer
+from hawser_agents.stream import DocStream
 from hawser_agents.tracing import RunTracing
 
 COMPOSITION_KEYS = ("as_tools", "handoffs", "memory", "max_children", "max_hops")
@@ -51,7 +51,7 @@ async def start_run(
     tracing: RunTracing,
     request: StartRequest,
     tenant: str,
-    stream: StreamBuffer | None = None,
+    stream: DocStream | None = None,
 ) -> RunResult:
     started = await _started(tree, request, tenant, streamed=stream is not None)
     doc = started.doc

@@ -55,7 +55,7 @@ from hawser_agents.run.rejections import rejects_actor
 from hawser_agents.run.store_calls import StoreCalls
 from hawser_agents.run.tool_effect import call_code_tool
 from hawser_agents.run.tree import Wiring
-from hawser_agents.stream import StreamBuffer, doc_stream_events
+from hawser_agents.stream import DocStream
 from hawser_agents.tracing import RUN_FAILURES, RunTracing
 
 
@@ -111,7 +111,7 @@ class RunLoop:
         journal_version: int,
         bearers: Bearers,
         children: ChildRuns | None,
-        stream: StreamBuffer | None = None,
+        stream: DocStream | None = None,
     ) -> None:
         self._wiring = wiring
         self._stream = stream
@@ -250,8 +250,7 @@ class RunLoop:
     async def _emit(self, doc: Doc) -> None:
         if self._stream is None:
             return
-        for event in doc_stream_events(doc.delta, doc.events):
-            await self._stream.put(event)
+        await self._stream.put_doc(doc)
 
     async def _append(self, doc: Doc) -> None:
         if not doc.entries:

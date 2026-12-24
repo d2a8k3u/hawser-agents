@@ -74,7 +74,20 @@ from hawser_agents.stores.contract import (
     RunSummary,
 )
 from hawser_agents.stores.encryption import JournalEncryption
-from hawser_agents.stream import Done, Restart, StepEnd, StreamEvent, TextDelta
+from hawser_agents.stream import (
+    ChildStreamEvent,
+    Done,
+    Restart,
+    RunEvent,
+    StepEnd,
+    StreamEvent,
+)
+from hawser_agents.stream_items import (
+    TextDelta,
+    ToolCallDelta,
+    ToolCallEnd,
+    ToolCallStart,
+)
 from hawser_agents.tools import Tool, ToolContext, tool
 from hawser_agents.workflow import (
     Case,
@@ -102,6 +115,7 @@ __all__ = [
     "Case",
     "ChildApproval",
     "ChildRun",
+    "ChildStreamEvent",
     "Clock",
     "CoreDefect",
     "Done",
@@ -149,6 +163,7 @@ __all__ = [
     "Retry",
     "Rule",
     "RunConflict",
+    "RunEvent",
     "RunNotDeletable",
     "RunNotFound",
     "RunPage",
@@ -168,6 +183,9 @@ __all__ = [
     "TenantRunCap",
     "TextDelta",
     "Tool",
+    "ToolCallDelta",
+    "ToolCallEnd",
+    "ToolCallStart",
     "ToolContext",
     "Usage",
     "Workflow",

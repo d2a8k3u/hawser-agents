@@ -45,7 +45,7 @@ from hawser_agents.run.tree import (
     Wiring,
 )
 from hawser_agents.stores.contract import Journal, Parent
-from hawser_agents.stream import StreamBuffer
+from hawser_agents.stream import DocStream
 from hawser_agents.tracing import RUN_FAILURES, RunTracing
 
 NO_BEARERS: Bearers = {}
@@ -95,7 +95,7 @@ def new_loop(
     bearers: Bearers,
     context: TreeContext | None,
     entries: Sequence[str],
-    stream: StreamBuffer | None = None,
+    stream: DocStream | None = None,
 ) -> RunLoop:
     children = (
         None
