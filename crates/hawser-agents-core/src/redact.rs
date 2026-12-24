@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -12,6 +13,7 @@ use crate::protocol::{
     ToolSpec, check_actor,
 };
 use crate::run::State;
+use crate::secret_forms::{Form, NamedText, SecretForms, derive};
 
 const WORD_BITS: usize = u64::BITS as usize;
 const BYTE_VALUES: usize = 1 << u8::BITS;
@@ -24,7 +26,7 @@ const WILDCARD: &str = "*";
 const PAST_THE_END: &str = "-";
 const ESCAPE_INTRODUCER: char = '\\';
 const SHORT_ESCAPE_LEN: usize = 2;
-const UNICODE_ESCAPE_PREFIX: &[u8] = b"\\u";
+pub(crate) const UNICODE_ESCAPE_PREFIX: &[u8] = b"\\u";
 const UNICODE_ESCAPE_LEN: usize = 6;
 const HEX_RADIX: u32 = 16;
 const HEX_DIGIT_BITS: u32 = 4;
@@ -40,11 +42,11 @@ struct Matcher {
     patterns: Vec<Pattern>,
     first_pairs: Vec<u64>,
     first_bytes: [u64; BYTE_WORDS],
+    named_text: Arc<NamedText>,
 }
 
 struct Pattern {
-    value: String,
-    name: String,
+    form: Form,
     longest_shorter_prefix: Option<usize>,
 }
 
@@ -61,12 +63,15 @@ struct Rewritten<'t> {
 
 impl Secrets {
     pub fn new(named_values: Vec<(String, String)>) -> Secrets {
-        let in_json = named_values
-            .iter()
-            .any(|(_, value)| value.bytes().any(is_json_escaped))
-            .then(|| in_json_matcher(&named_values));
+        let SecretForms {
+            named_text,
+            decoded,
+            in_json,
+        } = derive(named_values);
+        let named_text = Arc::new(named_text);
+        let in_json = (!in_json.is_empty()).then(|| Matcher::new(Arc::clone(&named_text), in_json));
         Secrets {
-            decoded: Matcher::new(named_values),
+            decoded: Matcher::new(named_text, decoded),
             in_json,
         }
     }
@@ -85,58 +90,63 @@ impl Secrets {
     }
 }
 
-fn is_json_escaped(byte: u8) -> bool {
+pub(crate) fn is_json_escaped(byte: u8) -> bool {
     byte == b'"' || byte == b'\\' || byte < JSON_ESCAPED_BELOW
 }
 
-fn in_json_matcher(named_values: &[(String, String)]) -> Matcher {
-    let unnamed_encoded = named_values
-        .iter()
-        .map(|(_, value)| (String::new(), json_string_body(value)));
-    let named_unescaped = named_values
-        .iter()
-        .filter(|(_, value)| value.bytes().any(is_json_escaped))
-        .cloned();
-    Matcher::new(unnamed_encoded.chain(named_unescaped).collect())
-}
-
-fn json_string_body(text: &str) -> String {
+pub(crate) fn json_string_body(text: &str) -> String {
     let quoted = canonical::string(text);
     let quoted = quoted.as_str();
     quoted[1..quoted.len() - 1].to_owned()
 }
 
 impl Matcher {
-    fn new(mut named_values: Vec<(String, String)>) -> Matcher {
-        named_values.retain(|(_, value)| !value.is_empty());
-        named_values.sort_unstable_by(|(left_name, left), (right_name, right)| {
-            left.cmp(right).then_with(|| left_name.cmp(right_name))
-        });
-        named_values.dedup_by(|(_, later), (_, kept)| later == kept);
-        if named_values.is_empty() {
+    fn new(named_text: Arc<NamedText>, mut forms: Vec<Form>) -> Matcher {
+        if forms.is_empty() {
             return Matcher::default();
         }
+        let NamedText { names, text } = &*named_text;
+        let value = |form: &Form| &text[form.range.clone()];
+        let name = |form: &Form| form.name.map(|secret| &names[secret]);
+        forms.sort_by(|left, right| {
+            value(left)
+                .cmp(value(right))
+                .then_with(|| name(left).cmp(&name(right)))
+        });
+        forms.dedup_by(|later, kept| value(later) == value(kept));
         let mut matcher = Matcher {
-            patterns: Vec::with_capacity(named_values.len()),
+            patterns: Vec::with_capacity(forms.len()),
             first_pairs: vec![0; PAIR_WORDS],
             first_bytes: [0; BYTE_WORDS],
+            named_text,
         };
-        for (name, value) in named_values {
-            matcher.add(name, value);
+        for form in forms {
+            matcher.add(form);
         }
         matcher
     }
 
-    fn add(&mut self, name: String, value: String) {
+    fn value(&self, pattern: &Pattern) -> &[u8] {
+        &self.named_text.text[pattern.form.range.clone()]
+    }
+
+    fn name(&self, pattern: &Pattern) -> &str {
+        pattern
+            .form
+            .name
+            .map_or("", |secret| &self.named_text.names[secret])
+    }
+
+    fn add(&mut self, form: Form) {
+        let bytes = &self.named_text.text[form.range.clone()];
         let mut shorter = self.patterns.len().checked_sub(1);
         while let Some(index) = shorter {
             let earlier = &self.patterns[index];
-            if value.starts_with(&earlier.value) {
+            if bytes.starts_with(self.value(earlier)) {
                 break;
             }
             shorter = earlier.longest_shorter_prefix;
         }
-        let bytes = value.as_bytes();
         let first = bytes[0];
         set_bit(&mut self.first_bytes, usize::from(first));
         match bytes.get(1) {
@@ -145,8 +155,7 @@ impl Matcher {
                 .for_each(|second| set_bit(&mut self.first_pairs, pair_index(first, second))),
         }
         self.patterns.push(Pattern {
-            value,
-            name,
+            form,
             longest_shorter_prefix: shorter,
         });
     }
@@ -167,7 +176,7 @@ impl Matcher {
             let rest = &bytes[start..];
             let after = self
                 .patterns
-                .partition_point(|pattern| pattern.value.as_bytes() <= rest);
+                .partition_point(|pattern| self.value(pattern) <= rest);
             if tail == Tail::Open && self.may_grow_into_pattern(after, rest) {
                 consumed = start;
                 break;
@@ -176,9 +185,9 @@ impl Matcher {
                 Some(pattern) => {
                     output.push_str(&text[copied..start]);
                     output.push_str(PLACEHOLDER_OPEN);
-                    output.push_str(&pattern.name);
+                    output.push_str(self.name(pattern));
                     output.push(PLACEHOLDER_CLOSE);
-                    from = start + pattern.value.len();
+                    from = start + pattern.form.range.len();
                     copied = from;
                 }
                 None => from = start + 1,
@@ -211,14 +220,14 @@ impl Matcher {
     fn may_grow_into_pattern(&self, after: usize, rest: &[u8]) -> bool {
         self.patterns
             .get(after)
-            .is_some_and(|longer| longer.value.as_bytes().starts_with(rest))
+            .is_some_and(|longer| self.value(longer).starts_with(rest))
     }
 
     fn longest_prefix(&self, after: usize, rest: &[u8]) -> Option<&Pattern> {
         let mut candidate = after.checked_sub(1);
         while let Some(index) = candidate {
             let pattern = &self.patterns[index];
-            if rest.starts_with(pattern.value.as_bytes()) {
+            if rest.starts_with(self.value(pattern)) {
                 return Some(pattern);
             }
             candidate = pattern.longest_shorter_prefix;

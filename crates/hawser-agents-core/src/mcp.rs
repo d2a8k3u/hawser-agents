@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 
 use crate::canonical::{self, Canonical};
+use crate::encoding::push_base64;
 use crate::protocol::{CoreError, Fields, Path, invalid_input};
 use crate::schema::{Schema, check_external};
 
@@ -27,9 +28,6 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 const VISIBLE_ASCII: std::ops::RangeInclusive<u8> = 0x20..=0x7E;
 const BASE64_PREFIX: &str = "=?base64?";
 const BASE64_SUFFIX: &str = "?=";
-const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const BASE64_PAD: char = '=';
 
 pub struct Listing {
     pub tools: Vec<Canonical>,
@@ -365,10 +363,12 @@ pub fn headers(
 
 pub fn header_value(text: &str) -> String {
     if is_plain_header_value(text) {
-        text.to_owned()
-    } else {
-        format!("{BASE64_PREFIX}{}{BASE64_SUFFIX}", base64(text.as_bytes()))
+        return text.to_owned();
     }
+    let mut value = BASE64_PREFIX.as_bytes().to_vec();
+    push_base64(&mut value, text.as_bytes());
+    value.extend_from_slice(BASE64_SUFFIX.as_bytes());
+    String::from_utf8(value).expect("a base64 header value is ASCII")
 }
 
 fn is_plain_header_value(text: &str) -> bool {
@@ -376,22 +376,4 @@ fn is_plain_header_value(text: &str) -> bool {
     let edge_space = text.starts_with(' ') || text.ends_with(' ');
     let sentinel_shaped = text.starts_with(BASE64_PREFIX) && text.ends_with(BASE64_SUFFIX);
     visible_ascii && !edge_space && !sentinel_shaped
-}
-
-fn base64(bytes: &[u8]) -> String {
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let byte_at = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
-        let group = (byte_at(0) << 16) | (byte_at(1) << 8) | byte_at(2);
-        let encoded_chars = chunk.len() + 1;
-        for (position, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            if position < encoded_chars {
-                let sextet = ((group >> shift) & 0x3F) as usize;
-                encoded.push(char::from(BASE64_ALPHABET[sextet]));
-            } else {
-                encoded.push(BASE64_PAD);
-            }
-        }
-    }
-    encoded
 }

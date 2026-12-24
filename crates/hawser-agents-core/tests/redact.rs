@@ -1046,12 +1046,7 @@ fn json_stream_split_at_every_char_equals_one_push() {
 
     for text in JSON_STREAM_TEXTS {
         let one_push = json_streamed(&secrets, &[text]);
-        let boundaries: Vec<usize> = text
-            .char_indices()
-            .map(|(at, _)| at)
-            .chain([text.len()])
-            .collect();
-        for &split in &boundaries {
+        for split in char_boundaries(text) {
             let (head, tail) = text.split_at(split);
             assert_eq!(
                 json_streamed(&secrets, &[head, tail]),
@@ -1059,12 +1054,26 @@ fn json_stream_split_at_every_char_equals_one_push() {
                 "{text} split {split}"
             );
         }
-        let characters: Vec<&str> = boundaries
-            .windows(2)
-            .map(|pair| &text[pair[0]..pair[1]])
-            .collect();
-        assert_eq!(json_streamed(&secrets, &characters), one_push, "{text}");
+        assert_eq!(
+            json_streamed(&secrets, &single_chars(text)),
+            one_push,
+            "{text}"
+        );
     }
+}
+
+fn char_boundaries(text: &str) -> Vec<usize> {
+    text.char_indices()
+        .map(|(at, _)| at)
+        .chain([text.len()])
+        .collect()
+}
+
+fn single_chars(text: &str) -> Vec<&str> {
+    char_boundaries(text)
+        .windows(2)
+        .map(|pair| &text[pair[0]..pair[1]])
+        .collect()
 }
 
 #[test]
@@ -1209,6 +1218,347 @@ fn json_stream_hold_back_bounded() {
     }
     emitted.push_str(&redactor.finish(&secrets));
     assert!(emitted == args, "long args without a secret changed");
+}
+
+const SECRET_FORMS_VECTORS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../conformance/governance/secret-forms.json"
+));
+const PLUS_SLASH_VECTOR: &str = "plus_slash";
+const BASE64_STANDARD: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_URL_SAFE: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const BASE64_PAD: char = '=';
+const BASE64_CHAR_BITS: usize = 6;
+const BASE64_CHAR_MASK: usize = (1 << BASE64_CHAR_BITS) - 1;
+const BASE64_GROUP_CHARS: usize = 4;
+const BASE64_GROUP_BYTES: usize = 3;
+const BYTE_BITS: usize = 8;
+const EMBEDDED_MAX_NEIGHBOUR_BYTES: usize = 5;
+const SHORTEST_ENCODED_FORM_CHARS: usize = 10;
+const FORM_FILLER_BEFORE: &str = "lead ";
+const FORM_FILLER_AFTER: &str = " trail";
+const CONTROL_SECRET_BYTES: usize = 16;
+const CONTROL_CHAR_TWICE_ESCAPED: &str = r"\\u0001";
+const RANDOM_SECRETS: usize = 200;
+const RANDOM_SECRET_BYTES: usize = 8;
+const RANDOM_SECRET_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!*'()+/=:&";
+const PERCENT_ENCODED_EVERYWHERE: char = '@';
+const UNRESERVED_PUNCTUATION: &[u8] = b"-._~";
+const URI_COMPONENT_PUNCTUATION: &[u8] = b"-_.!~*'()";
+
+struct FormsVector {
+    name: String,
+    value: String,
+    forms: Vec<String>,
+}
+
+fn forms_vectors() -> Vec<FormsVector> {
+    let document: Value = serde_json::from_str(SECRET_FORMS_VECTORS).unwrap();
+    let text = |member: &Value| member.as_str().unwrap().to_owned();
+    document
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|vector| FormsVector {
+            name: text(&vector["name"]),
+            value: text(&vector["value"]),
+            forms: vector["forms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(text)
+                .collect(),
+        })
+        .collect()
+}
+
+fn vector_secrets(vectors: &[FormsVector]) -> Secrets {
+    let pairs: Vec<(&str, &str)> = vectors
+        .iter()
+        .map(|vector| (vector.name.as_str(), vector.value.as_str()))
+        .collect();
+    secrets(&pairs)
+}
+
+fn placeholder(name: &str) -> String {
+    format!("[REDACTED:{name}]")
+}
+
+fn has_url_safe_twin(form: &str, forms: &[String]) -> bool {
+    let twin = form.replace('+', "-").replace('/', "_");
+    twin != form && forms.contains(&twin)
+}
+
+#[test]
+fn secret_forms_vectors_are_redacted() {
+    let vectors = forms_vectors();
+    let secrets = vector_secrets(&vectors);
+
+    for vector in &vectors {
+        for form in &vector.forms {
+            assert_eq!(
+                redact_text(&secrets, form),
+                placeholder(&vector.name),
+                "{} form {form}",
+                vector.name
+            );
+        }
+    }
+    let plus_slash = vectors
+        .iter()
+        .find(|vector| vector.name == PLUS_SLASH_VECTOR)
+        .expect("the vectors hold a value whose base64 text has + or /");
+    assert!(
+        plus_slash
+            .forms
+            .iter()
+            .any(|form| has_url_safe_twin(form, &plus_slash.forms))
+    );
+}
+
+fn base64_text(bytes: &[u8], alphabet: &[u8; 64]) -> String {
+    let mut text = String::new();
+    let mut bits = 0;
+    let mut unwritten_bits = 0;
+    for &byte in bytes {
+        bits = (bits << BYTE_BITS | usize::from(byte)) & usize::from(u16::MAX);
+        unwritten_bits += BYTE_BITS;
+        while unwritten_bits >= BASE64_CHAR_BITS {
+            unwritten_bits -= BASE64_CHAR_BITS;
+            text.push(char::from(
+                alphabet[bits >> unwritten_bits & BASE64_CHAR_MASK],
+            ));
+        }
+    }
+    if unwritten_bits > 0 {
+        let zero_filled = bits << (BASE64_CHAR_BITS - unwritten_bits);
+        text.push(char::from(alphabet[zero_filled & BASE64_CHAR_MASK]));
+    }
+    while !text.len().is_multiple_of(BASE64_GROUP_CHARS) {
+        text.push(BASE64_PAD);
+    }
+    text
+}
+
+fn chars_of_embedded_value(bytes_before: usize, value_bytes: usize) -> std::ops::Range<usize> {
+    (BYTE_BITS * bytes_before).div_ceil(BASE64_CHAR_BITS)
+        ..BYTE_BITS * (bytes_before + value_bytes) / BASE64_CHAR_BITS
+}
+
+fn random_bytes(random: &mut Lcg, len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|_| u8::try_from(random.below(1 << BYTE_BITS)).expect("a value below 256 is a byte"))
+        .collect()
+}
+
+#[test]
+fn embedded_base64_is_redacted_at_every_offset() {
+    let vectors = forms_vectors();
+    let secrets = vector_secrets(&vectors);
+    let mut random = Lcg(JSON_STREAM_SEED);
+
+    for vector in &vectors {
+        let value = vector.value.as_bytes();
+        for bytes_before in 0..=EMBEDDED_MAX_NEIGHBOUR_BYTES {
+            for bytes_after in 0..=EMBEDDED_MAX_NEIGHBOUR_BYTES {
+                let mut document = random_bytes(&mut random, bytes_before);
+                document.extend_from_slice(value);
+                document.extend(random_bytes(&mut random, bytes_after));
+                let of_value = chars_of_embedded_value(bytes_before, value.len());
+                for alphabet in [BASE64_STANDARD, BASE64_URL_SAFE] {
+                    let encoded = base64_text(&document, alphabet);
+                    let redacted = redact_text(&secrets, &encoded);
+                    let left = encoded[of_value.clone()]
+                        .as_bytes()
+                        .windows(SHORTEST_ENCODED_FORM_CHARS)
+                        .map(|run| str::from_utf8(run).expect("base64 text is ASCII"))
+                        .find(|run| redacted.contains(run));
+                    assert_eq!(
+                        left, None,
+                        "{} behind {bytes_before} and before {bytes_after} bytes: {encoded} left as {redacted}",
+                        vector.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stream_split_at_every_byte_of_every_form_equals_whole() {
+    let vectors = forms_vectors();
+    let secrets = vector_secrets(&vectors);
+
+    for vector in &vectors {
+        let redacted = format!(
+            "{FORM_FILLER_BEFORE}{}{FORM_FILLER_AFTER}",
+            placeholder(&vector.name)
+        );
+        for form in &vector.forms {
+            let whole = format!("{FORM_FILLER_BEFORE}{form}{FORM_FILLER_AFTER}");
+            assert_eq!(redact_text(&secrets, &whole), redacted, "{whole}");
+            for split in char_boundaries(&whole) {
+                let (head, tail) = whole.split_at(split);
+                assert_eq!(
+                    streamed(&secrets, &[head, tail]),
+                    redacted,
+                    "{whole} split {split}"
+                );
+            }
+            assert_eq!(
+                streamed(&secrets, &single_chars(&whole)),
+                redacted,
+                "{whole}"
+            );
+        }
+    }
+}
+
+#[test]
+fn json_stream_split_at_every_char_of_every_form_leaves_no_form() {
+    let vectors = forms_vectors();
+    let secrets = vector_secrets(&vectors);
+    let redacted = format!(r#"{{"k":"{}"}}"#, placeholder(""));
+
+    for form in vectors.iter().flat_map(|vector| &vector.forms) {
+        let args = format!(r#"{{"k":{}}}"#, canonical::string(form).as_str());
+        assert_eq!(json_streamed(&secrets, &[&args]), redacted, "{args}");
+        for split in char_boundaries(&args) {
+            let (head, tail) = args.split_at(split);
+            assert_eq!(
+                json_streamed(&secrets, &[head, tail]),
+                redacted,
+                "{args} split {split}"
+            );
+        }
+        assert_eq!(
+            json_streamed(&secrets, &single_chars(&args)),
+            redacted,
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn json_stream_hold_back_covers_the_longest_form() {
+    let secret = "\u{1}".repeat(CONTROL_SECRET_BYTES);
+    let secrets = secrets(&[("control", secret.as_str())]);
+    let longest_form = CONTROL_CHAR_TWICE_ESCAPED.repeat(CONTROL_SECRET_BYTES);
+    let (all_but_last, last) = longest_form.split_at(longest_form.len() - 1);
+    let mut redactor = JsonStreamRedactor::default();
+
+    assert_eq!(redactor.push(&secrets, all_but_last), "");
+    assert_eq!(redactor.push(&secrets, last), placeholder(""));
+    assert_eq!(redactor.finish(&secrets), "");
+
+    let args: String = format!("{all_but_last}x")
+        .chars()
+        .cycle()
+        .take(JSON_STREAM_LONG_ARGS_BYTES)
+        .collect();
+    let mut redactor = JsonStreamRedactor::default();
+    let mut emitted = String::new();
+
+    for start in (0..args.len()).step_by(JSON_STREAM_PUSH_BYTES) {
+        let pushed = args.len().min(start + JSON_STREAM_PUSH_BYTES);
+        emitted.push_str(&redactor.push(&secrets, &args[start..pushed]));
+        let held = pushed - emitted.len();
+        assert!(
+            held <= all_but_last.len() + JSON_STREAM_ESCAPE_HOLD_BYTES,
+            "{held} bytes held after {pushed}"
+        );
+    }
+    emitted.push_str(&redactor.finish(&secrets));
+    assert!(emitted == args, "long args without a secret changed");
+}
+
+fn random_secret(random: &mut Lcg) -> String {
+    let percent_encoded_at = random.below(RANDOM_SECRET_BYTES);
+    (0..RANDOM_SECRET_BYTES)
+        .map(|index| {
+            if index == percent_encoded_at {
+                PERCENT_ENCODED_EVERYWHERE
+            } else {
+                char::from(RANDOM_SECRET_ALPHABET[random.below(RANDOM_SECRET_ALPHABET.len())])
+            }
+        })
+        .collect()
+}
+
+fn percent_text(bytes: &[u8], kept_punctuation: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&byte| {
+            if byte.is_ascii_alphanumeric() || kept_punctuation.contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+fn encoded_forms(value: &str) -> Vec<String> {
+    let bytes = value.as_bytes();
+    let mut forms = vec![
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+        bytes.iter().map(|byte| format!("{byte:02X}")).collect(),
+        percent_text(bytes, UNRESERVED_PUNCTUATION),
+        percent_text(bytes, URI_COMPONENT_PUNCTUATION),
+    ];
+    for bytes_before in 0..BASE64_GROUP_BYTES {
+        let document = [&vec![0; bytes_before], bytes].concat();
+        let of_value = chars_of_embedded_value(bytes_before, bytes.len());
+        for alphabet in [BASE64_STANDARD, BASE64_URL_SAFE] {
+            forms.push(base64_text(&document, alphabet)[of_value.clone()].to_owned());
+        }
+    }
+    forms
+}
+
+#[test]
+fn encoded_forms_keep_ten_chars() {
+    let mut random = Lcg(JSON_STREAM_SEED);
+
+    for _ in 0..RANDOM_SECRETS {
+        let value = random_secret(&mut random);
+        let secrets = secrets(&[("random", value.as_str())]);
+        for form in encoded_forms(&value) {
+            assert_eq!(
+                redact_text(&secrets, &form),
+                placeholder("random"),
+                "{value} as {form}"
+            );
+            let one_char_short = form
+                .as_bytes()
+                .windows(SHORTEST_ENCODED_FORM_CHARS - 1)
+                .map(|run| str::from_utf8(run).expect("an encoded form is ASCII"));
+            for run in one_char_short {
+                assert_eq!(redact_text(&secrets, run), run, "{value} as {form}");
+            }
+        }
+    }
+}
+
+#[test]
+fn two_secrets_with_one_encoded_form_use_the_first_name() {
+    let twice_registered = secrets(&[("b-name", "same-value"), ("a-name", "same-value")]);
+
+    assert_eq!(
+        redact_text(&twice_registered, "73616d652d76616c7565 c2FtZS12YWx1ZQ=="),
+        "[REDACTED:a-name] [REDACTED:a-name]"
+    );
+}
+
+#[test]
+fn secret_list_without_a_value_redacts_nothing() {
+    for without_value in [secrets(&[]), secrets(&[("empty", "")])] {
+        assert!(without_value.is_empty());
+        assert_eq!(redact_text(&without_value, "plain text"), "plain text");
+    }
 }
 
 #[test]
