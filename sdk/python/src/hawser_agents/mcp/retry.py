@@ -19,3 +19,12 @@ def retry_delay_s(attempt: int, reason: RetryReason, idempotent: bool) -> float 
     if reason == "unavailable" and not idempotent:
         return None
     return RETRY_BACKOFF_BASE_S * RETRY_BACKOFF_FACTOR ** (attempt - 1)
+
+
+def retry_delay_within_s(
+    attempt: int, reason: RetryReason, idempotent: bool, remaining_s: float
+) -> float | None:
+    delay_s = retry_delay_s(attempt, reason, idempotent)
+    if delay_s is None or delay_s >= remaining_s:
+        return None
+    return delay_s

@@ -6,7 +6,8 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,6 +33,10 @@ CLIENT_POLL_S = 0.01
 SHUTDOWN_POLL_INTERVAL_S = 0.01
 LISTEN_BACKLOG = 128
 DROP = "drop"
+DROP_ONCE = "drop_once"
+HEADER_MISMATCH_ONCE = "header_mismatch_once"
+HEADER_MISMATCHED = "header_mismatched"
+TOOL_ERROR = "tool_error"
 EXIT = "exit"
 HANG = "hang"
 MALFORMED = "malformed"
@@ -45,6 +50,7 @@ LONE_SURROGATE_KEY = "lone_surrogate_key"
 TEXT_WITH_LONE_SURROGATE = "a\ud800b"
 ECHO_AUTHORIZATION = "echo_authorization"
 COMPRESSED = "compressed"
+FIRST_REQUEST_FAULTS = {DROP_ONCE: DROP, HEADER_MISMATCH_ONCE: HEADER_MISMATCHED}
 STACKED_GZIP = "gzip, gzip"
 EVENT_STREAM = "text/event-stream"
 
@@ -102,7 +108,27 @@ def text_result(request_id: object, text: str) -> Message:
     return result_of(request_id, {"content": [{"type": "text", "text": text}]})
 
 
-def answer(script: Script, message: Message, authorization: str = "") -> Answer:
+def requests_of(records: Sequence[Record], method: str) -> list[Record]:
+    return [record for record in records if record.get("method") == method]
+
+
+def repeats(earlier: Sequence[Record], request: Record) -> bool:
+    return any(
+        record.get("method") == request["method"]
+        and record.get("params") == request["params"]
+        for record in earlier
+    )
+
+
+def fault_now(fault: str | None, first: bool) -> str | None:
+    if fault not in FIRST_REQUEST_FAULTS:
+        return fault
+    return FIRST_REQUEST_FAULTS[fault] if first else None
+
+
+def answer(
+    script: Script, message: Message, authorization: str = "", first: bool = True
+) -> Answer:
     if "id" not in message:
         return Answer(None)
     request_id = message["id"]
@@ -133,9 +159,12 @@ def answer(script: Script, message: Message, authorization: str = "") -> Answer:
             )
         )
     if method == TOOLS_LIST:
+        opens_listing = "cursor" not in params
+        if opens_listing and fault_now(script.faults.get(TOOLS_LIST), first) == DROP:
+            return Answer(None, DROP)
         return Answer(_page(script, request_id, params.get("cursor")))
     if method == TOOLS_CALL:
-        return _call(script, request_id, params, authorization)
+        return _call(script, request_id, params, authorization, first)
     return Answer(error_of(request_id, METHOD_NOT_FOUND, "Method not found"))
 
 
@@ -153,14 +182,23 @@ def _page(script: Script, request_id: object, cursor: object) -> Message:
 
 
 def _call(
-    script: Script, request_id: object, params: Message, authorization: str
+    script: Script,
+    request_id: object,
+    params: Message,
+    authorization: str,
+    first: bool,
 ) -> Answer:
     name = params.get("name")
     if not any(tool.get("name") == name for tool in script.tools):
         return Answer(error_of(request_id, INVALID_PARAMS, f"Unknown tool: {name}"))
-    fault = script.faults.get(str(name))
+    fault = fault_now(script.faults.get(str(name)), first)
     if fault in (DROP, EXIT, HANG):
         return Answer(None, fault)
+    if fault == HEADER_MISMATCHED:
+        return Answer(error_of(request_id, HEADER_MISMATCH, "Header mismatch"))
+    if fault == TOOL_ERROR:
+        failed = {"content": [{"type": "text", "text": "boom"}], "isError": True}
+        return Answer(result_of(request_id, failed))
     if fault == MALFORMED:
         return Answer(result_of(request_id, {"content": 42}))
     if fault == NON_FINITE:
@@ -227,13 +265,16 @@ class _BurstTolerantHTTPServer(ThreadingHTTPServer):
 
 
 class FakeMcpHttp:
-    def __init__(self, script: Script) -> None:
+    def __init__(self, script: Script, port: int = 0) -> None:
         self.script = script
         self.records: list[Record] = []
         self.max_concurrency = 0
         self._in_flight = 0
+        self._connections: set[socket.socket] = set()
         self._lock = threading.Lock()
-        self._server = _BurstTolerantHTTPServer(("127.0.0.1", 0), self._handler_class())
+        self._server = _BurstTolerantHTTPServer(
+            ("127.0.0.1", port), self._handler_class()
+        )
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             kwargs={"poll_interval": SHUTDOWN_POLL_INTERVAL_S},
@@ -241,8 +282,12 @@ class FakeMcpHttp:
         )
 
     @property
+    def port(self) -> int:
+        return self._server.server_address[1]
+
+    @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self._server.server_address[1]}/mcp"
+        return f"http://127.0.0.1:{self.port}/mcp"
 
     def __enter__(self) -> Self:
         self._thread.start()
@@ -257,10 +302,29 @@ class FakeMcpHttp:
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
+        with self._lock:
+            connections = list(self._connections)
+        for connection in connections:
+            with suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
 
     def _record(self, record: Record) -> None:
         with self._lock:
             self.records.append(record)
+
+    def _record_request(self, request: Record) -> bool:
+        with self._lock:
+            first = not repeats(self.records, request)
+            self.records.append(request)
+        return first
+
+    def _connected(self, connection: socket.socket) -> None:
+        with self._lock:
+            self._connections.add(connection)
+
+    def _disconnected(self, connection: socket.socket) -> None:
+        with self._lock:
+            self._connections.discard(connection)
 
     def _begin_call(self) -> None:
         with self._lock:
@@ -277,11 +341,19 @@ class FakeMcpHttp:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
+            def setup(self) -> None:
+                super().setup()
+                fake._connected(self.connection)
+
+            def finish(self) -> None:
+                fake._disconnected(self.connection)
+                super().finish()
+
             def do_POST(self) -> None:
                 length = int(self.headers.get("content-length", "0"))
                 message: Message = json.loads(self.rfile.read(length))
                 headers = {name.lower(): value for name, value in self.headers.items()}
-                fake._record({**_recorded(message), "headers": headers})
+                first = fake._record_request({**_recorded(message), "headers": headers})
                 if fake.script.legacy:
                     self._send(404, "text/plain", b"Not Found")
                     return
@@ -302,7 +374,7 @@ class FakeMcpHttp:
                     self._send_json(400, mismatch)
                     return
                 answered = answer(
-                    fake.script, message, headers.get("authorization", "")
+                    fake.script, message, headers.get("authorization", ""), first
                 )
                 if message.get("method") != TOOLS_CALL:
                     self._reply(answered)
@@ -404,9 +476,9 @@ def _serve_stdio(script: Script, log_path: Path) -> None:
         with log_lock, log_path.open("a") as log:
             log.write(json.dumps(entry) + "\n")
 
-    def serve(message: Message) -> None:
-        answered = answer(script, message)
-        if answered.fault == EXIT:
+    def serve(message: Message, first: bool) -> None:
+        answered = answer(script, message, first=first)
+        if answered.fault in (EXIT, DROP):
             os._exit(CHILD_EXIT_CODE)
         if answered.fault == HANG or answered.reply is None:
             return
@@ -415,11 +487,19 @@ def _serve_stdio(script: Script, log_path: Path) -> None:
             sys.stdout.write(json.dumps(answered.reply) + "\n")
             sys.stdout.flush()
 
+    earlier: list[Record] = (
+        [json.loads(line) for line in log_path.read_text().splitlines()]
+        if log_path.exists()
+        else []
+    )
     record({"event": "started", "pid": os.getpid(), "env": sorted(os.environ)})
     for line in sys.stdin:
         message: Message = json.loads(line)
-        record(_recorded(message))
-        threading.Thread(target=serve, args=(message,), daemon=True).start()
+        request = _recorded(message)
+        first = not repeats(earlier, request)
+        earlier.append(request)
+        record(request)
+        threading.Thread(target=serve, args=(message, first), daemon=True).start()
 
 
 def main(arguments: list[str]) -> None:

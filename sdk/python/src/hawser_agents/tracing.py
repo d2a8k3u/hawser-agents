@@ -90,6 +90,7 @@ LogFields = TypedDict(
         "server": str,
         "problem": str,
         "exit_code": int,
+        "method": str,
     },
     total=False,
 )
