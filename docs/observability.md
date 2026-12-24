@@ -10,7 +10,20 @@ A tree of agents is one trace. A child's `invoke_agent` span is a child of the p
 
 ## Captured content
 
-Spans and logs carry no prompts or tool data unless you set `capture_content=True` (`captureContent: true`). Then they include instructions, tool definitions, tool arguments and results, and the request and reply bodies, with registered secrets and marked fields already redacted (see [Journal](journal.md)). The request and reply bodies are the provider's native JSON, not the OpenTelemetry GenAI message schema. The `encrypted_content` of OpenAI reasoning items appears there as `"[encrypted]"`. Turn it on only where the trace backend may hold that data.
+Spans and logs carry no prompts or tool data unless you set `capture_content=True` (`captureContent: true`). Then spans carry the attributes below, with registered secrets and marked fields already redacted (see [Journal](journal.md)). Turn it on only where the trace backend may hold that data.
+
+| Attribute | Span | Holds |
+| --- | --- | --- |
+| `gen_ai.system_instructions` | `invoke_agent` | The agent's instructions. |
+| `gen_ai.input.messages` | `chat` | The conversation sent to the model. |
+| `gen_ai.output.messages` | `chat` | The model's reply. |
+| `gen_ai.tool.definitions` | `chat` | The tools as offered to the model, after permissions: your tools, MCP tools as `server__tool`, agent tools, handoffs and memory tools. |
+| `gen_ai.tool.call.arguments` | `execute_tool` | The arguments of a tool call. |
+| `gen_ai.tool.call.result` | `execute_tool` | The output of a call that did not fail. |
+
+The `execute_tool` span of a call to a child agent carries neither arguments nor a result.
+
+The values are structured (arrays and objects, not JSON strings) and follow the [OpenTelemetry GenAI semantic conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0). Those conventions have Development status, so names and shapes can change. Messages hold text, tool calls and tool results. Reasoning and other provider-specific parts are left out. A backend that does not index structured attributes shows them raw. In TypeScript, keeping the structure needs `@opentelemetry/api` 1.10 and OpenTelemetry JS SDK 3.x.
 
 ## Logs
 
@@ -22,7 +35,7 @@ sdk_error run_id=refund-1234 tenant=acme class=RunNotFound
 
 A value that is empty or holds a space, `"`, `=`, `\`, a control character or a non-ASCII character is written as a JSON string. The same fields are attributes on the record, and `record.event` holds the event name. Filter on `record.event`, not on the message text.
 
-Every event carries `tenant`, and it appears in the message, so use tenant ids that are not personal data unless your log sink may hold that data.
+Every event carries `tenant`, except the `mcp_*` events, which concern a server that all tenants share. The tenant appears in the message, so use tenant ids that are not personal data unless your log sink may hold that data.
 
 TypeScript publishes each event on the `diagnostics_channel` named `hawser-agents.log`:
 
@@ -34,7 +47,7 @@ subscribe("hawser-agents.log", (message) => console.log(message));
 
 Each message is an object with `event`, `level` (`"debug"`, `"info"` or `"warn"`) and the fields that apply.
 
-The fields are `tenant`, `run_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `pointer`, `child_run_id`, `namespace` and `step`.
+The fields are `tenant`, `run_id`, `seq`, `class`, `reason`, `model`, `attempt`, `delay_ms`, `tool`, `server`, `method`, `problem`, `exit_code`, `rule`, `pointer`, `child_run_id`, `namespace` and `step`.
 
 The levels below are Python's; the TypeScript `level` of a `warning` event is `"warn"`.
 
@@ -54,6 +67,9 @@ The levels below are Python's; the TypeScript `level` of a `warning` event is `"
 | `redaction_failed` | warning | A marked tool output could not be redacted; `tool` and `pointer` say where. |
 | `mcp_tool_dropped` | warning | A listed MCP tool was left out; `server`, `tool` and the problem say which. |
 | `mcp_server_restarted` | warning | A stdio server exited and is started again. |
+| `mcp_retried` | warning | An MCP request is sent again (see [Retries](mcp.md#retries)); `reason` is `unsent`, `unavailable` or `header_mismatch`. An HTTP server that speaks 2025-11-25 causes one `unsent` retry when the SDK first lists its tools. |
+| `mcp_reply_failed` | warning | A reply to a request from a 2025-11-25 HTTP server could not be delivered. |
+| `mcp_session_end_failed` | warning | A 2025-11-25 HTTP session could not be ended. |
 | `stream_consumer_stalled` | warning | A stream reader stopped reading for longer than the model call's timeout. |
 | `sdk_error` | debug | An SDK call raised; `class` is the error name. The SDK raises the error to you, so log it where you catch it. |
 | `tool_thread_running` | warning | Python only: a sync tool timed out and its thread is still running. |

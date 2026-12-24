@@ -85,21 +85,43 @@ Each run lists the tools of the servers it uses and offers them to the model as 
 
 MCP tools are never granted by default: without an allow rule (see [Permissions](agents.md#permissions)) the model is not offered them and a call is refused. A server's own hints, such as a read-only annotation, never grant anything.
 
-`tools` settings are keyed by the tool's name on the server: `requires_approval` suspends the run before the call, and `redact` marks fields of the result (see [Journal](journal.md#redact-tool-output)). A key that names no tool the server lists fails the start with `StartError`, so a typo never turns approval or redaction off.
+`tools` settings are keyed by the tool's name on the server: `requires_approval` suspends the run before the call, `redact` marks fields of the result (see [Journal](journal.md#redact-tool-output)), and `idempotent` allows more [retries](#retries). A key that names no tool the server lists fails the start with `StartError`, so a typo never turns approval or redaction off.
 
 ### Tool listing
 
 The listing is read before the run is stored. It covers up to 10 pages and 500 tools, each page within 10 s, and is cached per server for the time the server states. A tool whose definition is unusable (a name that is not a string of at most 128 characters, an input schema that is not accepted or larger than 65,536 bytes, a description above 16 KiB, an invalid `x-mcp-header`) is left out and logged as `mcp_tool_dropped`; the other tools stay available.
 
-A server that cannot be reached raises `McpServerUnavailable`, and a server that does not speak MCP protocol version 2026-07-28 raises `McpLegacyServer`. Both are `StartError`s, and nothing is stored.
+A server that cannot be reached raises `McpServerUnavailable`, and a server that speaks none of the supported [protocol versions](#protocol-versions) raises `McpLegacyServer`. Both are `StartError`s, and nothing is stored.
 
 ### Tool calls
 
-A call has `call_timeout_s` (`callTimeoutS`, default 60) from the moment it is queued, and at most `max_in_flight` (`maxInFlight`, default 16) calls run at once per server. A call is never retried.
+A call has `call_timeout_s` (`callTimeoutS`, default 60) from the moment it is queued, and at most `max_in_flight` (`maxInFlight`, default 16) calls run at once per server.
 
 The result is the server's `structuredContent` when present, else its text blocks joined by newlines; other block types become `[unsupported content: TYPE]`. A failure, a timeout, an `isError` result and a malformed or oversized result go back to the model as a tool error. Over HTTP, a response body over 2 MiB or a single server-sent event over 1 MiB counts as oversized.
 
 A tool the server no longer lists when you resume a run returns the error `tool_unavailable`. A run whose journal names an MCP server the agent does not have raises `AgentMismatch`.
+
+### Retries
+
+A request that never reached the server is sent again, for every tool and for the tool listing. That covers a failed DNS lookup, connection, TLS handshake or proxy, a connect timeout, and a stdio process that did not start or had already exited.
+
+When the server may have received the request (the connection or stream broke, the stdio process exited, or the server answered with a non-2xx status and no JSON-RPC reply), a call is sent again only for a tool set to `McpToolSettings(idempotent=True)` (`{ idempotent: true }`). The listing is retried in this case too, and also after a page that takes longer than 10 s or is answered with a JSON-RPC error.
+
+A call or a listing gets at most 3 attempts, after waits of 0.5 s and 1 s. A call's attempts all fit inside `call_timeout_s`, and a retry whose wait is longer than the time left is skipped. Each retry is logged as `mcp_retried`.
+
+A call is not retried after a JSON-RPC error, an `isError` result, an invalid or oversized result, or its own timeout. The exception is error `-32020` (header mismatch) on the first attempt: any tool's call is sent once more if the headers rebuilt from a fresh listing differ. The SDK ignores the server's `idempotentHint` and `Retry-After`.
+
+Set `idempotent` only on a tool that is safe to run twice. On a tool with side effects, a retry can repeat them.
+
+### Protocol versions
+
+The SDK speaks MCP 2026-07-28 and 2025-11-25, over stdio and streamable HTTP, and picks the version for each server. A server that speaks neither, such as one that offers only the older HTTP+SSE transport, raises `McpLegacyServer`. A stdio server that does not answer `server/discover` within 10 s is treated as 2025-11-25.
+
+With a 2025-11-25 server:
+
+- The SDK offers no sampling, elicitation or roots. It answers `ping` and refuses every other request from the server with error `-32601`. Over HTTP, a reply stream with more than 16 server requests fails.
+- The SDK does not resume a reply stream and opens no standalone `GET` stream. A server that closes a stream before it sends the reply counts as unavailable.
+- Over HTTP, an agent keeps one session per server, shared by every run and tenant, so state the server keeps in the session crosses tenants (see [Tenancy](#tenancy)). When the server drops a session that has already answered a request (HTTP 404), the SDK opens a new one and sends the request again. `aclose()` (`close()` in TypeScript) ends the session with a `DELETE`.
 
 ### HTTP servers
 
