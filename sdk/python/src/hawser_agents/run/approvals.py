@@ -1,6 +1,14 @@
-from hawser_agents.errors import AmbiguousApproval, ApprovalNotPending, JournalError
+import logging
+
+from hawser_agents.errors import (
+    AmbiguousApproval,
+    ApprovalNotPending,
+    ApprovalUnauthorized,
+    JournalError,
+)
 from hawser_agents.result import RunResult
 from hawser_agents.run.effects import approval_request
+from hawser_agents.run.inputs import ApprovalAttempt, ApprovalAuthorizer
 from hawser_agents.run.nodes import (
     MAX_HANDOFF_HOPS,
     Opened,
@@ -11,9 +19,28 @@ from hawser_agents.run.nodes import (
 from hawser_agents.run.store_calls import StoreCalls
 from hawser_agents.run.tree import TreeContext
 from hawser_agents.stores.contract import Journal
+from hawser_agents.tracing import (
+    APPROVAL_UNAUTHORIZED,
+    LogFields,
+    LogRecord,
+    log_event,
+)
 
 MAX_DEPTH = 5
 MAX_ANCESTORS = MAX_DEPTH + MAX_HANDOFF_HOPS
+
+
+async def authorize_decision(
+    authorizer: ApprovalAuthorizer | None, attempt: ApprovalAttempt
+) -> None:
+    if authorizer is None:
+        return
+    allowed = await authorizer(attempt)
+    if allowed is not True:
+        run_id, call_id = attempt.run_id, attempt.request.call_id
+        fields: LogFields = {"run_id": run_id, "call_id": call_id}
+        log_event(LogRecord(logging.WARNING, APPROVAL_UNAUTHORIZED, fields))
+        raise ApprovalUnauthorized(run_id, call_id)
 
 
 async def approval_holder(

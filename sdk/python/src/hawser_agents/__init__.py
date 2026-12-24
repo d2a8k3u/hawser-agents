@@ -13,6 +13,7 @@ from hawser_agents.errors import (
     AgentMismatch,
     AmbiguousApproval,
     ApprovalNotPending,
+    ApprovalUnauthorized,
     CoreDefect,
     HawserAgentsError,
     InvalidTenant,
@@ -59,6 +60,7 @@ from hawser_agents.result import (
     RunResult,
     Usage,
 )
+from hawser_agents.run.inputs import ApprovalAttempt, ApprovalAuthorizer
 from hawser_agents.stores import (
     InMemoryStore,
     Journal,
@@ -110,7 +112,10 @@ __all__ = [
     "AgentMismatch",
     "AgentTool",
     "AmbiguousApproval",
+    "ApprovalAttempt",
+    "ApprovalAuthorizer",
     "ApprovalNotPending",
+    "ApprovalUnauthorized",
     "Auth",
     "Budgets",
     "Case",

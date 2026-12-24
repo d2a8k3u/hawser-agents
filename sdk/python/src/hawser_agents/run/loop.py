@@ -12,7 +12,7 @@ from hawser_agents.core import (
     doc_string,
     rejected_runner_input,
 )
-from hawser_agents.errors import ApprovalNotPending, CoreDefect
+from hawser_agents.errors import CoreDefect
 from hawser_agents.mcp import Bearers
 from hawser_agents.result import ChildRun, PendingApproval, RunResult
 from hawser_agents.run.effects import (
@@ -21,10 +21,10 @@ from hawser_agents.run.effects import (
     CLOSE_CHILD,
     ChildEffect,
     ToolCall,
-    approval_request,
     child_effect,
     holds_children,
     pending_approval,
+    required_approval_request,
     tool_call,
 )
 from hawser_agents.run.inputs import (
@@ -142,12 +142,9 @@ class RunLoop:
         return await self.drive(continued, continued.effects)
 
     async def decide(self, replayed: Doc, decision: ApprovalDecision) -> Doc:
-        request = approval_request(replayed.effects, decision.call_id)
-        if request is None:
-            raise ApprovalNotPending(
-                f"run {self.run_id!r} has no pending approval "
-                f"for call {decision.call_id!r}"
-            )
+        request = required_approval_request(
+            self.run_id, replayed.effects, decision.call_id
+        )
         decided = self._submit(approval_input(request, decision))
         await self._claim(replayed)
         await self._append(replayed)

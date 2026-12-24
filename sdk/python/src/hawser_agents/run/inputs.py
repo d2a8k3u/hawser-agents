@@ -1,7 +1,9 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from hawser_agents.core import Effect, doc_count
 from hawser_agents.errors import CoreDefect
+from hawser_agents.result import PendingApproval
 from hawser_agents.run.outcome import (
     COMPLETED,
     SPENT_COUNTERS,
@@ -37,6 +39,19 @@ class ApprovalDecision:
     approved: bool
     reason: str | None = None
     actor: str | None = None
+
+
+@dataclass(frozen=True)
+class ApprovalAttempt:
+    tenant: str
+    run_id: str
+    holder_run_id: str
+    request: PendingApproval
+    approved: bool
+    actor: str | None
+
+
+ApprovalAuthorizer = Callable[[ApprovalAttempt], Awaitable[bool]]
 
 
 def tool_error(seq: int, message: str) -> CoreInput:

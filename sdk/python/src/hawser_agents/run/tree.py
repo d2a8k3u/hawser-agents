@@ -6,7 +6,7 @@ from hawser_agents.errors import CoreDefect, StartError
 from hawser_agents.mcp import Bearers, McpServers
 from hawser_agents.memory import Memory
 from hawser_agents.providers import Providers
-from hawser_agents.run.inputs import CoreInput
+from hawser_agents.run.inputs import ApprovalAuthorizer, CoreInput
 from hawser_agents.run.store_calls import Sleep, StoreCalls
 from hawser_agents.stores.contract import Store
 from hawser_agents.stream import ChildRunStream, ChildSink
@@ -27,6 +27,7 @@ class Wiring:
     store_sleep: Sleep
     secrets: Mapping[str, str] = field(repr=False)
     memory: Memory | None = None
+    approval_authorizer: ApprovalAuthorizer | None = None
 
     def store_calls(self, tenant: str) -> StoreCalls:
         return StoreCalls(self.store, self.store_sleep, tenant)

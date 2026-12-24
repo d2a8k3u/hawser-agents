@@ -8,7 +8,7 @@ from hawser_agents.core import (
     doc_object,
     doc_string,
 )
-from hawser_agents.errors import CoreDefect
+from hawser_agents.errors import ApprovalNotPending, CoreDefect
 from hawser_agents.mcp import McpRoute
 from hawser_agents.memory import MEMORY_SEARCH, MEMORY_WRITE
 from hawser_agents.result import PendingApproval
@@ -87,6 +87,17 @@ def approval_request(effects: Sequence[Effect], call_id: str) -> Effect | None:
         if effect.get("type") == APPROVAL_REQUEST and effect.get("call_id") == call_id:
             return effect
     return None
+
+
+def required_approval_request(
+    run_id: str, effects: Sequence[Effect], call_id: str
+) -> Effect:
+    request = approval_request(effects, call_id)
+    if request is None:
+        raise ApprovalNotPending(
+            f"run {run_id!r} has no pending approval for call {call_id!r}"
+        )
+    return request
 
 
 def holds_children(effects: Sequence[Effect]) -> bool:

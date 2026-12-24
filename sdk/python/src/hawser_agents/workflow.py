@@ -21,6 +21,8 @@ from hawser_agents.agent import (
     holds_memory,
     permissions_doc,
     reached_agents,
+    require_callable_authorizer,
+    require_outer_authorizer,
     start_request,
     tool_doc,
     tree_members,
@@ -32,6 +34,7 @@ from hawser_agents.mcp import McpHttp, McpServers, McpStdio
 from hawser_agents.memory import Memory
 from hawser_agents.providers import SYSTEM_CLOCK, Providers
 from hawser_agents.result import RunResult
+from hawser_agents.run.inputs import ApprovalAuthorizer
 from hawser_agents.run.start import refuse_tenantless_start, start_run
 from hawser_agents.run.tree import Tree, TreeWorkflow, Wiring
 from hawser_agents.runs import TreeRuns
@@ -132,12 +135,15 @@ class Workflow(TreeRuns):
         secrets: Mapping[str, str] = {},
         tool_timeout_s: float = 60,
         sync_tool_threads: int = 32,
+        approval_authorizer: ApprovalAuthorizer | None = None,
     ) -> None:
         if not isinstance(capture_content, bool):
             raise TypeError("capture_content must be a bool")
         if permissions is not None and not isinstance(permissions, Permissions):
             raise TypeError("permissions must be a Permissions or None")
+        require_callable_authorizer(approval_authorizer)
         agents, tools = _references(steps)
+        require_outer_authorizer(name, approval_authorizer, agents)
         self._owned_providers = ()
         self._agents = reached_agents(agents)
         self._members = tree_members(self._agents)
@@ -167,6 +173,7 @@ class Workflow(TreeRuns):
             model_timeouts_s={},
             capture_content=capture_content,
             secrets=dict(secrets),
+            approval_authorizer=approval_authorizer,
         )
         self._root = TreeWorkflow(
             name,
@@ -197,6 +204,7 @@ class Workflow(TreeRuns):
         capture_content: bool = False,
         tool_timeout_s: float = 60,
         sync_tool_threads: int = 32,
+        approval_authorizer: ApprovalAuthorizer | None = None,
     ) -> "Workflow":
         shared_providers = providers if providers is not None else Providers()
         wiring = FileWiring(
@@ -210,6 +218,7 @@ class Workflow(TreeRuns):
             capture_content=capture_content,
             tool_timeout_s=tool_timeout_s,
             sync_tool_threads=sync_tool_threads,
+            approval_authorizer=approval_authorizer,
         )
         loaded = wiring.load(path)
         workflows = doc_object(loaded.get("workflows", {}), "agent_file.workflows")
@@ -246,6 +255,7 @@ class Workflow(TreeRuns):
             secrets=secrets,
             tool_timeout_s=tool_timeout_s,
             sync_tool_threads=sync_tool_threads,
+            approval_authorizer=approval_authorizer,
         )
         if providers is None:
             loaded_workflow._owned_providers = (shared_providers,)

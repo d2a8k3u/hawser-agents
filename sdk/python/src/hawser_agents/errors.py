@@ -74,6 +74,15 @@ class AmbiguousApproval(HawserAgentsError):
         self.run_ids = run_ids
 
 
+class ApprovalUnauthorized(HawserAgentsError):
+    def __init__(self, run_id: str, call_id: str) -> None:
+        super().__init__(
+            f"approval of call {call_id!r} in run {run_id!r} is not authorized"
+        )
+        self.run_id = run_id
+        self.call_id = call_id
+
+
 class AgentMismatch(HawserAgentsError):
     pass
 

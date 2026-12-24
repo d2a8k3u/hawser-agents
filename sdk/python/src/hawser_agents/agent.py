@@ -1,7 +1,13 @@
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -16,6 +22,7 @@ from hawser_agents.mcp import McpHttp, McpServers, McpStdio
 from hawser_agents.memory import Memory
 from hawser_agents.providers import Providers
 from hawser_agents.result import RunResult
+from hawser_agents.run.inputs import ApprovalAuthorizer
 from hawser_agents.run.start import StartRequest, refuse_tenantless_start, start_run
 from hawser_agents.run.tree import AgentWiring, Tree, TreeAgent, Wiring
 from hawser_agents.runs import TreeRuns
@@ -123,11 +130,13 @@ class Agent(TreeRuns):
         memory: Memory | None = None,
         max_children: int | None = None,
         max_hops: int | None = None,
+        approval_authorizer: ApprovalAuthorizer | None = None,
     ) -> None:
         if not isinstance(capture_content, bool):
             raise TypeError("capture_content must be a bool")
         if permissions is not None and not isinstance(permissions, Permissions):
             raise TypeError("permissions must be a Permissions or None")
+        require_callable_authorizer(approval_authorizer)
         handoff_names = [
             agent_reference(target, f"handoffs[{index}]")
             for index, target in enumerate(handoffs)
@@ -140,6 +149,7 @@ class Agent(TreeRuns):
             *(as_tool.agent for as_tool in as_tools),
             *(target for target in handoffs if isinstance(target, Agent)),
         )
+        require_outer_authorizer(name, approval_authorizer, self._edges)
         self._name_refs = tuple(
             target for target in handoffs if isinstance(target, str)
         )
@@ -190,6 +200,7 @@ class Agent(TreeRuns):
             capture_content=capture_content,
             secrets=dict(secrets),
             memory=memory,
+            approval_authorizer=approval_authorizer,
         )
         self._member = TreeAgent(name, self._agent_doc, self._wiring)
         self._tracing = AgentTracing(
@@ -213,6 +224,7 @@ class Agent(TreeRuns):
         capture_content: bool = False,
         tool_timeout_s: float = 60,
         sync_tool_threads: int = 32,
+        approval_authorizer: ApprovalAuthorizer | None = None,
     ) -> "Agent":
         shared_providers = providers if providers is not None else Providers()
         wiring = FileWiring(
@@ -226,6 +238,7 @@ class Agent(TreeRuns):
             capture_content=capture_content,
             tool_timeout_s=tool_timeout_s,
             sync_tool_threads=sync_tool_threads,
+            approval_authorizer=approval_authorizer,
         )
         loaded = wiring.load(path)
         if "name" not in loaded:
@@ -383,6 +396,24 @@ def start_request(
     )
 
 
+def require_callable_authorizer(authorizer: ApprovalAuthorizer | None) -> None:
+    if authorizer is not None and not callable(authorizer):
+        raise TypeError("approval_authorizer must be callable")
+
+
+def require_outer_authorizer(
+    name: str, authorizer: ApprovalAuthorizer | None, nested: Iterable[Agent]
+) -> None:
+    if authorizer is not None:
+        return
+    for agent in nested:
+        if agent._wiring.approval_authorizer is not None:
+            raise ValueError(
+                f"agent {agent._name!r} has an approval_authorizer, "
+                f"so {name!r} needs one: approvals are decided on the outer object"
+            )
+
+
 def reached_agents(roots: Sequence[Agent]) -> list[Agent]:
     reached = list(dict.fromkeys(roots))
     seen = {id(agent) for agent in reached}
@@ -447,6 +478,7 @@ class FileWiring:
     capture_content: bool
     tool_timeout_s: float
     sync_tool_threads: int
+    approval_authorizer: ApprovalAuthorizer | None
 
     def load(self, path: str | os.PathLike[str]) -> dict[str, object]:
         return load_agent_file(
@@ -528,6 +560,7 @@ class FileAgents:
             memory=self._memory(definition.get("memory")),
             max_children=_file_cap(definition, "max_children"),
             max_hops=_file_cap(definition, "max_hops"),
+            approval_authorizer=wiring.approval_authorizer,
         )
 
     def _as_tool(self, entry: Mapping[str, object]) -> "AgentTool":

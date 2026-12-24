@@ -64,6 +64,7 @@ MCP_SERVER_ATTRIBUTE = "hawser_agents.mcp.server"
 MEMORY_NAMESPACE_ATTRIBUTE = "hawser_agents.memory.namespace"
 MEMORY_FALLBACK_ATTRIBUTE = "hawser_agents.memory.fallback"
 MEMORY_UNAVAILABLE = "memory_unavailable"
+APPROVAL_UNAUTHORIZED = "approval_unauthorized"
 STREAM_ATTRIBUTE = "hawser_agents.stream"
 WORKFLOW_STEP_ATTRIBUTE = "hawser_agents.workflow.step"
 BARE_VALUE_FIRST = "\x21"
@@ -76,6 +77,7 @@ LogFields = TypedDict(
         "run_id": str,
         "tenant": str,
         "child_run_id": str,
+        "call_id": str,
         "namespace": str,
         "seq": int,
         "class": str,
