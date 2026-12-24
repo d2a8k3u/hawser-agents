@@ -44,6 +44,11 @@ class Legacy(Fault):
         super().__init__(SERVER_UNAVAILABLE)
 
 
+class Unsent(Fault):
+    def __init__(self) -> None:
+        super().__init__(SERVER_UNAVAILABLE)
+
+
 class Transport(Protocol):
     async def request(
         self,

@@ -191,6 +191,13 @@ def _call(
     return Answer(echoed, COMPRESSED if fault == COMPRESSED else None)
 
 
+def closed_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port: int = probe.getsockname()[1]
+    return port
+
+
 def _event_stream(reply: Message) -> bytes:
     progress = {
         "jsonrpc": "2.0",

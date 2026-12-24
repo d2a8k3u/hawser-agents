@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator, Mapping
 
 import httpx
 
+from hawser_agents.errors import CoreDefect
 from hawser_agents.http_reply import (
     UNENCODED_REPLY_HEADERS,
     ResponseTooLarge,
@@ -18,6 +19,7 @@ from hawser_agents.mcp.jsonrpc import (
     Fault,
     Legacy,
     Reply,
+    Unsent,
     request_text,
     response_in,
 )
@@ -32,6 +34,9 @@ ACCEPTED_MEDIA_TYPES = "application/json, text/event-stream"
 EVENT_STREAM = "text/event-stream"
 LISTING_CONNECTIONS = 1
 MAX_BODY_BYTES = 2 * 1024 * 1024
+REQUEST_UNBUILDABLE = "MCP request could not be built"
+NOTHING_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError)
+UNBUILDABLE_REQUEST = (httpx.InvalidURL, httpx.LocalProtocolError)
 
 
 class HttpTransport:
@@ -78,7 +83,11 @@ class HttpTransport:
                 return await _http_reply(response, request_id)
             finally:
                 await response.aclose()
-        except (httpx.HTTPError, httpx.InvalidURL):
+        except NOTHING_SENT:
+            raise Unsent from None
+        except UNBUILDABLE_REQUEST:
+            raise CoreDefect(REQUEST_UNBUILDABLE) from None
+        except httpx.HTTPError:
             raise Fault(SERVER_UNAVAILABLE) from None
 
     async def confirm_modern(self) -> None:

@@ -19,6 +19,7 @@ from hawser_agents.mcp.jsonrpc import (
     Legacy,
     Reply,
     RpcError,
+    Unsent,
     answer,
     cancellation_text,
     request_text,
@@ -142,6 +143,8 @@ class _Child:
         )
 
     async def exchange(self, request_id: int, request: bytes) -> Reply:
+        if self.gone:
+            raise Unsent
         reply: asyncio.Future[Reply | None] = asyncio.get_running_loop().create_future()
         self._waiting[request_id] = reply
         try:
@@ -293,7 +296,7 @@ class StdioTransport:
                 env={**inherited, **self._server.env},
             )
         except OSError:
-            raise Fault(SERVER_UNAVAILABLE) from None
+            raise Unsent from None
         if process.stdin is None or process.stdout is None or process.stderr is None:
             raise CoreDefect("MCP stdio child started without its pipes")
         return _Child(process, process.stdin, process.stdout, process.stderr)
