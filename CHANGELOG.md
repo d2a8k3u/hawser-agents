@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra` and `gpt-6.2-sol` run tools through the OpenAI Responses API, where they raised `StartError` at the start. See [Choose a model](docs/providers.md#choose-a-model).
+- `Agent.stream_events` (`streamEvents` in TypeScript) yields tool calls while the model writes them, besides the text. `stream` is unchanged. See [Stream tool calls and child agents](docs/streaming.md#stream-tool-calls-and-child-agents).
+- `stream_events(..., children=True)` (`{ children: true }`) also yields the events of child agents, wrapped in `ChildEvent`. It is off by default.
+- The `StartError` for `gemini-4-live` models says why they are refused: the Live API is a realtime audio session, and the SDK calls models one request at a time.
+- With `capture_content` (`captureContent`) on, spans show the `encrypted_content` of OpenAI reasoning items as `"[encrypted]"`.
 - `SQLiteStore` and `PostgresStore` (`SqliteStore` and `PostgresStore` in TypeScript) can encrypt journal entries with AES-256-GCM. Pass `JournalEncryption(keys)` as `encryption` in Python, `{ encryption: { keys } }` in TypeScript. It is opt-in. Python needs the `encryption` extra, `pip install "hawser-agents[encryption]"`. The new errors are `JournalKeyMissing` and `JournalTampered`; an entry in a newer encryption format raises `JournalIncompatible`. See [Encrypt the journal](docs/stores.md#encrypt-the-journal).
 - A database with sealed entries cannot be read by earlier releases, so enabling encryption is one-way for them. Rows written before you set a key stay plaintext and are rejected with `JournalTampered` unless you set `allow_plaintext_rows` (`allowPlaintextRows`).
 - Sealed entries are larger: SQLite rows grow by about a third, and Postgres rows over about 2 kB lose compression, so JSON that compressed 2.3 times takes about 3 times the space. See [Storage](docs/stores.md#storage).

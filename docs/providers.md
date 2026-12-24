@@ -23,9 +23,11 @@ The agent's `model` decides which provider a run calls. Keys and addresses come 
 
 Claude names also match with a suffix after a hyphen. OpenAI names match exactly or with a `-YYYY-MM-DD` suffix, so `gpt-5.5-pro` is not `gpt-5.5`. Gemini names match exactly. The SDK requests `min(8192, max output)` tokens unless the model's settings say otherwise.
 
-OpenAI models are called through Chat Completions. Tool calling works there only on `gpt-5.5` and `gpt-6-luna`, and the SDK sends `reasoning_effort: "none"` for them. The other OpenAI models in the table need the Responses API for tools: with tools set they fail the start with `StartError`, without tools they work.
+OpenAI models are called through Chat Completions, with one exception: `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra` and `gpt-6.2-sol` use the Responses API when the agent has any tool, including MCP tools, agents as tools, handoffs and memory. A custom OpenAI `base_url` has to serve `/responses` for them. On `gpt-5.5` and `gpt-6-luna` tools work over Chat Completions, and the SDK sends `reasoning_effort: "none"` for them.
 
-Gemini ids are 1 to 64 characters of `a-z 0-9 . -`. `gemini-4-live...` models are for the Live API and raise `StartError`.
+On the Responses API the SDK sends `store: false` and keeps the conversation in its own journal. It journals the reasoning items a model returns and sends them back only to the model that wrote them (see [Model reasoning](journal.md#model-reasoning)). Reasoning counts against the output limit, so when a run stops with `output_truncated`, raise `max_output_tokens` for that model in `models`.
+
+Gemini ids are 1 to 64 characters of `a-z 0-9 . -`. `gemini-4-live...` models raise `StartError`: they are available on the Live API only, which is a realtime audio session, and the SDK calls models one request at a time.
 
 ## Describe other models
 

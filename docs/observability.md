@@ -2,7 +2,7 @@
 
 ## Spans
 
-Spans go to OpenTelemetry. `tracer` defaults to the global tracer named `hawser_agents`. Each call to `run`, `stream`, `resume`, `approve`, `deny`, `get` or `close_run` produces an `invoke_agent {name}` span, with a `chat {model}` span per model call and an `execute_tool {tool}` span per tool call.
+Spans go to OpenTelemetry. `tracer` defaults to the global tracer named `hawser_agents`. Each call to `run`, `stream`, `stream_events` (`streamEvents`), `resume`, `approve`, `deny`, `get` or `close_run` produces an `invoke_agent {name}` span, with a `chat {model}` span per model call and an `execute_tool {tool}` span per tool call.
 
 Spans carry `gen_ai.*` attributes, token usage, `hawser_agents.tenant`, `hawser_agents.run_id` and `error.type` on failure. A tool span of an MCP tool adds `hawser_agents.mcp.server`, and a streamed model span adds `hawser_agents.stream`.
 
@@ -10,7 +10,7 @@ A tree of agents is one trace. A child's `invoke_agent` span is a child of the p
 
 ## Captured content
 
-Spans and logs carry no prompts or tool data unless you set `capture_content=True` (`captureContent: true`). Then they include instructions, tool definitions, tool arguments and results, and the request and reply bodies, with registered secrets and marked fields already redacted (see [Journal](journal.md)). The request and reply bodies are the provider's native JSON, not the OpenTelemetry GenAI message schema. Turn it on only where the trace backend may hold that data.
+Spans and logs carry no prompts or tool data unless you set `capture_content=True` (`captureContent: true`). Then they include instructions, tool definitions, tool arguments and results, and the request and reply bodies, with registered secrets and marked fields already redacted (see [Journal](journal.md)). The request and reply bodies are the provider's native JSON, not the OpenTelemetry GenAI message schema. The `encrypted_content` of OpenAI reasoning items appears there as `"[encrypted]"`. Turn it on only where the trace backend may hold that data.
 
 ## Logs
 

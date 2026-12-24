@@ -24,7 +24,7 @@ const result = await agent.run("Where is my order?", { tenant: "acme" });
 await agent.resume(result.runId, { tenant: "acme" });
 ```
 
-`tenant_run_cap` (`tenantRunCap`, an integer of at least 1) limits how many unfinished runs one tenant can hold. `run` and `stream` raise `TenantRunCap` when the tenant is at the cap, before anything is written. A run frees its slot when it completes or stops, including by `close_run`; a run created already finished never takes one. The cap lives in the store, so every process that uses the same SQLite file or Postgres database shares it, while an `InMemoryStore` counts within its own process. Without a cap there is no limit.
+`tenant_run_cap` (`tenantRunCap`, an integer of at least 1) limits how many unfinished runs one tenant can hold. `run`, `stream` and `stream_events` (`streamEvents`) raise `TenantRunCap` when the tenant is at the cap, before anything is written. A run frees its slot when it completes or stops, including by `close_run`; a run created already finished never takes one. The cap lives in the store, so every process that uses the same SQLite file or Postgres database shares it, while an `InMemoryStore` counts within its own process. Without a cap there is no limit.
 
 MCP servers belong to the `Agent`, not to a tenant. One stdio process, HTTP endpoint, bearer token and tool listing serves every tenant of that agent, and the tenant is never sent to a server, so a server that keeps state between calls shares it across tenants. Create one `Agent`, with its own server objects, per tenant when a server is stateful or must not mix tenants.
 

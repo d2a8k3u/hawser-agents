@@ -79,6 +79,7 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 | --- | --- | --- |
 | `run(input, *, run_id, tenant, memory_namespace)` | `run(input, { runId, tenant, memoryNamespace, signal })` | Starts a run. |
 | `stream(input, ...)` | `stream(input, { ... })` | Starts a run and yields its text as it arrives. See [Streaming](streaming.md). |
+| `stream_events(input, ..., children)` | `streamEvents(input, { ..., children })` | Like `stream`, plus tool calls and, with `children`, the events of child agents. See [Streaming](streaming.md#stream-tool-calls-and-child-agents). |
 | `resume(run_id, *, tenant)` | `resume(runId, { tenant, signal })` | Continues a run from its journal. |
 | `approve(run_id, call_id, *, tenant, actor)` | `approve(runId, callId, { tenant, actor, signal })` | Approves a pending tool call. |
 | `deny(run_id, call_id, reason, *, tenant, actor)` | `deny(runId, callId, { reason, tenant, actor, signal })` | Denies a pending tool call; the model gets `reason`. |
@@ -98,7 +99,7 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 
 In TypeScript, `signal` takes an `AbortSignal` that cancels the call. Python cancels with asyncio. See [Streaming and cancellation](streaming.md).
 
-In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`.
+In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `StreamEventsOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`.
 
 ### Many runs in one Python process
 
@@ -157,7 +158,7 @@ A stopped run is final.
 
 When the history grows past the model's context window, the SDK removes the model's earlier reasoning (thinking and encrypted reasoning), then drops the oldest messages if the request still does not fit, and emits `history_trimmed`. Its `dropped` count is 0 when removing the reasoning was enough. Instructions and tool definitions are never dropped. The window available for input is the context window minus the output tokens, reduced by `trim_margin_pct` percent.
 
-Claude models share the output token limit between thinking and the reply, so long thinking can stop a run with `output_truncated`.
+Claude models share the output token limit between thinking and the reply, and OpenAI models on the [Responses API](providers.md#choose-a-model) between reasoning and the reply, so long reasoning can stop a run with `output_truncated`.
 
 ## Tools
 
