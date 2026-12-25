@@ -5,6 +5,7 @@ import pytest
 from check_versions import (
     VersionCheckError,
     link_problems,
+    main,
     read_package_readmes,
     read_versions,
     version_of_tag,
@@ -110,3 +111,22 @@ def test_read_package_readmes_refuses_a_missing_readme(tmp_path: Path) -> None:
 
     with pytest.raises(VersionCheckError, match="sdk/typescript/README.md"):
         read_package_readmes(tmp_path)
+
+
+def test_main_reports_version_and_link_problems_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_manifests(tmp_path, {"linux-x64-gnu": "0.1.1"})
+    write(tmp_path / "sdk/python/README.md", "# Python\n")
+    write(
+        tmp_path / "sdk/typescript/README.md",
+        "https://github.com/d2a8k3u/hawser-agents/blob/main/docs/agents.md\n",
+    )
+    monkeypatch.setattr("check_versions.REPO_ROOT", tmp_path)
+
+    assert main([]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "check_versions: Cargo.toml has version 0.1.0, expected 0.1.1",
+        "check_versions: sdk/typescript/package.json has version 0.1.2, expected 0.1.1",
+        "check_versions: sdk/typescript/README.md links to main, expected v0.1.1",
+    ]
