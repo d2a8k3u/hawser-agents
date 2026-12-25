@@ -24,6 +24,7 @@ export type McpRoute = {
   readonly server: string;
   readonly tool: string;
   readonly headers: Readonly<Record<string, string>>;
+  readonly at_most_once?: boolean;
 };
 
 export type MemoryRoute = {

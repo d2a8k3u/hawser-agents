@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable, Coroutine
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,7 +26,7 @@ from fake_provider import (
     reply_by_tool_results,
 )
 from opentelemetry.trace import Tracer
-from test_mcp import SEARCH_THEN_DONE, SERVER, mcp_agent, until
+from test_mcp import CALL_ID, SEARCH_THEN_DONE, SERVER, mcp_agent, until
 from test_mcp_retry import (
     ARGUMENTS,
     ECHOED_ARGUMENTS,
@@ -41,6 +42,8 @@ from test_tree_kill import TreeWriteRecorder
 from tracing_harness import captured_logs, log_text, recording_tracer
 
 from hawser_agents import (
+    Agent,
+    CoreDefect,
     InMemoryStore,
     McpHttp,
     McpToolSettings,
@@ -51,6 +54,7 @@ from hawser_agents import (
     tool_step,
 )
 from hawser_agents.mcp import McpOutcome, McpServers
+from hawser_agents.run.effects import tool_call
 from hawser_agents.stores.contract import DEFAULT_TENANT
 from hawser_agents.tools import Tool
 
@@ -73,6 +77,9 @@ PAY_AND_NOTE_THEN_DONE = reply_by_tool_results(
     {0: openai_tool_calls(PAY_CALL, NOTE_CALL), 2: openai_text(DONE_TEXT)}
 )
 SEARCH_AT_MOST_ONCE = {"search": McpToolSettings(at_most_once=True)}
+APPROVED = McpToolSettings(requires_approval=True)
+APPROVED_AT_MOST_ONCE = McpToolSettings(requires_approval=True, at_most_once=True)
+APPROVED_IDEMPOTENT = McpToolSettings(requires_approval=True, idempotent=True)
 
 
 def account_tool(
@@ -386,6 +393,122 @@ def test_mcp_at_most_once_call_that_was_never_sent_is_retried() -> None:
     assert retries_logged(records) == [
         retry_logged(TOOLS_CALL, 2, "unsent", tool="search")
     ]
+
+
+def search_agent(
+    provider: FakeProvider, url: str, store: InMemoryStore, setting: McpToolSettings
+) -> Agent:
+    return mcp_agent(provider, [McpHttp(SERVER, url, tools={"search": setting})], store)
+
+
+async def suspend(agent: Agent, run_id: str) -> None:
+    suspended = await agent.run(USER_INPUT, run_id=run_id)
+    assert suspended.status == "suspended"
+
+
+def cut_after_change_to_idempotent(
+    started_with: McpToolSettings, run_id: str
+) -> tuple[RunResult, str, int]:
+    store = InMemoryStore()
+    script = Script(tools=[text_tool("search")], faults={"search": DROP_ONCE})
+
+    with (
+        FakeMcpHttp(script) as server,
+        FakeProvider((), reply_to=SEARCH_THEN_DONE) as provider,
+    ):
+
+        async def scenario() -> RunResult:
+            async with aclosing(
+                search_agent(provider, server.url, store, started_with)
+            ) as starting:
+                await suspend(starting, run_id)
+            async with aclosing(
+                search_agent(provider, server.url, store, APPROVED_IDEMPOTENT)
+            ) as resuming:
+                return await resuming.approve(run_id, CALL_ID)
+
+        approved = asyncio.run(scenario())
+        calls = len(requests_of(server.records, TOOLS_CALL))
+
+    return approved, tool_results(provider.requests[-1])[CALL_ID], calls
+
+
+def test_changed_to_idempotent_cut_after_the_request_is_not_resent(
+    run_id: str,
+) -> None:
+    approved, result, calls = cut_after_change_to_idempotent(
+        APPROVED_AT_MOST_ONCE, run_id
+    )
+
+    assert calls == 1
+    assert UNAVAILABLE.message in result
+    assert (approved.status, approved.output) == ("completed", DONE_TEXT)
+
+
+def test_started_without_at_most_once_resumed_idempotent_is_resent(
+    run_id: str,
+) -> None:
+    approved, result, calls = cut_after_change_to_idempotent(APPROVED, run_id)
+
+    assert (calls, result) == (2, ECHOED_ARGUMENTS.value)
+    assert (approved.status, approved.output) == ("completed", DONE_TEXT)
+
+
+def test_changed_to_idempotent_never_sent_is_retried(run_id: str) -> None:
+    store = InMemoryStore()
+    script = Script(tools=[text_tool("search")])
+    stopped = FakeMcpHttp(script)
+
+    with (
+        FakeProvider((), reply_to=SEARCH_THEN_DONE) as provider,
+        captured_logs() as records,
+    ):
+
+        async def approve_across_restart() -> tuple[RunResult, int]:
+            starting = search_agent(provider, stopped.url, store, APPROVED_AT_MOST_ONCE)
+            resuming = search_agent(provider, stopped.url, store, APPROVED_IDEMPOTENT)
+            async with aclosing(starting), aclosing(resuming):
+                with stopped:
+                    await suspend(starting, run_id)
+                    await suspend(resuming, f"{run_id}-holds-the-listing")
+                approving = asyncio.ensure_future(resuming.approve(run_id, CALL_ID))
+                await until(lambda: retries_logged(records))
+                with FakeMcpHttp(script, port=stopped.port) as restarted:
+                    approved = await approving
+                    return approved, len(requests_of(restarted.records, TOOLS_CALL))
+
+        approved, calls = asyncio.run(approve_across_restart())
+
+    assert (approved.status, calls) == ("completed", 1)
+    assert retries_logged(records) == [
+        retry_logged(TOOLS_CALL, 2, "unsent", tool="search")
+    ]
+
+
+def mcp_effect(**members: object) -> dict[str, object]:
+    return {
+        "seq": 3,
+        "call_id": CALL_ID,
+        "tool": "docs__search",
+        "arguments": ARGUMENTS,
+        "key": "acme/r1/3",
+        "mcp": {"server": SERVER, "tool": "search", "headers": {}, **members},
+    }
+
+
+@pytest.mark.parametrize("member", ["yes", 1])
+def test_route_member_is_validated(member: object) -> None:
+    with pytest.raises(
+        CoreDefect, match=r"effect\.mcp\.at_most_once must be a boolean$"
+    ):
+        tool_call(mcp_effect(at_most_once=member))
+
+
+def test_route_without_the_member_is_not_at_most_once() -> None:
+    route = tool_call(mcp_effect()).mcp
+
+    assert route is not None
+    assert route.at_most_once is False
 
 
 @pytest.mark.parametrize("setting", ["yes", 1])

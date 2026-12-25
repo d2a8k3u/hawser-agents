@@ -1630,7 +1630,7 @@ class Connection {
     if (!heldListsTool && !(await this.#relists(route.tool, bearer, limit.signal))) {
       return { kind: "failure", message: TOOL_UNAVAILABLE };
     }
-    const idempotent = isIdempotent(this.#server.tools, route.tool);
+    const idempotent = route.at_most_once !== true && isIdempotent(this.#server.tools, route.tool);
     let sent = route;
     for (let attempt = 1; ; attempt += 1) {
       const attempted = await this.#attempted(sent, args, tenant, bearer, limit.signal);

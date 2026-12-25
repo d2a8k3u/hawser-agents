@@ -1176,6 +1176,28 @@ fn mcp_tool_step_without_grant() {
 }
 
 #[test]
+fn mcp_tool_step_effect_carries_the_journaled_at_most_once() {
+    let granted = with(
+        workflow(json!([tool_step("search", "docs__search", "/input/args")])),
+        "permissions",
+        json!({"allow": [{"tool": "docs__search"}], "deny": []}),
+    );
+    let unmarked = start_of(granted, json!({"args": {}}));
+    let mut marked = unmarked.clone();
+    marked["tools"][2]["at_most_once"] = json!(true);
+    let headers = json!({"Mcp-Method": "tools/call", "Mcp-Name": "search"});
+
+    assert_eq!(
+        Flow::start(&marked).emitted[0]["mcp"],
+        json!({"at_most_once": true, "headers": headers, "server": "docs", "tool": "search"})
+    );
+    assert_eq!(
+        Flow::start(&unmarked).emitted[0]["mcp"],
+        json!({"headers": headers, "server": "docs", "tool": "search"})
+    );
+}
+
+#[test]
 fn tool_step_approval() {
     let definition = collecting(json!([for_each(
         "each",

@@ -15,6 +15,7 @@ class McpRoute:
     server: str
     tool: str
     headers: Mapping[str, str]
+    at_most_once: bool = False
 
 
 @dataclass(frozen=True)

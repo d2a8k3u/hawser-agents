@@ -26,6 +26,7 @@ struct McpRoute {
     server: String,
     tool: String,
     plan: HeaderPlan,
+    at_most_once: bool,
 }
 
 pub(crate) enum Verdict {
@@ -83,11 +84,15 @@ impl ToolCheck {
         };
         let headers = mcp::header_object(&route.plan, &route.tool, &arguments.to_value())
             .unwrap_or_else(|problem| panic!("verdict checked the header values: {problem}"));
-        Some(canonical::encode(&json!({
+        let mut members = json!({
             "headers": headers,
             "server": route.server,
             "tool": route.tool,
-        })))
+        });
+        if route.at_most_once {
+            members["at_most_once"] = json!(true);
+        }
+        Some(canonical::encode(&members))
     }
 
     pub(crate) fn of(spec: &ToolSpec) -> ToolCheck {
@@ -104,6 +109,7 @@ impl ToolCheck {
                         server: mcp.server.clone(),
                         tool: mcp.tool.clone(),
                         plan,
+                        at_most_once: spec.at_most_once,
                     }),
                 }
             }

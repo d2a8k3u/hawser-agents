@@ -214,6 +214,12 @@ def doc_string(value: object, at: str) -> str:
     return value
 
 
+def doc_bool(value: object, at: str) -> bool:
+    if not isinstance(value, bool):
+        raise _malformed(at, "a boolean")
+    return value
+
+
 def doc_count(value: object, at: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise _malformed(at, "a non-negative integer")

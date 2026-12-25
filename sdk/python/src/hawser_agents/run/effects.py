@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from hawser_agents.core import (
     Effect,
     doc_array,
+    doc_bool,
     doc_count,
     doc_object,
     doc_string,
@@ -138,4 +139,7 @@ def _mcp_route(route: object) -> McpRoute | None:
             name: doc_string(value, "effect.mcp.headers[]")
             for name, value in headers.items()
         },
+        at_most_once=doc_bool(
+            fields.get("at_most_once", False), "effect.mcp.at_most_once"
+        ),
     )

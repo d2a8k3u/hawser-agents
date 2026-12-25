@@ -52,7 +52,7 @@ The only way back to 0.1.x is the backup, and restoring it loses every run made 
 - TypeScript `InMemoryStore` rejects the `encryption` option with `TypeError`. It keeps journals in memory and does not encrypt them.
 - Python `@tool(name=...)` sets the tool name instead of the function name.
 - `Agent` and `Workflow`, also through `from_file` (`fromFile`), take an `approval_authorizer` (`approvalAuthorizer`) that decides who may approve. When it returns anything but `True`, `approve` and `deny` raise `ApprovalUnauthorized` and write nothing. Without one, anyone who can reach the store can still approve. See [Who may approve](docs/stores.md#who-may-approve).
-- A tool marked with `at_most_once` (`atMostOnce`), in code or in the MCP tool settings, is not run again after a crash; the model is told the call was interrupted. See [Run a tool at most once](docs/agents.md#run-a-tool-at-most-once).
+- A tool marked with `at_most_once` (`atMostOnce`), in code or in the MCP tool settings, is not run again after a crash; the model is told the call was interrupted. A run keeps the setting it started with, also when an MCP tool is later changed to `idempotent`. See [Run a tool at most once](docs/agents.md#run-a-tool-at-most-once).
 
 ### Changed
 

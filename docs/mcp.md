@@ -113,6 +113,8 @@ A call is not retried after a JSON-RPC error, an `isError` result, an invalid or
 
 Set `idempotent` only on a tool that is safe to run twice. On a tool with side effects, a retry can repeat them.
 
+A run keeps the `at_most_once` (`atMostOnce`) setting it started with. When the tool is later changed to `idempotent`, the calls of that run are still not sent again once the server may have received them.
+
 ### Protocol versions
 
 The SDK speaks MCP 2026-07-28 and 2025-11-25, over stdio and streamable HTTP, and picks the version for each server. A server that speaks neither, such as one that offers only the older HTTP+SSE transport, raises `McpLegacyServer`. A stdio server that does not answer `server/discover` within 10 s is treated as 2025-11-25.

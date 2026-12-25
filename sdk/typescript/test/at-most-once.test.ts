@@ -56,6 +56,9 @@ const SEARCH: Script = {
   usage: SCRIPT_USAGE,
 };
 const SEARCH_AT_MOST_ONCE = { search: { atMostOnce: true } };
+const APPROVED = { requiresApproval: true };
+const APPROVED_AT_MOST_ONCE = { requiresApproval: true, atMostOnce: true };
+const APPROVED_IDEMPOTENT = { requiresApproval: true, idempotent: true };
 const ALLOW_DOCS = { allow: [{ tool: "docs/*" }] };
 
 class WriteRecordingStore extends InMemoryStore {
@@ -306,6 +309,79 @@ test("mcp at-most-once call that was never sent is retried", async (t) => {
   assert.deepEqual(
     logs.filter((logged) => logged.event === MCP_RETRIED).map(({ attempt, reason }) => ({ attempt, reason })),
     [{ attempt: 2, reason: "unsent" }],
+  );
+});
+
+function searchAgent(t: TestContext, provider: FakeProvider, store: Store, url: string, search: McpToolSettings): Agent {
+  const agent = agentWith(provider, store, {
+    mcp: [McpHttp({ name: SERVER, url, tools: { search } })],
+    permissions: ALLOW_DOCS,
+  });
+  t.after(() => agent.close());
+  return agent;
+}
+
+async function suspend(agent: Agent, runId: string): Promise<string> {
+  const suspended = await agent.run("Find it.", { runId });
+  assert.equal(suspended.status, "suspended");
+  return suspended.pendingApprovals[0].callId;
+}
+
+async function cutAfterChangeToIdempotent(t: TestContext, startedWith: McpToolSettings) {
+  const server = await fakeMcp(t, { tools: [textTool("search")], faults: { search: "drop_once" } });
+  const provider = await fake(t, { script: SEARCH });
+  const store = new InMemoryStore();
+  const callId = await suspend(searchAgent(t, provider, store, server.url, startedWith), RUN_ID);
+
+  const approved = await searchAgent(t, provider, store, server.url, APPROVED_IDEMPOTENT).approve(RUN_ID, callId);
+
+  return {
+    run: [approved.status, approved.output],
+    results: openaiToolContents(provider.requests[provider.requests.length - 1]),
+    calls: toolCallsReceived(server),
+  };
+}
+
+test("changed to idempotent cut after the request is not resent", async (t) => {
+  assert.deepEqual(await cutAfterChangeToIdempotent(t, APPROVED_AT_MOST_ONCE), {
+    run: ["completed", DONE_TEXT],
+    results: [JSON.stringify({ error: "MCP server unavailable" })],
+    calls: 1,
+  });
+});
+
+test("started without at most once resumed idempotent is resent", async (t) => {
+  assert.deepEqual(await cutAfterChangeToIdempotent(t, APPROVED), {
+    run: ["completed", DONE_TEXT],
+    results: [JSON.stringify({ q: "oslo" })],
+    calls: 2,
+  });
+});
+
+test("changed to idempotent never sent is retried", async (t) => {
+  const script: McpScript = { tools: [textTool("search")], sse: true };
+  const stopped = await FakeMcpHttp.start(script);
+  const { port, url } = stopped;
+  const provider = await fake(t, { script: SEARCH });
+  const store = new InMemoryStore();
+  const callId = await suspend(searchAgent(t, provider, store, url, APPROVED_AT_MOST_ONCE), RUN_ID);
+  const resuming = searchAgent(t, provider, store, url, APPROVED_IDEMPOTENT);
+  await suspend(resuming, "holds-the-listing");
+  await stopped.close();
+  const logs = logCapture(t);
+
+  const approving = resuming.approve(RUN_ID, callId);
+  await until(() => logs.some((logged) => logged.event === MCP_RETRIED));
+  const restarted = await fakeMcp(t, script, port);
+  const approved = await approving;
+
+  assert.equal(approved.status, "completed");
+  assert.equal(toolCallsReceived(restarted), 1);
+  assert.deepEqual(
+    logs
+      .filter((logged) => logged.event === MCP_RETRIED)
+      .map(({ method, attempt, reason }) => ({ method, attempt, reason })),
+    [{ method: TOOLS_CALL, attempt: 2, reason: "unsent" }],
   );
 });
 

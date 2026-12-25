@@ -735,6 +735,32 @@ fn mcp_at_most_once_call_is_interrupted_without_a_route() {
 }
 
 #[test]
+fn mcp_effect_carries_the_journaled_at_most_once() {
+    let resumed_call = |inputs: &[Value]| {
+        let journal = record(inputs).journal;
+        let before_the_call = ONLY_CALL as usize;
+        effects_text(&resume(&mut Run::new(), &journal[..before_the_call])).to_owned()
+    };
+    let mut inputs = calling(&["docs__publish"]);
+    inputs[0]["agent"]["permissions"] = json!({"allow": [{"tool": "docs__publish"}], "deny": []});
+    let marked = resumed_call(&inputs);
+    inputs[0]["agent"]["tools"][3]
+        .as_object_mut()
+        .unwrap()
+        .remove("at_most_once");
+    let unmarked = resumed_call(&inputs);
+
+    assert_eq!(
+        marked,
+        r#"[{"arguments":{"a":1},"call_id":"c1","key":"acme/r1/3","mcp":{"at_most_once":true,"headers":{"Mcp-Method":"tools/call","Mcp-Name":"publish"},"server":"docs","tool":"publish"},"seq":3,"tool":"docs__publish","type":"tool_call"}]"#
+    );
+    assert_eq!(
+        unmarked,
+        r#"[{"arguments":{"a":1},"call_id":"c1","key":"acme/r1/3","mcp":{"headers":{"Mcp-Method":"tools/call","Mcp-Name":"publish"},"server":"docs","tool":"publish"},"seq":3,"tool":"docs__publish","type":"tool_call"}]"#
+    );
+}
+
+#[test]
 fn tool_interrupted_input_is_rejected_unless_reported() {
     let started = |inputs: &[Value]| {
         let mut run = Run::new();

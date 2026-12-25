@@ -175,7 +175,7 @@ class Connection:
         terms = _RetryTerms(
             method=TOOLS_CALL,
             tool=route.tool,
-            idempotent=setting.idempotent,
+            idempotent=setting.idempotent and not route.at_most_once,
             deadline_at=deadline_at,
         )
         headers = route.headers
