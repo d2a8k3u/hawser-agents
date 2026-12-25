@@ -66,6 +66,7 @@ struct Matcher {
 #[derive(Default)]
 struct HalfEscaped {
     patterns: Vec<Pattern>,
+    skeleton_starts: Vec<u64>,
     first_bytes: [u64; BYTE_WORDS],
     longest_written: usize,
     most_leading_backslashes: usize,
@@ -419,6 +420,7 @@ impl HalfEscaped {
         self.most_leading_backslashes = self
             .most_leading_backslashes
             .max(most_leading_backslashes_written(value));
+        self.skeleton_starts.push(skeleton_start(value));
         self.patterns.push(Pattern {
             form,
             longest_shorter_prefix: shorter,
@@ -434,9 +436,14 @@ impl HalfEscaped {
         let within_reach = &rest[..reach];
         let text_ends_within_reach = reach == rest.len();
         let value = |pattern: &Pattern| &values[pattern.form.range.clone()];
-        let after = self
-            .patterns
-            .partition_point(|pattern| skeleton(value(pattern)).le(skeleton(within_reach)));
+        let start = skeleton_start(within_reach);
+        let before_alike = self.skeleton_starts.partition_point(|&other| other < start);
+        let after_alike = self
+            .skeleton_starts
+            .partition_point(|&other| other <= start);
+        let after = before_alike
+            + self.patterns[before_alike..after_alike]
+                .partition_point(|pattern| skeleton(value(pattern)).le(skeleton(within_reach)));
         let may_grow_into_a_writing = tail == Tail::Open
             && text_ends_within_reach
             && self.patterns[after..]
@@ -483,6 +490,14 @@ fn skeleton(bytes: &[u8]) -> impl Iterator<Item = u8> {
             }
         })
         .copied()
+}
+
+fn skeleton_start(bytes: &[u8]) -> u64 {
+    let mut start = [0; size_of::<u64>()];
+    for (slot, byte) in start.iter_mut().zip(skeleton(bytes)) {
+        *slot = byte;
+    }
+    u64::from_be_bytes(start)
 }
 
 fn starts_with(mut text: impl Iterator<Item = u8>, mut prefix: impl Iterator<Item = u8>) -> bool {
