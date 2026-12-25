@@ -11,6 +11,7 @@ CARGO_MANIFEST = "Cargo.toml"
 PYTHON_MANIFEST = "sdk/python/pyproject.toml"
 NODE_MANIFEST = "sdk/typescript/package.json"
 PLATFORM_PACKAGES = "sdk/typescript/npm"
+REPOSITORY_URL = "https://github.com/d2a8k3u/hawser-agents"
 
 
 class VersionCheckError(Exception):

@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from release_notes import main, section
+from release_notes import main, pinned_links, section
 
 CHANGELOG = """# Changelog
 
@@ -52,6 +52,44 @@ def test_notes_main_names_the_version_without_notes(
     assert exit_code == 1
     assert "CHANGELOG.md has no notes for 9.9.9" in output.err
     assert output.out == ""
+
+
+def test_pinned_links_rewrites_only_relative_targets() -> None:
+    notes = (
+        "See [a](docs/a.md).\n"
+        "Both [b](docs/a.md#part) and [c](SECURITY.md) changed.\n"
+        "[d](https://x) [e](http://x) [f](mailto:a@b) [g](#part)"
+    )
+
+    assert pinned_links(notes, "v1.2.3") == (
+        "See [a](https://github.com/d2a8k3u/hawser-agents/blob/v1.2.3/docs/a.md).\n"
+        "Both [b](https://github.com/d2a8k3u/hawser-agents/blob/v1.2.3/docs/a.md#part)"
+        " and [c](https://github.com/d2a8k3u/hawser-agents/blob/v1.2.3/SECURITY.md)"
+        " changed.\n"
+        "[d](https://x) [e](http://x) [f](mailto:a@b) [g](#part)"
+    )
+
+
+def test_pinned_links_leaves_text_without_links_unchanged() -> None:
+    notes = "Fixes the retry budget (see docs/a.md).\n\n- Keeps `journal[0]` intact."
+
+    assert pinned_links(notes, "v1.2.3") == notes
+
+
+def test_notes_main_prints_links_of_the_tag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    changelog = tmp_path / "CHANGELOG.md"
+    text = "## 0.1.2 (2026-12-20)\n\nSee [stores](docs/stores.md#storage).\n"
+    changelog.write_text(text, encoding="utf-8")
+
+    exit_code = main(["--tag", "v0.1.2", "--changelog", str(changelog)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "/blob/v0.1.2/docs/stores.md#storage)" in output
+    assert "](docs/" not in output
+    assert changelog.read_text(encoding="utf-8") == text
 
 
 def test_notes_main_rejects_tag_without_v(capsys: pytest.CaptureFixture[str]) -> None:

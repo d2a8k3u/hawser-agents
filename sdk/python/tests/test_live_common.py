@@ -5,6 +5,10 @@ from pathlib import Path
 import pytest
 from live_common import (
     SCRATCH_PARENT_VAR,
+    TWO_TOOLS_ANSWER,
+    TWO_TOOLS_INPUT,
+    TWO_TOOLS_INSTRUCTIONS,
+    TWO_TOOLS_SHELF,
     run_live,
     scratch_directory,
     stream_problems,
@@ -18,7 +22,6 @@ from hawser_agents import RunResult, Usage
 
 HANG_S = 2.0
 SHORT_TIMEOUT_S = 0.05
-TWO_TOOLS_ANSWER = "20"
 USED_TOKENS = Usage(10, 5)
 UNUSED_TOKENS = Usage(0, 0)
 ANSWER_ENTRIES: list[dict[str, object]] = [
@@ -77,6 +80,13 @@ def test_timeout_error_raised_by_the_run_itself_is_not_reported_as_the_run_limit
 ):
     with pytest.raises(TimeoutError, match="inner"):
         asyncio.run(run_live(TimeoutRaisingRunner(), "go", SHORT_TIMEOUT_S))
+
+
+def test_two_tools_prompt_states_no_tool_output() -> None:
+    prompt = f"{TWO_TOOLS_INSTRUCTIONS} {TWO_TOOLS_INPUT}"
+
+    assert TWO_TOOLS_SHELF not in prompt
+    assert TWO_TOOLS_ANSWER not in prompt
 
 
 def test_run_that_returns_no_usage_is_a_problem() -> None:

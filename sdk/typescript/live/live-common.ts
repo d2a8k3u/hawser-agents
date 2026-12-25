@@ -4,9 +4,14 @@ import { scratchDirectory } from "./live-guards.ts";
 
 const DEFAULT_TENANT = "default";
 const LIVE_TOKEN_BUDGET = 200_000;
-const TWO_TOOLS_INSTRUCTIONS = "Use the tools. Call add first, then multiply with its result.";
-export const TWO_TOOLS_INPUT = "Compute (2 + 3) * 4.";
-const TWO_TOOLS_ANSWER = "20";
+const TWO_TOOLS_INSTRUCTIONS =
+  "Use the tools. After the last tool result, reply with the answer and call no more tools.";
+const TWO_TOOLS_ITEM = "blue lamp";
+const TWO_TOOLS_SHELF = "K7";
+const TWO_TOOLS_ANSWER = "418";
+export const TWO_TOOLS_INPUT =
+  `How many units are on the shelf that holds the ${TWO_TOOLS_ITEM}?` +
+  " Call find_shelf first, then count_units with its result, each exactly once.";
 const EXPECTED_TOOL_RETURNS = 2;
 const INTEGER_PAIR_SCHEMA = {
   type: "object",
@@ -24,6 +29,40 @@ function integerPair(args: Record<string, unknown>): readonly [number, number] {
   }
   return [a, b];
 }
+
+const findShelf = tool({
+  name: "find_shelf",
+  description: "Return the shelf that holds an item.",
+  parameters: {
+    type: "object",
+    properties: { item: { type: "string" } },
+    required: ["item"],
+    additionalProperties: false,
+  },
+  execute: async ({ item }) => {
+    if (item !== TWO_TOOLS_ITEM) {
+      throw new Error(`unknown item ${item}`);
+    }
+    return TWO_TOOLS_SHELF;
+  },
+});
+
+const countUnits = tool({
+  name: "count_units",
+  description: "Return the number of units on a shelf.",
+  parameters: {
+    type: "object",
+    properties: { shelf: { type: "string" } },
+    required: ["shelf"],
+    additionalProperties: false,
+  },
+  execute: async ({ shelf }) => {
+    if (shelf !== TWO_TOOLS_SHELF) {
+      throw new Error(`unknown shelf ${shelf}`);
+    }
+    return TWO_TOOLS_ANSWER;
+  },
+});
 
 const add = tool({
   name: "add",
@@ -61,7 +100,7 @@ export function liveAgent(
     name: "Live Agent",
     model,
     instructions: TWO_TOOLS_INSTRUCTIONS,
-    tools: [add, multiply],
+    tools: [findShelf, countUnits, add, multiply],
     store,
     ...(providers === undefined ? {} : { providers }),
     budgets: { tokens: LIVE_TOKEN_BUDGET },

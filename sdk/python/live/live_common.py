@@ -21,10 +21,34 @@ from hawser_agents.stores.contract import DEFAULT_TENANT
 LIVE_TOKEN_BUDGET = 200_000
 RUN_TIMEOUT_S = 300.0
 SCRATCH_PARENT_VAR = "HAWSER_AGENTS_LIVE_DIR"
-TWO_TOOLS_INSTRUCTIONS = "Use the tools. Call add first, then multiply with its result."
-TWO_TOOLS_INPUT = "Compute (2 + 3) * 4."
-TWO_TOOLS_ANSWER = "20"
+TWO_TOOLS_INSTRUCTIONS = (
+    "Use the tools. After the last tool result, reply with the answer"
+    " and call no more tools."
+)
+TWO_TOOLS_ITEM = "blue lamp"
+TWO_TOOLS_SHELF = "K7"
+TWO_TOOLS_ANSWER = "418"
+TWO_TOOLS_INPUT = (
+    f"How many units are on the shelf that holds the {TWO_TOOLS_ITEM}?"
+    " Call find_shelf first, then count_units with its result, each exactly once."
+)
 EXPECTED_TOOL_RETURNS = 2
+
+
+@tool
+def find_shelf(item: str) -> str:
+    """Return the shelf that holds an item."""
+    if item != TWO_TOOLS_ITEM:
+        raise ValueError(f"unknown item {item}")
+    return TWO_TOOLS_SHELF
+
+
+@tool
+def count_units(shelf: str) -> str:
+    """Return the number of units on a shelf."""
+    if shelf != TWO_TOOLS_SHELF:
+        raise ValueError(f"unknown shelf {shelf}")
+    return TWO_TOOLS_ANSWER
 
 
 @tool
@@ -79,7 +103,7 @@ def live_agent(
         name="Live Agent",
         model=model,
         instructions=TWO_TOOLS_INSTRUCTIONS,
-        tools=[add, multiply],
+        tools=[find_shelf, count_units, add, multiply],
         store=store,
         providers=providers,
         budgets=Budgets(tokens=LIVE_TOKEN_BUDGET),

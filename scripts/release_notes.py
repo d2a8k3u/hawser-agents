@@ -3,10 +3,16 @@ import re
 import sys
 from pathlib import Path
 
-from check_versions import REPO_ROOT, VersionCheckError, version_of_tag
+from check_versions import (
+    REPO_ROOT,
+    REPOSITORY_URL,
+    VersionCheckError,
+    version_of_tag,
+)
 
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 SECTION_HEADING_PREFIX = "## "
+RELATIVE_LINK_START = re.compile(r"\]\((?!https?:|mailto:|#|\))")
 
 
 class ReleaseNotesError(Exception):
@@ -32,12 +38,16 @@ def section(changelog: str, version: str) -> str | None:
     return "\n".join(body[filled[0] : filled[-1] + 1])
 
 
+def pinned_links(notes: str, tag: str) -> str:
+    return RELATIVE_LINK_START.sub(f"]({REPOSITORY_URL}/blob/{tag}/", notes)
+
+
 def notes_for_tag(tag: str, changelog: Path) -> str:
     version = version_of_tag(tag)
     notes = section(changelog.read_text(encoding="utf-8"), version)
     if notes is None:
         raise ReleaseNotesError(f"{changelog.name} has no notes for {version}")
-    return notes
+    return pinned_links(notes, tag)
 
 
 def main(argv: list[str]) -> int:
