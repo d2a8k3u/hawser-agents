@@ -34,7 +34,7 @@ Each 1.x release resumes the unfinished runs of every earlier 1.x release, given
 
 ## Store schema
 
-A minor release that raises the store schema version says so first in its changelog entry. Run `hawser-agents-migrate` before you start that release. Older releases then refuse the store. See [Migrate the store schema](stores.md#migrate-the-store-schema).
+A minor release that raises the store schema version says so first in its changelog entry. Install that release and run its `hawser-agents-migrate` before you start your app on it. Older releases then refuse the store. See [Migrate the store schema](stores.md#migrate-the-store-schema).
 
 ## Your own implementations and objects
 

@@ -370,9 +370,9 @@ The package installs the command `hawser-agents-migrate`; in a TypeScript projec
 
 1. Let runs in flight finish, then stop every process that uses the store.
 2. Back up the database. The backup is the only way back to the older release. For SQLite, copy the database file, and the `-wal` file next to it when there is one. For Postgres, make your usual backup, for example with `pg_dump`.
-3. Preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
+3. Install the new release, because the older command does not know version 2, and preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
 4. Migrate: `hawser-agents-migrate --sqlite <path>`.
-5. Start the new release.
+5. Start your app on the new release.
 6. Close the runs the old release left open. List them with `list_runs(state="open", root_only=False)` and close each abandoned one with `close_run`, as in [List, delete and purge runs](#list-delete-and-purge-runs). Only close runs whose process is gone.
 
 The migration locks the runs table. Postgres gives up after 2 s of waiting for the lock with SQLSTATE `55P03` and the message `stop the app, then rerun migrate`; SQLite gives up after 5 s. Postgres holds the lock for about 6 s per million rows (an estimate). On SQLite the migration first runs `VACUUM`, which rewrites the database file and needs free disk space for a copy of it; if it fails, the store stays at version 1 and you can run the command again.
