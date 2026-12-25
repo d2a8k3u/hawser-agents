@@ -6,7 +6,7 @@ Report it privately through GitHub: open the repository's Security tab and choos
 
 Include the SDK and version, what an attacker controls, what they gain, and the steps or a script that shows it.
 
-Only the latest release gets security fixes.
+Security fixes go to the latest 1.x minor release only. After a new major release, the last minor of the previous major gets them for 6 months. 0.x releases get none. From an older minor, a fix can therefore require the store migration first, which has no step back, so back up the store before you upgrade (see [Migrate the store schema](docs/stores.md#migrate-the-store-schema)). A fix that would stop unfinished runs from resuming comes as a new major release, not for the old one. [Versioning](docs/versioning.md) says what an upgrade can change.
 
 ## What the SDK does not protect
 

@@ -91,7 +91,7 @@ cargo run -p hawser-agents-host-rust --bin bless
 
 `bless` drives every scenario, checks its `expect` block, writes the golden journals and adds a line for each new golden to `conformance/golden-lock.txt`. It also rewrites the bench fixtures in `conformance/bench`. Commit the scenario with its fixtures, goldens and lock lines.
 
-A golden that is in the lock never changes. Replay compares a resumed run with its journal byte for byte, so a changed golden means that unfinished runs of earlier releases stop resuming. `bless` refuses such a change and writes nothing. When the change is intended, delete the golden's line from `golden-lock.txt`, run `bless` again, and start the changelog entry with the step that keeps users' runs working.
+A golden that is in the lock never changes. Replay compares a resumed run with its journal byte for byte, so a changed golden means that unfinished runs of earlier releases stop resuming. `bless` refuses such a change and writes nothing. Only a new major release may make one (see [Versioning](docs/versioning.md)). For that release, delete the golden's line from `golden-lock.txt`, run `bless` again, and start the changelog entry with the step that keeps users' runs working.
 
 `conformance/encryption/vectors.json` only grows: rows that earlier releases sealed must keep opening. A change to the sealed format is a new envelope version that the SDKs read next to the old one. The two newer-envelope cases are the exception: they use the first tag that no release reads (`hae3`), so a new envelope version moves them to the next tag.
 
@@ -138,7 +138,7 @@ Commit subjects follow [Conventional Commits](https://www.conventionalcommits.or
 
 The Python and npm packages share one version. A release reaches `main` through a pull request, and a tag on `main` publishes it.
 
-1. On a release branch, raise the version in `Cargo.toml` (`workspace.package.version`), `sdk/python/pyproject.toml`, `sdk/typescript/package.json` and every `sdk/typescript/npm/<platform>/package.json`, then update the lockfiles with uv 0.12.22 or newer:
+1. Pick the version number by [Versioning](docs/versioning.md). On a release branch, raise the version in `Cargo.toml` (`workspace.package.version`), `sdk/python/pyproject.toml`, `sdk/typescript/package.json` and every `sdk/typescript/npm/<platform>/package.json`, then update the lockfiles with uv 0.12.22 or newer:
 
    ```
    cargo update --workspace
@@ -146,14 +146,16 @@ The Python and npm packages share one version. A release reaches `main` through 
    (cd sdk/typescript && npm install --package-lock-only)
    ```
 
-   `scripts/check_versions.py` fails while any manifest differs.
-2. Add a `## <version> (<date>)` section to `CHANGELOG.md` with the user-visible changes, and say whether unfinished runs of the previous version resume on it. They do not when the release changes what replay still compares: permission verdicts, tool or hand-off limits, child admission, workflow logic, or the shape, order or encoding of journal entries (see [Upgrade the SDK](docs/stores.md#upgrade-the-sdk)); then say so first, with the step that keeps users' runs working. The section becomes the GitHub Release notes.
+   Also point the repository links in `sdk/python/README.md` and `sdk/typescript/README.md` at `v<version>`. `scripts/check_versions.py` fails while a manifest or one of these links differs.
+2. Add a `## <version> (<date>)` section to `CHANGELOG.md` with the user-visible changes. Every release says there whether unfinished runs of the previous version resume on it. They stop resuming when a release changes what replay still compares: permission verdicts, tool or hand-off limits, child admission, workflow logic, or the shape, order or encoding of journal entries (see [Upgrade the SDK](docs/stores.md#upgrade-the-sdk)). Such a change goes only into a new major release, and its section says so first, with the step that keeps users' runs working. The section becomes the GitHub Release notes.
 3. Run `scripts/bench-gate.sh` on an otherwise idle machine with `HAWSER_AGENTS_BUDGET_SCALE` unset (see [Benchmarks](#benchmarks)). Continue only when it exits with 0. On 3, run it again. On any other code, stop and fix the cause.
 4. Open a pull request into `main` and merge it once the required checks pass.
-5. Before you tag, run the release checks on the merged commit. Each must exit with 0, and the last one prints the release notes:
+5. Before you tag, run the release checks on the merge commit of the pull request. `main` can move between the check and the tag, so work with that commit's sha, which the first command prints. Each check must exit with 0, and the last one prints the release notes:
 
    ```
-   git switch main && git pull --ff-only
+   gh pr view <number> --json mergeCommit --jq .mergeCommit.oid
+   git fetch origin
+   git switch --detach <sha>
    python3 scripts/check_versions.py --tag v<version>
    python3 scripts/check_tag_on_main.py
    python3 scripts/release_notes.py --tag v<version>
@@ -162,7 +164,7 @@ The Python and npm packages share one version. A release reaches `main` through 
 6. Tag that commit and push the tag:
 
    ```
-   git tag v<version>
+   git tag v<version> <sha>
    git push origin v<version>
    ```
 
