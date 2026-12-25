@@ -14,7 +14,7 @@ You need Python 3.11 or newer. The SDK runs on `asyncio` only. The import name i
 
 Wheels are built for Linux x64 and arm64 (glibc 2.28 or newer) and macOS arm64. On other platforms pip builds from source, which needs a Rust toolchain.
 
-The SDK is in beta. An upgrade can stop unfinished runs from resuming, so read the [changelog](https://github.com/d2a8k3u/hawser-agents/blob/main/CHANGELOG.md) before you update.
+The SDK follows [Semantic Versioning](https://semver.org/). A later 1.x release resumes the unfinished runs of an earlier 1.x release while your code's inputs stay the same. [Versioning](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/versioning.md) says what each kind of release can change.
 
 ## Quickstart
 
@@ -90,23 +90,24 @@ async def approve() -> None:
 
 `start` prints `suspended`: the model asked for `refund`, and the run waits in `runs.db` before the tool is called. `approve` can run in another process or after a restart, as long as it builds the same agent on the same store; it calls `refund` and the run continues to the model's answer. `deny` sends the model a reason instead. When a process dies in the middle of a run, `resume("refund-1234")` continues it from the last step in the store.
 
-[Stores, resume and approvals](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/stores.md) covers Postgres, store failures and closing runs that nobody continues.
+[Stores, resume and approvals](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/stores.md) covers Postgres, store failures and closing runs that nobody continues.
 
 ## Documentation
 
 The guides cover both SDKs, with Python and TypeScript examples side by side:
 
-- [Agents, tools and permissions](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/agents.md)
-- [Providers and models](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/providers.md)
-- [Stores, resume and approvals](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/stores.md)
-- [Streaming and cancellation](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/streaming.md)
-- [Tenancy and MCP servers](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/mcp.md)
-- [Composing agents and workflows](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/composition.md)
-- [Long-term memory](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/memory.md)
-- [Agent files](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/agent-files.md)
-- [Journal contents and redaction](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/journal.md)
-- [Tracing and logs](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/observability.md)
-- [Errors](https://github.com/d2a8k3u/hawser-agents/blob/main/docs/errors.md)
+- [Agents, tools and permissions](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/agents.md)
+- [Providers and models](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/providers.md)
+- [Stores, resume and approvals](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/stores.md)
+- [Streaming and cancellation](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/streaming.md)
+- [Tenancy and MCP servers](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/mcp.md)
+- [Composing agents and workflows](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/composition.md)
+- [Long-term memory](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/memory.md)
+- [Agent files](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/agent-files.md)
+- [Journal contents and redaction](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/journal.md)
+- [Tracing and logs](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/observability.md)
+- [Errors](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/errors.md)
+- [Versioning](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/docs/versioning.md)
 
 ## Differences from the TypeScript SDK
 
@@ -122,4 +123,4 @@ The guides cover both SDKs, with Python and TypeScript examples side by side:
 
 ## Development
 
-See [CONTRIBUTING.md](https://github.com/d2a8k3u/hawser-agents/blob/main/CONTRIBUTING.md) for building from the repository and running the tests.
+See [CONTRIBUTING.md](https://github.com/d2a8k3u/hawser-agents/blob/v1.0.0/CONTRIBUTING.md) for building from the repository and running the tests.

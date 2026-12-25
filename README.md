@@ -25,7 +25,7 @@ npm install hawser-agents
 
 On other platforms, pip builds the Python package from source, which needs a Rust toolchain.
 
-Both SDKs are in beta. An upgrade can stop unfinished runs from resuming, so read the [changelog](CHANGELOG.md) before you update.
+Both SDKs follow [Semantic Versioning](https://semver.org/). A later 1.x release resumes the unfinished runs of an earlier 1.x release while your code's inputs stay the same. [Versioning](docs/versioning.md) says what each kind of release can change.
 
 ## Quickstart
 
@@ -179,6 +179,7 @@ async function approve(): Promise<void> {
 - [Journal contents and redaction](docs/journal.md): what is stored, secrets, redaction.
 - [Tracing and logs](docs/observability.md)
 - [Errors](docs/errors.md)
+- [Versioning](docs/versioning.md): what a patch, minor and major release can change.
 
 The [Python](sdk/python/README.md) and [TypeScript](sdk/typescript/README.md) READMEs list what differs between the two SDKs.
 

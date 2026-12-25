@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from check_versions import (
     VersionCheckError,
+    link_problems,
+    read_package_readmes,
     read_versions,
     version_of_tag,
     version_problems,
@@ -71,3 +73,40 @@ def test_read_versions_refuses_a_tree_without_platform_packages(tmp_path: Path) 
         VersionCheckError, match="no platform package under sdk/typescript/npm"
     ):
         read_versions(tmp_path)
+
+
+def test_link_problems_name_each_ref_off_the_tag() -> None:
+    blob = "https://github.com/d2a8k3u/hawser-agents/blob"
+
+    problems = link_problems(
+        "1.0.0",
+        {
+            "a": f"[Agents]({blob}/main/docs/agents.md)\n"
+            f"[Errors]({blob}/v0.9.0/docs/errors.md) [Stores]({blob}/main/docs/stores.md)\n",
+            "b": f"[Agents]({blob}/v1.0.0/docs/agents.md)\n",
+        },
+    )
+
+    assert problems == [
+        "a links to main, expected v1.0.0",
+        "a links to v0.9.0, expected v1.0.0",
+    ]
+
+
+def test_link_problems_ignore_other_urls() -> None:
+    readme = (
+        "https://github.com/d2a8k3u/hawser-agents/issues\n"
+        "https://www.npmjs.com/package/hawser-agents\n"
+        "https://pypi.org/project/hawser-agents/\n"
+        "https://github.com/d2a8k3u/hawser-agents/tree/main/docs\n"
+        "https://github.com/d2a8k3u/other/blob/main/README.md\n"
+    )
+
+    assert link_problems("1.0.0", {"a": readme}) == []
+
+
+def test_read_package_readmes_refuses_a_missing_readme(tmp_path: Path) -> None:
+    write(tmp_path / "sdk/python/README.md", "# Python\n")
+
+    with pytest.raises(VersionCheckError, match="sdk/typescript/README.md"):
+        read_package_readmes(tmp_path)
