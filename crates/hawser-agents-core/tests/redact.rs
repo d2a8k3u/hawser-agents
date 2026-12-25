@@ -1,7 +1,8 @@
 use hawser_agents_core::Run;
 use hawser_agents_core::canonical;
+use hawser_agents_core::history::Piece;
 use hawser_agents_core::redact::{
-    JsonStreamRedactor, Pointer, Secrets, StreamRedactor, redact_output, redact_text,
+    JsonStreamRedactor, Pointer, Secrets, StreamRedactor, redact_output, redact_parts, redact_text,
 };
 use serde_json::{Value, json};
 
@@ -1127,15 +1128,20 @@ fn written_by_model(secret: &str, random: &mut Lcg) -> String {
     }
     secret
         .chars()
-        .map(|character| match (random.below(4), character) {
+        .map(|character| match (random.below(5), character) {
             (0, _) => unicode_escaped(character, true),
             (1, _) => unicode_escaped(character, false),
             (2, '/') => r"\/".to_owned(),
-            (_, '"') => r#"\""#.to_owned(),
-            (_, '\\') => r"\\".to_owned(),
-            (_, literal) => literal.to_string(),
+            (3, _) => character.to_string(),
+            _ => json_escaped(character),
         })
         .collect()
+}
+
+fn json_escaped(character: char) -> String {
+    let quoted = canonical::string(character.encode_utf8(&mut [0; 4]));
+    let quoted = quoted.as_str();
+    quoted[1..quoted.len() - 1].to_owned()
 }
 
 fn json_stream_filler(random: &mut Lcg) -> String {
@@ -1222,6 +1228,448 @@ fn json_stream_hold_back_bounded() {
     }
     emitted.push_str(&redactor.finish(&secrets));
     assert!(emitted == args, "long args without a secret changed");
+}
+
+const HALF_ESCAPED_WRITINGS: [&str; 3] = [r#"p\"w\d-77"#, r#"p"w\\d-77"#, r"p\u0022w\d-77"];
+const HALF_ESCAPED_SHOWN_CLEAR: [&str; 4] = [
+    JSON_STREAM_ESCAPED,
+    r#"p\"w\d-77"#,
+    r#"p"w\\d-77"#,
+    r"p\u0022w\d-77",
+];
+const HALF_ESCAPED_PLACEHOLDER: &str = "[REDACTED:escaped]";
+const PLACEHOLDER_START: &str = "[REDACTED:";
+const STARTS_WITH_BACKSLASH: &str = "\\lead-a1b2";
+const ENDS_WITH_BACKSLASH: &str = "trail-c3d4\\";
+const ENDS_WITH_TWO_BACKSLASHES: &str = "trail-c3d4\\\\";
+const TWO_ADJACENT_BACKSLASHES: &str = "mid\\\\dle-e5f6";
+const BACKSLASH_BEFORE_QUOTE: &str = "quo\\\"te-k1l2";
+const BACKSLASH_BEFORE_LINE_FEED: &str = "ctl\\\nx-m3n4";
+const CONTROL_CHARACTERS: &str = "line-g7\nfeed\u{1f}h8";
+const HOLDS_ESCAPED_SOLIDUS: &str = r"sla\/sh-i9j0";
+const HOLDS_UNICODE_ESCAPE: &str = r"uni\u0041code-9";
+const SHORT_ONCE_UNESCAPED: &str = r"\u0041b\u0043d";
+const EVERY_CHOICE_SECRETS: [&str; 6] = [
+    JSON_STREAM_ESCAPED,
+    STARTS_WITH_BACKSLASH,
+    ENDS_WITH_BACKSLASH,
+    TWO_ADJACENT_BACKSLASHES,
+    CONTROL_CHARACTERS,
+    HOLDS_ESCAPED_SOLIDUS,
+];
+const RUNS_OUTSIDE_THE_BOUNDS: [&str; 10] = [
+    r"mid\dle-e5f6 ",
+    r"mid\\\\\dle-e5f6 ",
+    r"mid\\\\\\\\\dle-e5f6 ",
+    r#"quo"te-k1l2 "#,
+    r#"quo\\\\"te-k1l2 "#,
+    "ctl\nx-m3n4 ",
+    "ctl\\\\\\\nx-m3n4 ",
+    r"ctl\nx-m3n4 ",
+    r"ctl\\\\nx-m3n4 ",
+    r"trail-c3d4\ ",
+];
+const NEAR_MISSES: [&str; 5] = [
+    r#"{"k":"p\"w\d-7"}"#,
+    r#"{"k":"p\"w\x-77"}"#,
+    r#"{"k":"q\"w\d-77"}"#,
+    r#"{"k":"p"w\\d-7 7"}"#,
+    r#"p\"w\d-7"#,
+];
+const VALID_ARGUMENTS_WITHOUT_A_SECRET: &str =
+    r#"{"deep":[1,{"quoted":"a\\b \"q\" \n p\"w"}],"k":"plain words"}"#;
+const SHORTER_SECRET: &str = "pre-fix1";
+const LONGER_SECRET: &str = "pre-fix1\"\\tail";
+const INNER_SECRET: &str = "x1\\tail-9";
+const OUTER_SECRET: &str = "wrap\"x1\\tail-9";
+const EXTENDED_SECRET: &str = "ch\"ain-12";
+const EXTENDING_SECRET: &str = "ch\"ain-12\\tail";
+const SSE_MESSAGE: &str = "message";
+const HTTP_OK: u16 = 200;
+const UNPARSABLE_ARGUMENT_FRAGMENTS: [&str; 5] = [
+    r#"{"a":"p\"w"#,
+    r#"\d-77","b":"p"#,
+    r#""w\\d-77","c":"p\u00"#,
+    r"22w\d-7",
+    r#"7""#,
+];
+const UNPARSABLE_ARGUMENTS_REDACTED: &str =
+    r#"{"a":"[REDACTED:escaped]","b":"[REDACTED:escaped]","c":"[REDACTED:escaped]""#;
+const UNICODE_ESCAPED_BACKSLASH: &str = r"\u005c";
+const BACKSLASHES_ONLY_SECRET: &str = r"\u005c\u005c\u005c\u005c";
+const BACKSLASHES_ONLY_SECRET_UNESCAPED: &str = r"\\\\\\\\";
+const BACKSLASH_RUN_ESCAPES: std::ops::RangeInclusive<usize> = 6..=30;
+const BACKSLASH_RUNS_SHOWN: [(usize, &str); 2] = [
+    (9, r"a[REDACTED:slashes]\\b"),
+    (13, "a[REDACTED:slashes][REDACTED:slashes]b"),
+];
+
+fn half_escaped_secrets() -> Secrets {
+    secrets(&[
+        ("escaped", JSON_STREAM_ESCAPED),
+        ("leading", STARTS_WITH_BACKSLASH),
+        ("trailing", ENDS_WITH_BACKSLASH),
+        ("adjacent", TWO_ADJACENT_BACKSLASHES),
+        ("control", CONTROL_CHARACTERS),
+        ("solidus", HOLDS_ESCAPED_SOLIDUS),
+    ])
+}
+
+fn normalized(json_text: &str) -> String {
+    json_streamed(&Secrets::default(), &[json_text])
+}
+
+fn plain_or_escaped_writings(secret: &str) -> Vec<String> {
+    let mut writings = vec![String::new()];
+    for character in secret.chars() {
+        let escaped = json_escaped(character);
+        let plain = character.to_string();
+        let choices = if escaped == plain {
+            vec![plain]
+        } else {
+            vec![plain, escaped]
+        };
+        writings = writings
+            .iter()
+            .flat_map(|written| {
+                choices
+                    .iter()
+                    .map(move |choice| format!("{written}{choice}"))
+            })
+            .collect();
+    }
+    writings
+}
+
+fn journaled_arguments(secrets: &Secrets, arguments: canonical::Canonical) -> String {
+    let call = Piece::ToolCall {
+        id: "c1".to_owned(),
+        name: "echo".to_owned(),
+        arguments,
+    };
+    match redact_parts(secrets, vec![call]).remove(0) {
+        Piece::ToolCall { arguments, .. } => arguments.as_str().to_owned(),
+        other => panic!("a tool call became {other:?}"),
+    }
+}
+
+#[test]
+fn half_escaped_secret_is_redacted_in_streamed_arguments() {
+    let secrets = json_stream_secrets();
+
+    for writing in HALF_ESCAPED_WRITINGS {
+        let arguments = format!(r#"{{"k":"{writing}"}}"#);
+        assert_eq!(
+            json_streamed(&secrets, &[&arguments]),
+            format!(r#"{{"k":"{HALF_ESCAPED_PLACEHOLDER}"}}"#),
+            "{writing}"
+        );
+    }
+}
+
+#[test]
+fn half_escaped_stream_split_at_every_byte_equals_one_push() {
+    let one_value = json_stream_secrets();
+    let value_extending_another = secrets(&[
+        ("extended", EXTENDED_SECRET),
+        ("extending", EXTENDING_SECRET),
+    ]);
+
+    for writing in HALF_ESCAPED_WRITINGS {
+        assert_every_split_equals_one_push(
+            &one_value,
+            &format!(r#"{{"a":"\\","k":"{writing}\\","z":"p\"w"}}"#),
+            &format!(r#"{{"a":"\\","k":"{HALF_ESCAPED_PLACEHOLDER}\\","z":"p\"w"}}"#),
+        );
+    }
+    assert_every_split_equals_one_push(
+        &value_extending_another,
+        r#"{"k":"ch\"ain-12\tail"}"#,
+        r#"{"k":"[REDACTED:extending]"}"#,
+    );
+    assert_every_split_equals_one_push(
+        &value_extending_another,
+        r#"{"k":"ch\"ain-12\tai!"}"#,
+        r#"{"k":"[REDACTED:]\tai!"}"#,
+    );
+}
+
+fn assert_every_split_equals_one_push(secrets: &Secrets, arguments: &str, one_push: &str) {
+    assert_eq!(json_streamed(secrets, &[arguments]), one_push);
+    for split in char_boundaries(arguments) {
+        let (head, tail) = arguments.split_at(split);
+        assert_eq!(
+            json_streamed(secrets, &[head, tail]),
+            one_push,
+            "{arguments} split {split}"
+        );
+    }
+    assert_eq!(
+        json_streamed(secrets, &single_chars(arguments)),
+        one_push,
+        "{arguments}"
+    );
+}
+
+#[test]
+fn every_plain_or_escaped_choice_per_character_is_redacted() {
+    let secrets = half_escaped_secrets();
+    let mut random = Lcg(JSON_STREAM_SEED);
+
+    for secret in EVERY_CHOICE_SECRETS {
+        for writing in plain_or_escaped_writings(secret) {
+            let shown = json_streamed(&secrets, &[&format!(r#"{{"k":"{writing}"}}"#)]);
+            assert!(shown.contains(PLACEHOLDER_START), "{writing} shown {shown}");
+            assert!(
+                !shown.contains(&normalized(&writing)),
+                "{writing} shown {shown}"
+            );
+        }
+    }
+    for case in 0..JSON_STREAM_GENERATED_CASES {
+        let secret = random.pick(&EVERY_CHOICE_SECRETS);
+        let mut arguments = json_stream_filler(&mut random);
+        arguments.push_str(&written_by_model(secret, &mut random));
+        arguments.push_str(&json_stream_filler(&mut random));
+        let one_push = json_streamed(&secrets, &[&arguments]);
+        let chunks = random_chunks(&arguments, &mut random);
+
+        assert_eq!(
+            json_streamed(&secrets, &chunks),
+            one_push,
+            "case {case}: {arguments} as {chunks:?}"
+        );
+        for writing in plain_or_escaped_writings(secret) {
+            assert!(
+                !one_push.contains(&normalized(&writing)),
+                "case {case}: {arguments} leaked {writing} as {one_push}"
+            );
+        }
+    }
+}
+
+#[test]
+fn backslash_runs_outside_the_bounds_stay_clear() {
+    let secrets = secrets(&[
+        ("adjacent", TWO_ADJACENT_BACKSLASHES),
+        ("quote", BACKSLASH_BEFORE_QUOTE),
+        ("control", BACKSLASH_BEFORE_LINE_FEED),
+        ("trailing", ENDS_WITH_TWO_BACKSLASHES),
+    ]);
+
+    for text in RUNS_OUTSIDE_THE_BOUNDS {
+        assert_eq!(json_streamed(&secrets, &[text]), text, "{text}");
+    }
+    assert_eq!(
+        json_streamed(&secrets, &[r"trail-c3d4\\\ "]),
+        "[REDACTED:trailing] "
+    );
+    assert_eq!(
+        json_streamed(&secrets, &[r"trail-c3d4\\\\\ "]),
+        r"[REDACTED:]\ "
+    );
+}
+
+#[test]
+fn arguments_without_a_secret_are_unchanged() {
+    let secrets = half_escaped_secrets();
+
+    assert_eq!(
+        json_streamed(&secrets, &[JSON_STREAM_INVALID_ESCAPES]),
+        JSON_STREAM_INVALID_ESCAPES_NORMALIZED
+    );
+    for text in NEAR_MISSES
+        .into_iter()
+        .chain([VALID_ARGUMENTS_WITHOUT_A_SECRET])
+    {
+        assert_eq!(json_streamed(&secrets, &[text]), text, "{text}");
+    }
+    for text in NEAR_MISSES.into_iter().chain([JSON_STREAM_INVALID_ESCAPES]) {
+        let unparsable = canonical::string(text);
+        assert_eq!(
+            journaled_arguments(&secrets, unparsable.clone()),
+            unparsable.as_str(),
+            "{text}"
+        );
+    }
+    let valid: Value = serde_json::from_str(VALID_ARGUMENTS_WITHOUT_A_SECRET).unwrap();
+    assert_eq!(
+        journaled_arguments(&secrets, canonical::encode(&valid)),
+        VALID_ARGUMENTS_WITHOUT_A_SECRET
+    );
+}
+
+#[test]
+fn exact_form_wins_and_keeps_its_placeholder() {
+    let secrets = secrets(&[
+        ("shorter", SHORTER_SECRET),
+        ("longer", LONGER_SECRET),
+        ("inner", INNER_SECRET),
+        ("outer", OUTER_SECRET),
+    ]);
+
+    let shown = [
+        r#"pre-fix1"\tail"#,
+        r#"pre-fix1\"\\tail"#,
+        r#"pre-fix1\"\tail"#,
+        r#"pre-fix1"\\tail"#,
+        r#"wrap\"x1\tail-9"#,
+        r#"pre-fix1\"\tai"#,
+    ]
+    .map(|written| json_streamed(&secrets, &[&format!(r#"{{"k":"{written}"}}"#)]));
+
+    assert_eq!(
+        shown,
+        [
+            r#"{"k":"[REDACTED:longer]"}"#,
+            r#"{"k":"[REDACTED:]"}"#,
+            r#"{"k":"[REDACTED:longer]"}"#,
+            r#"{"k":"[REDACTED:longer]"}"#,
+            r#"{"k":"[REDACTED:outer]"}"#,
+            r#"{"k":"[REDACTED:]\"\tai"}"#,
+        ]
+    );
+}
+
+fn openai_call_batches(effect: u64, argument_fragments: &[&str]) -> Vec<Value> {
+    let mut chunks: Vec<Value> = argument_fragments
+        .iter()
+        .map(|fragment| json!({"index": 0, "function": {"arguments": fragment}}))
+        .collect();
+    chunks[0]["id"] = json!("c1");
+    chunks[0]["type"] = json!("function");
+    chunks[0]["function"]["name"] = json!("echo");
+    let mut deltas: Vec<Value> = chunks
+        .into_iter()
+        .map(|call| json!({"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": null}))
+        .collect();
+    deltas.push(json!({"index": 0, "delta": {}, "finish_reason": "tool_calls"}));
+    deltas
+        .into_iter()
+        .map(|choice| {
+            let data = json!({"choices": [choice]}).to_string();
+            json!({
+                "type": "model_stream",
+                "effect": effect,
+                "events": [{"event": SSE_MESSAGE, "data": data}],
+            })
+        })
+        .collect()
+}
+
+fn stream_end(effect: u64) -> Value {
+    json!({
+        "type": "model_result",
+        "effect": effect,
+        "stream_end": {"status": HTTP_OK, "headers": {}},
+        "now_ms": 0,
+        "random": 0,
+    })
+}
+
+fn streamed_arguments(docs: &[Value]) -> String {
+    docs.iter()
+        .filter_map(|ok| ok["stream"].as_array())
+        .flatten()
+        .filter(|item| item["type"] == "tool_call_delta")
+        .map(|item| item["arguments"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn unparsable_arguments_are_redacted_in_the_journal() {
+    let session = json!({
+        "secrets": {"user": {"escaped": JSON_STREAM_ESCAPED}},
+        "stream": true,
+        "capture_content": true,
+    });
+    let mut run = Run::new();
+    let tools = vec![code_tool("echo", "Echo")];
+    let started = send(&mut run, &start(OPENAI_MODEL, tools, session.clone()));
+    let effect = model_effect(&started);
+    let mut docs: Vec<Value> = openai_call_batches(effect, &UNPARSABLE_ARGUMENT_FRAGMENTS)
+        .iter()
+        .map(|batch| send(&mut run, batch))
+        .collect();
+    docs.push(send(&mut run, &stream_end(effect)));
+    let ended = &docs[docs.len() - 1];
+
+    for doc in &docs {
+        for sink in SINKS.into_iter().chain(["stream"]) {
+            for clear in HALF_ESCAPED_SHOWN_CLEAR {
+                assert!(!holds(&doc[sink], clear), "{clear:?} in {sink}: {doc}");
+            }
+        }
+    }
+    assert_eq!(streamed_arguments(&docs), UNPARSABLE_ARGUMENTS_REDACTED);
+    let responded = &ended["events"][0];
+    assert_eq!(responded["type"], "model_responded", "{ended}");
+    assert_eq!(
+        responded["content"][0]["arguments"], UNPARSABLE_ARGUMENTS_REDACTED,
+        "{ended}"
+    );
+    assert_eq!(
+        entries(ended)[0]["response"]["content"],
+        responded["content"]
+    );
+
+    let journal: Vec<String> = [&started]
+        .into_iter()
+        .chain(&docs)
+        .flat_map(entry_texts)
+        .collect();
+    let resumed = send(
+        &mut Run::new(),
+        &json!({"type": "resume", "v": 1, "journal": journal, "session": session}),
+    );
+    assert_eq!(entry_texts(&resumed), Vec::<String>::new(), "{resumed}");
+    assert_eq!(resumed["effects"], ended["effects"]);
+    assert_eq!(resumed["status"], ended["status"]);
+}
+
+#[test]
+fn value_holding_its_own_escape_sequence_is_redacted_when_written_unescaped() {
+    let secrets = secrets(&[
+        ("solidus", HOLDS_ESCAPED_SOLIDUS),
+        ("unicode", HOLDS_UNICODE_ESCAPE),
+        ("short", SHORT_ONCE_UNESCAPED),
+    ]);
+
+    let shown = [
+        HOLDS_ESCAPED_SOLIDUS,
+        HOLDS_UNICODE_ESCAPE,
+        SHORT_ONCE_UNESCAPED,
+    ]
+    .map(|written| json_streamed(&secrets, &[&format!(r#"{{"k":"{written}"}}"#)]));
+
+    assert_eq!(
+        shown,
+        [
+            r#"{"k":"[REDACTED:solidus]"}"#,
+            r#"{"k":"[REDACTED:unicode]"}"#,
+            r#"{"k":"AbCd"}"#,
+        ]
+    );
+}
+
+#[test]
+fn value_holding_its_own_escape_sequence_for_backslashes_only_is_redacted_in_every_run() {
+    let secrets = secrets(&[("slashes", BACKSLASHES_ONLY_SECRET)]);
+    let run_between = |escapes: usize| format!("a{}b", UNICODE_ESCAPED_BACKSLASH.repeat(escapes));
+
+    for escapes in BACKSLASH_RUN_ESCAPES {
+        let arguments = run_between(escapes);
+        let one_push = json_streamed(&secrets, &[&arguments]);
+
+        assert!(
+            !one_push.contains(BACKSLASHES_ONLY_SECRET_UNESCAPED),
+            "{arguments} shown {one_push}"
+        );
+        assert_every_split_equals_one_push(&secrets, &arguments, &one_push);
+    }
+    for (escapes, shown) in BACKSLASH_RUNS_SHOWN {
+        assert_eq!(json_streamed(&secrets, &[&run_between(escapes)]), shown);
+    }
 }
 
 const SECRET_FORMS_VECTORS: &str = include_str!(concat!(

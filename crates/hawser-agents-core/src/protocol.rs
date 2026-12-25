@@ -763,7 +763,7 @@ const SECRET_GROUPS: [SecretGroup; 3] = [
         placeholder: mcp_secret_placeholder,
     },
 ];
-const SECRET_VALUE_MIN_BYTES: usize = 8;
+pub(crate) const SECRET_VALUE_MIN_BYTES: usize = 8;
 const SECRET_VALUE_MAX_BYTES: usize = 8 * 1024;
 const MAX_SECRET_VALUES: usize = 128;
 

@@ -59,7 +59,7 @@ The only way back to 0.1.x is the backup, and restoring it loses every run made 
 - The `StartError` for `gemini-4-live` models says why they are refused: the Live API is a realtime audio session, and the SDK calls models one request at a time.
 - TypeScript `http` calls (loopback only) are never sent through a proxy, also with `NODE_USE_ENV_PROXY` set.
 - Working on the Python SDK needs uv 0.12.22 or newer.
-- Registered secrets are also redacted when they are written in base64, hex, percent-encoding or JSON escapes, so text that showed such a form now shows `[REDACTED:name]`. A run uses more memory for this, up to 45 times the length of a secret plus 2 KB for each secret, and up to 32 KB for each run on top. Entries journaled by earlier releases are not rewritten. See [Secrets](docs/journal.md#secrets).
+- Registered secrets are also redacted when they are written in base64, hex, percent-encoding or JSON escapes, so text that showed such a form now shows `[REDACTED:name]`. In tool-call arguments, a value holding `"` or `\` is also redacted when only some of those characters are escaped. A run uses more memory for this, up to 45 times the length of a secret plus 2 KB for each secret, and up to 32 KB for each run on top. Entries journaled by earlier releases are not rewritten. See [Secrets](docs/journal.md#secrets).
 
 ### Fixed
 

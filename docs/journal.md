@@ -61,9 +61,11 @@ These encoded forms of a value are replaced too:
 - base64 and URL-safe base64, with or without padding, also inside a longer base64 string such as a `Basic` authorization header. Inside a longer string, up to 4 bits of the secret stay in the character at each end.
 - Hex in lower or upper case.
 - Percent-encoding with uppercase hex that leaves only letters, digits and `-._~` unencoded, or those and `!*'()`, as `encodeURIComponent` does.
-- JSON string escapes.
+- JSON string escapes. In tool-call arguments, a value holding `"`, `\` or a control character is also replaced when only some of those characters are escaped.
 
-Streamed tool-call arguments may show `[REDACTED:]` without a name. A run holds the forms in memory: up to 45 times the length of a secret plus 2 KB for each secret, and up to 32 KB for each run on top. A plain ASCII key takes about 9 times its length. Redaction applies when an entry is written and does not rewrite stored entries.
+A value that holds `\/` or a `\uXXXX` sequence more than once is replaced only when all of them are written the same way.
+
+Tool-call arguments may show `[REDACTED:]` without a name: streamed ones, and journaled ones that are not valid JSON. A run holds the forms in memory: up to 45 times the length of a secret plus 2 KB for each secret, and up to 32 KB for each run on top. A plain ASCII key takes about 9 times its length. Redaction applies when an entry is written and does not rewrite stored entries.
 
 A name is 1 to 64 characters of `A-Za-z0-9_-`. A value is 8 to 8,192 bytes, and a run can register at most 128 values, counting the provider keys and bearer tokens. A value outside these bounds fails the start with a `StartError` that names the source and never shows the value, so leave out dummy keys, for example for a local model on loopback.
 

@@ -291,6 +291,44 @@ test("streamEvents masks secret forms", async (t) => {
   }
 });
 
+const HALF_ESCAPED_SECRET = 'p"w\\d-77';
+const HALF_ESCAPED_PIECES = ['{"note":"p\\"w', '\\d-77"'];
+const HALF_ESCAPED_SHOWN_CLEAR = [HALF_ESCAPED_SECRET, 'p\\"w\\d-77'];
+const UNPARSABLE_ARGUMENTS_REDACTED = '{"note":"[REDACTED:tool_secret]"';
+
+function stringLeaves(value: unknown): string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.values(value).flatMap(stringLeaves);
+  }
+  return [];
+}
+
+test("streamEvents masks a half-escaped secret in unparsable arguments", async (t) => {
+  const store = new InMemoryStore();
+  const server = await fake(t, {
+    replies: [streamReply(chatToolCallStream("note", HALF_ESCAPED_PIECES)), sseReply("openai-stream-text")],
+  });
+
+  const events = await collect(
+    streamingAgent(CHAT_MODEL, server.url, { tools: [note], store, secrets: { tool_secret: HALF_ESCAPED_SECRET } }).streamEvents("Note it.", {
+      runId: RUN_ID,
+    }),
+  );
+
+  const [call] = streamedCalls(events);
+  assert.equal(call.arguments, UNPARSABLE_ARGUMENTS_REDACTED);
+  const journaled = stringLeaves(await journal(store, RUN_ID));
+  assert.ok(journaled.includes(UNPARSABLE_ARGUMENTS_REDACTED), "placeholder journaled");
+  assert.deepEqual(
+    journaled.filter((leaf) => HALF_ESCAPED_SHOWN_CLEAR.some((clear) => leaf.includes(clear))),
+    [],
+  );
+  assert.equal(doneOf(events).result.status, "completed");
+});
+
 test("stream projection unchanged", async (t) => {
   const streamed = await fake(t, { replies: toolCallReplies("openai") });
   const evented = await fake(t, { replies: toolCallReplies("openai") });

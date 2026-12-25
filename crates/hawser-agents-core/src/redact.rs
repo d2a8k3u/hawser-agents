@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::Arc;
+use std::ops::RangeInclusive;
+use std::sync::{Arc, LazyLock};
 
 use serde_json::Value;
 
@@ -33,6 +34,18 @@ pub(crate) const UNICODE_ESCAPE_PREFIX: &[u8] = b"\\u";
 const UNICODE_ESCAPE_LEN: usize = 6;
 const HEX_RADIX: u32 = 16;
 const HEX_DIGIT_BITS: u32 = 4;
+const BACKSLASH: u8 = b'\\';
+const QUOTE: u8 = b'"';
+const ANY_NUMBER_OF_BACKSLASHES: usize = usize::MAX;
+
+static CONTROL_ESCAPES_AFTER_BACKSLASH: LazyLock<Vec<String>> = LazyLock::new(|| {
+    (0..JSON_ESCAPED_BELOW)
+        .map(|control| {
+            let escaped = json_string_body(char::from(control).encode_utf8(&mut [0; 4]));
+            escaped[ESCAPE_INTRODUCER.len_utf8()..].to_owned()
+        })
+        .collect()
+});
 
 #[derive(Default)]
 pub struct Secrets {
@@ -46,7 +59,28 @@ struct Matcher {
     first_pairs: Vec<u64>,
     first_bytes: [u64; BYTE_WORDS],
     prefixes: PrefixFilter,
+    half_escaped: Option<Box<HalfEscaped>>,
     named_text: Arc<NamedText>,
+}
+
+#[derive(Default)]
+struct HalfEscaped {
+    patterns: Vec<Pattern>,
+    first_bytes: [u64; BYTE_WORDS],
+    longest_written: usize,
+    most_leading_backslashes: usize,
+}
+
+enum Writing {
+    Whole(usize),
+    Unfinished,
+    Absent,
+}
+
+enum Found<'m> {
+    Secret { form: &'m Form, len: usize },
+    Unfinished,
+    Nothing,
 }
 
 #[derive(Default)]
@@ -77,11 +111,13 @@ impl Secrets {
             named_text,
             decoded,
             in_json,
+            half_escaped,
         } = derive(named_values);
         let named_text = Arc::new(named_text);
-        let in_json = (!in_json.is_empty()).then(|| Matcher::new(Arc::clone(&named_text), in_json));
+        let in_json = (!in_json.is_empty())
+            .then(|| Matcher::new(Arc::clone(&named_text), in_json, half_escaped));
         Secrets {
-            decoded: Matcher::new(named_text, decoded),
+            decoded: Matcher::new(named_text, decoded, Vec::new()),
             in_json,
         }
     }
@@ -91,8 +127,7 @@ impl Secrets {
     }
 
     fn may_be_in_json(&self, json: &str) -> bool {
-        let rewritten = self.json_matcher().rewrite(json, Tail::Complete);
-        matches!(rewritten.text, Cow::Owned(_))
+        self.json_matcher().holds_exact_form(json)
     }
 
     fn json_matcher(&self) -> &Matcher {
@@ -101,7 +136,7 @@ impl Secrets {
 }
 
 pub(crate) fn is_json_escaped(byte: u8) -> bool {
-    byte == b'"' || byte == b'\\' || byte < JSON_ESCAPED_BELOW
+    byte == QUOTE || byte == BACKSLASH || byte < JSON_ESCAPED_BELOW
 }
 
 pub(crate) fn json_string_body(text: &str) -> String {
@@ -110,55 +145,90 @@ pub(crate) fn json_string_body(text: &str) -> String {
     quoted[1..quoted.len() - 1].to_owned()
 }
 
+fn distinct_by_value(named_text: &NamedText, mut forms: Vec<Form>) -> Vec<Form> {
+    let NamedText { names, text } = named_text;
+    let value = |form: &Form| &text[form.range.clone()];
+    let name = |form: &Form| form.name.map(|secret| &names[secret]);
+    forms.sort_by(|left, right| {
+        value(left)
+            .cmp(value(right))
+            .then_with(|| name(left).cmp(&name(right)))
+    });
+    forms.dedup_by(|later, kept| value(later) == value(kept));
+    forms
+}
+
+fn longest_shorter_prefix(
+    patterns: &[Pattern],
+    is_prefix_of_the_next: impl Fn(&Pattern) -> bool,
+) -> Option<usize> {
+    let mut shorter = patterns.len().checked_sub(1);
+    while let Some(index) = shorter {
+        let earlier = &patterns[index];
+        if is_prefix_of_the_next(earlier) {
+            break;
+        }
+        shorter = earlier.longest_shorter_prefix;
+    }
+    shorter
+}
+
 impl Matcher {
-    fn new(named_text: Arc<NamedText>, mut forms: Vec<Form>) -> Matcher {
+    fn new(named_text: Arc<NamedText>, forms: Vec<Form>, half_escaped: Vec<Form>) -> Matcher {
         if forms.is_empty() {
             return Matcher::default();
         }
-        let NamedText { names, text } = &*named_text;
-        let value = |form: &Form| &text[form.range.clone()];
-        let name = |form: &Form| form.name.map(|secret| &names[secret]);
-        forms.sort_by(|left, right| {
-            value(left)
-                .cmp(value(right))
-                .then_with(|| name(left).cmp(&name(right)))
-        });
-        forms.dedup_by(|later, kept| value(later) == value(kept));
+        let forms = distinct_by_value(&named_text, forms);
+        let value = |form: &Form| &named_text.text[form.range.clone()];
         let prefixes = PrefixFilter::of(forms.iter().map(value));
         let mut matcher = Matcher {
             patterns: Vec::with_capacity(forms.len()),
             first_pairs: vec![0; PAIR_WORDS],
             first_bytes: [0; BYTE_WORDS],
             prefixes,
+            half_escaped: None,
             named_text,
         };
         for form in forms {
             matcher.add(form);
         }
+        if !half_escaped.is_empty() {
+            matcher.add_half_escaped(half_escaped);
+        }
         matcher
+    }
+
+    fn add_half_escaped(&mut self, forms: Vec<Form>) {
+        let values = &self.named_text.text;
+        let value = |form: &Form| &values[form.range.clone()];
+        let mut forms = distinct_by_value(&self.named_text, forms);
+        forms.sort_by(|left, right| skeleton(value(left)).cmp(skeleton(value(right))));
+        let mut half_escaped = HalfEscaped::default();
+        for form in forms {
+            for first in first_bytes_written(value(&form)) {
+                for second in second_bytes_written(value(&form)) {
+                    set_bit(&mut self.first_pairs, pair_index(first, second));
+                }
+            }
+            half_escaped.add(values, form);
+        }
+        self.half_escaped = Some(Box::new(half_escaped));
     }
 
     fn value(&self, pattern: &Pattern) -> &[u8] {
         &self.named_text.text[pattern.form.range.clone()]
     }
 
-    fn name(&self, pattern: &Pattern) -> &str {
-        pattern
-            .form
-            .name
+    fn name(&self, form: &Form) -> &str {
+        form.name
             .map_or("", |secret| &self.named_text.names[secret])
     }
 
     fn add(&mut self, form: Form) {
         let bytes = &self.named_text.text[form.range.clone()];
-        let mut shorter = self.patterns.len().checked_sub(1);
-        while let Some(index) = shorter {
-            let earlier = &self.patterns[index];
-            if bytes.starts_with(self.value(earlier)) {
-                break;
-            }
-            shorter = earlier.longest_shorter_prefix;
-        }
+        let shorter = longest_shorter_prefix(&self.patterns, |earlier| {
+            bytes.starts_with(self.value(earlier))
+        });
         let first = bytes[0];
         set_bit(&mut self.first_bytes, usize::from(first));
         match bytes.get(1) {
@@ -183,26 +253,37 @@ impl Matcher {
         let bytes = text.as_bytes();
         let mut output = String::new();
         let mut copied = 0;
-        let mut from = 0;
-        while let Some(start) = self.next_candidate(bytes, from) {
+        let mut exact = self.next_candidate(bytes, 0);
+        let mut half_escaped = self.next_half_escaped_start(bytes, 0);
+        while let Some(start) = [exact, half_escaped].into_iter().flatten().min() {
             let rest = &bytes[start..];
-            let after = self
-                .patterns
-                .partition_point(|pattern| self.value(pattern) <= rest);
-            if tail == Tail::Open && self.may_grow_into_pattern(after, rest) {
-                consumed = start;
-                break;
+            let mut found = Found::Nothing;
+            if exact == Some(start) {
+                found = self.exact_form(rest, tail);
             }
-            match self.longest_prefix(after, rest) {
-                Some(pattern) => {
+            if half_escaped == Some(start) {
+                found = self.or_longer_half_escaped(found, rest, tail);
+            }
+            let from = match found {
+                Found::Secret { form, len } => {
                     output.push_str(&text[copied..start]);
                     output.push_str(PLACEHOLDER_OPEN);
-                    output.push_str(self.name(pattern));
+                    output.push_str(self.name(form));
                     output.push(PLACEHOLDER_CLOSE);
-                    from = start + pattern.form.range.len();
-                    copied = from;
+                    copied = start + len;
+                    copied
                 }
-                None => from = start + 1,
+                Found::Unfinished => {
+                    consumed = start;
+                    break;
+                }
+                Found::Nothing => start + 1,
+            };
+            if exact.is_some_and(|candidate| candidate < from) {
+                exact = self.next_candidate(bytes, from);
+            }
+            if half_escaped.is_some_and(|candidate| candidate < from) {
+                half_escaped = self.next_half_escaped_start(bytes, from);
             }
         }
         if copied == 0 {
@@ -218,6 +299,22 @@ impl Matcher {
         }
     }
 
+    fn holds_exact_form(&self, text: &str) -> bool {
+        if self.patterns.is_empty() {
+            return false;
+        }
+        let bytes = text.as_bytes();
+        let mut from = 0;
+        while let Some(start) = self.next_candidate(bytes, from) {
+            let found = self.exact_form(&bytes[start..], Tail::Complete);
+            if matches!(found, Found::Secret { .. }) {
+                return true;
+            }
+            from = start + 1;
+        }
+        false
+    }
+
     fn next_candidate(&self, bytes: &[u8], from: usize) -> Option<usize> {
         let unscanned = &bytes[from..];
         let pair_start = unscanned.windows(2).enumerate().position(|(offset, pair)| {
@@ -229,6 +326,53 @@ impl Matcher {
         }
         let last = bytes.len().checked_sub(1).filter(|&last| last >= from)?;
         bit(&self.first_bytes, usize::from(bytes[last])).then_some(last)
+    }
+
+    fn next_half_escaped_start(&self, bytes: &[u8], from: usize) -> Option<usize> {
+        let half_escaped = self.half_escaped.as_deref()?;
+        (from..bytes.len()).find(|&at| {
+            let first = bytes[at];
+            bit(&half_escaped.first_bytes, usize::from(first))
+                && bytes
+                    .get(at + 1)
+                    .is_none_or(|&second| bit(&self.first_pairs, pair_index(first, second)))
+        })
+    }
+
+    fn exact_form(&self, rest: &[u8], tail: Tail) -> Found<'_> {
+        let after = self
+            .patterns
+            .partition_point(|pattern| self.value(pattern) <= rest);
+        if tail == Tail::Open && self.may_grow_into_pattern(after, rest) {
+            return Found::Unfinished;
+        }
+        match self.longest_prefix(after, rest) {
+            Some(pattern) => Found::Secret {
+                form: &pattern.form,
+                len: pattern.form.range.len(),
+            },
+            None => Found::Nothing,
+        }
+    }
+
+    fn or_longer_half_escaped<'m>(
+        &'m self,
+        exact: Found<'m>,
+        rest: &[u8],
+        tail: Tail,
+    ) -> Found<'m> {
+        let Some(half_escaped) = self.half_escaped.as_deref() else {
+            return exact;
+        };
+        if matches!(exact, Found::Unfinished) {
+            return exact;
+        }
+        let values = &self.named_text.text;
+        match half_escaped.longest_writing(values, rest, tail) {
+            longer @ Found::Secret { len, .. } if exact.len() < len => longer,
+            Found::Unfinished => Found::Unfinished,
+            Found::Secret { .. } | Found::Nothing => exact,
+        }
     }
 
     fn may_grow_into_pattern(&self, after: usize, rest: &[u8]) -> bool {
@@ -248,6 +392,210 @@ impl Matcher {
         }
         None
     }
+}
+
+impl Found<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Found::Secret { len, .. } => *len,
+            Found::Unfinished | Found::Nothing => 0,
+        }
+    }
+}
+
+impl HalfEscaped {
+    fn add(&mut self, values: &[u8], form: Form) {
+        let value = &values[form.range.clone()];
+        let shorter = longest_shorter_prefix(&self.patterns, |earlier| {
+            starts_with(
+                skeleton(value),
+                skeleton(&values[earlier.form.range.clone()]),
+            )
+        });
+        for first in first_bytes_written(value) {
+            set_bit(&mut self.first_bytes, usize::from(first));
+        }
+        self.longest_written = self.longest_written.max(longest_written(value));
+        self.most_leading_backslashes = self
+            .most_leading_backslashes
+            .max(most_leading_backslashes_written(value));
+        self.patterns.push(Pattern {
+            form,
+            longest_shorter_prefix: shorter,
+        });
+    }
+
+    fn longest_writing(&self, values: &[u8], rest: &[u8], tail: Tail) -> Found<'_> {
+        let most_leading = self.most_leading_backslashes;
+        if rest.len() > most_leading && leading_backslashes(&rest[..=most_leading]) > most_leading {
+            return Found::Nothing;
+        }
+        let reach = rest.len().min(self.longest_written);
+        let within_reach = &rest[..reach];
+        let text_ends_within_reach = reach == rest.len();
+        let value = |pattern: &Pattern| &values[pattern.form.range.clone()];
+        let after = self
+            .patterns
+            .partition_point(|pattern| skeleton(value(pattern)).le(skeleton(within_reach)));
+        let may_grow_into_a_writing = tail == Tail::Open
+            && text_ends_within_reach
+            && self.patterns[after..]
+                .iter()
+                .take_while(|longer| starts_with(skeleton(value(longer)), skeleton(within_reach)))
+                .any(|longer| {
+                    matches!(
+                        half_escaped_writing(value(longer), rest, tail),
+                        Writing::Unfinished
+                    )
+                });
+        if may_grow_into_a_writing {
+            return Found::Unfinished;
+        }
+        let mut longest = Found::Nothing;
+        let mut candidate = after.checked_sub(1);
+        while let Some(index) = candidate {
+            let pattern = &self.patterns[index];
+            match half_escaped_writing(value(pattern), rest, tail) {
+                Writing::Whole(len) if longest.len() < len => {
+                    longest = Found::Secret {
+                        form: &pattern.form,
+                        len,
+                    };
+                }
+                Writing::Unfinished => return Found::Unfinished,
+                Writing::Whole(_) | Writing::Absent => {}
+            }
+            candidate = pattern.longest_shorter_prefix;
+        }
+        longest
+    }
+}
+
+fn skeleton(bytes: &[u8]) -> impl Iterator<Item = u8> {
+    bytes
+        .iter()
+        .filter(|&&byte| byte != BACKSLASH)
+        .flat_map(|byte| {
+            if *byte < JSON_ESCAPED_BELOW {
+                CONTROL_ESCAPES_AFTER_BACKSLASH[usize::from(*byte)].as_bytes()
+            } else {
+                std::slice::from_ref(byte)
+            }
+        })
+        .copied()
+}
+
+fn starts_with(mut text: impl Iterator<Item = u8>, mut prefix: impl Iterator<Item = u8>) -> bool {
+    prefix.all(|byte| text.next() == Some(byte))
+}
+
+fn longest_written(value: &[u8]) -> usize {
+    let written = |&byte: &u8| match CONTROL_ESCAPES_AFTER_BACKSLASH.get(usize::from(byte)) {
+        Some(escape) => ESCAPE_INTRODUCER.len_utf8() + escape.len(),
+        None if is_json_escaped(byte) => SHORT_ESCAPE_LEN,
+        None => 1,
+    };
+    value.iter().map(written).sum()
+}
+
+fn most_leading_backslashes_written(value: &[u8]) -> usize {
+    let leading = leading_backslashes(value);
+    if leading == value.len() {
+        ANY_NUMBER_OF_BACKSLASHES
+    } else {
+        2 * leading + 1
+    }
+}
+
+fn first_bytes_written(value: &[u8]) -> impl Iterator<Item = u8> {
+    let first = value[0];
+    let escaped = is_json_escaped(first).then_some(BACKSLASH);
+    [Some(first), escaped].into_iter().flatten()
+}
+
+fn second_bytes_written(value: &[u8]) -> Vec<u8> {
+    let first = value[0];
+    let Some(&second) = value.get(1) else {
+        return (0..=u8::MAX).collect();
+    };
+    let escape_letter = CONTROL_ESCAPES_AFTER_BACKSLASH
+        .get(usize::from(first))
+        .map(|escape| escape.as_bytes()[0]);
+    [Some(BACKSLASH), Some(first), Some(second), escape_letter]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn half_escaped_writing(value: &[u8], text: &[u8], tail: Tail) -> Writing {
+    let mut value_at = 0;
+    let mut text_at = 0;
+    loop {
+        let in_value = leading_backslashes(&value[value_at..]);
+        let all_escaped = 2 * in_value;
+        let unread = &text[text_at..];
+        let one_past_every_writing = unread.len().min(all_escaped + 2);
+        let in_text = leading_backslashes(&unread[..one_past_every_writing]);
+        let after_run = &unread[in_text..];
+        let Some(&character) = value.get(value_at + in_value) else {
+            let may_take_more = after_run.is_empty() && tail == Tail::Open;
+            if may_take_more && in_text < all_escaped {
+                return Writing::Unfinished;
+            }
+            if in_text < in_value {
+                return Writing::Absent;
+            }
+            return Writing::Whole(text_at + in_text.min(all_escaped));
+        };
+        match written_character(character, in_value..=all_escaped, in_text, after_run, tail) {
+            Ok(len) => {
+                value_at += in_value + 1;
+                text_at += in_text + len;
+            }
+            Err(stopped) => return stopped,
+        }
+    }
+}
+
+fn leading_backslashes(bytes: &[u8]) -> usize {
+    bytes.iter().take_while(|&&byte| byte == BACKSLASH).count()
+}
+
+fn written_character(
+    character: u8,
+    backslashes_written: RangeInclusive<usize>,
+    in_text: usize,
+    after_run: &[u8],
+    tail: Tail,
+) -> Result<usize, Writing> {
+    let (fewest, most) = backslashes_written.into_inner();
+    let is_control = character < JSON_ESCAPED_BELOW;
+    let Some(&written) = after_run.first() else {
+        let most_with_its_escape = most + usize::from(character == QUOTE || is_control);
+        let may_still_match = tail == Tail::Open && in_text <= most_with_its_escape;
+        return Err(if may_still_match {
+            Writing::Unfinished
+        } else {
+            Writing::Absent
+        });
+    };
+    let before_plain = fewest..=most + usize::from(character == QUOTE);
+    if written == character && before_plain.contains(&in_text) {
+        return Ok(1);
+    }
+    let before_escaped = fewest + 1..=most + 1;
+    if !is_control || !before_escaped.contains(&in_text) {
+        return Err(Writing::Absent);
+    }
+    let escape = CONTROL_ESCAPES_AFTER_BACKSLASH[usize::from(character)].as_bytes();
+    if after_run.starts_with(escape) {
+        return Ok(escape.len());
+    }
+    Err(if tail == Tail::Open && escape.starts_with(after_run) {
+        Writing::Unfinished
+    } else {
+        Writing::Absent
+    })
 }
 
 impl PrefixFilter {
@@ -363,6 +711,13 @@ enum Escape {
     Unfinished,
 }
 
+pub(crate) fn escapes_normalized(raw: &str) -> String {
+    let mut normalized = String::with_capacity(raw.len());
+    let unfinished_from = normalize_escapes(raw, &mut normalized);
+    normalized.push_str(&raw[unfinished_from..]);
+    normalized
+}
+
 fn normalize_escapes(raw: &str, normalized: &mut String) -> usize {
     let mut copied = 0;
     while let Some(offset) = raw[copied..].find(ESCAPE_INTRODUCER) {
@@ -462,7 +817,7 @@ pub fn redact_parts(secrets: &Secrets, parts: Vec<Piece>) -> Vec<Piece> {
             } => Piece::ToolCall {
                 id: redact_string(secrets, id),
                 name: redact_string(secrets, name),
-                arguments: redact_json(secrets, arguments),
+                arguments: redact_json(secrets, redact_unparsed_arguments(secrets, arguments)),
             },
             Piece::Opaque { provider, value } => Piece::Opaque {
                 provider,
@@ -470,6 +825,30 @@ pub fn redact_parts(secrets: &Secrets, parts: Vec<Piece>) -> Vec<Piece> {
             },
         })
         .collect()
+}
+
+fn redact_unparsed_arguments(secrets: &Secrets, arguments: Canonical) -> Canonical {
+    let Some(unparsed) = json_string(&arguments) else {
+        return arguments;
+    };
+    match redact_unparsed(secrets, &unparsed) {
+        Some(redacted) => canonical::string(&redacted),
+        None => arguments,
+    }
+}
+
+fn json_string(json: &Canonical) -> Option<String> {
+    let is_string = json.as_str().starts_with(char::from(QUOTE));
+    is_string.then(|| serde_json::from_str(json.as_str()).expect("a canonical JSON string parses"))
+}
+
+fn redact_unparsed(secrets: &Secrets, text: &str) -> Option<String> {
+    let normalized = escapes_normalized(text);
+    let rewritten = secrets.json_matcher().rewrite(&normalized, Tail::Complete);
+    match rewritten.text {
+        Cow::Owned(redacted) => Some(redacted),
+        Cow::Borrowed(_) => None,
+    }
 }
 
 pub(crate) fn redact_json(secrets: &Secrets, json: Canonical) -> Canonical {

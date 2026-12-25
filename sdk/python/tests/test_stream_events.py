@@ -338,6 +338,44 @@ def test_stream_events_masks_secret_forms(
     assert not any(secret in leaf or written in leaf for leaf in journaled)
 
 
+HALF_ESCAPED_SECRET = 'p"w\\d-77'
+HALF_ESCAPED_FRAGMENTS = ['{"key":"p\\"w', '\\d-77"']
+HALF_ESCAPED_SHOWN_CLEAR = (HALF_ESCAPED_SECRET, 'p\\"w\\d-77')
+UNPARSABLE_ARGUMENTS_REDACTED = f'{{"key":"{REDACTED_CANARY}"'
+
+
+def test_stream_events_masks_half_escaped_secret_in_unparsable_arguments() -> None:
+    store = InMemoryStore()
+    replies = [
+        Reply(
+            events=openai_tool_call_events("call_s", "lookup", HALF_ESCAPED_FRAGMENTS),
+            event_interval_s=EVENT_INTERVAL_S,
+        ),
+        sse_fixture("openai-stream-text", event_interval_s=EVENT_INTERVAL_S),
+    ]
+    with FakeProvider(replies) as fake:
+        agent = tool_agent(
+            "gpt-5.5",
+            fake.url,
+            store=store,
+            tools=[lookup_tool()],
+            secrets={CANARY: HALF_ESCAPED_SECRET},
+        )
+        events = asyncio.run(consume_events(agent))
+
+    [(_, _, arguments)] = streamed_calls(events)
+    assert arguments == UNPARSABLE_ARGUMENTS_REDACTED
+    journaled = [
+        leaf
+        for entry in stored_entries(store)
+        for leaf in string_leaves(json.loads(entry))
+    ]
+    assert UNPARSABLE_ARGUMENTS_REDACTED in journaled
+    assert not any(
+        clear in leaf for leaf in journaled for clear in HALF_ESCAPED_SHOWN_CLEAR
+    )
+
+
 def test_stream_projection_unchanged() -> None:
     with FakeProvider(tool_call_replies("anthropic", EVENT_INTERVAL_S)) as fake:
         run_events = asyncio.run(

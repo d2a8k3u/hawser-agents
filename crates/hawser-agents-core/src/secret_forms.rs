@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use crate::encoding::{HexCase, push_base64, push_hex, push_percent, push_url_safe};
-use crate::redact::{UNICODE_ESCAPE_PREFIX, is_json_escaped, json_string_body};
+use crate::protocol::SECRET_VALUE_MIN_BYTES;
+use crate::redact::{UNICODE_ESCAPE_PREFIX, escapes_normalized, is_json_escaped, json_string_body};
 
 const DELETE: char = '\u{7f}';
 const BYTE_BITS: usize = 8;
@@ -28,6 +29,7 @@ pub(crate) struct SecretForms {
     pub(crate) named_text: NamedText,
     pub(crate) decoded: Vec<Form>,
     pub(crate) in_json: Vec<Form>,
+    pub(crate) half_escaped: Vec<Form>,
 }
 
 pub(crate) fn derive(named_values: Vec<(String, String)>) -> SecretForms {
@@ -40,10 +42,12 @@ pub(crate) fn derive(named_values: Vec<(String, String)>) -> SecretForms {
     derivation.add_base64(&values);
     derivation.add_percent(&values);
     derivation.add_json(&values);
+    derivation.add_half_escaped(&values);
     let Derivation {
         mut text,
         decoded,
         escaped_in_json,
+        half_escaped,
     } = derivation;
     let in_json = in_json(&text, &decoded, escaped_in_json);
     text.shrink_to_fit();
@@ -51,6 +55,7 @@ pub(crate) fn derive(named_values: Vec<(String, String)>) -> SecretForms {
         named_text: NamedText { names, text },
         decoded,
         in_json,
+        half_escaped,
     }
 }
 
@@ -58,6 +63,7 @@ struct Derivation {
     text: Vec<u8>,
     decoded: Vec<Form>,
     escaped_in_json: Vec<Form>,
+    half_escaped: Vec<Form>,
 }
 
 impl Derivation {
@@ -69,6 +75,7 @@ impl Derivation {
             text: Vec::with_capacity(typical_text_bytes),
             decoded: Vec::with_capacity(TYPICAL_FORMS_PER_SECRET * values.len()),
             escaped_in_json: Vec::new(),
+            half_escaped: Vec::new(),
         };
         for (secret, value) in values.iter().enumerate() {
             let literal = derivation.append(|text| text.extend_from_slice(value.as_bytes()));
@@ -193,6 +200,29 @@ impl Derivation {
         self.add_in_json(secret, range, body);
     }
 
+    fn add_half_escaped(&mut self, values: &[String]) {
+        for (secret, value) in values.iter().enumerate() {
+            if !value.bytes().any(is_json_escaped) {
+                continue;
+            }
+            let literal = self.literal(secret);
+            self.half_escaped.push(Form {
+                name: Some(secret),
+                range: literal,
+            });
+            let written_unescaped = escapes_normalized(value);
+            let is_another_text = written_unescaped != *value;
+            if is_another_text && written_unescaped.len() >= SECRET_VALUE_MIN_BYTES {
+                let range =
+                    self.append(|text| text.extend_from_slice(written_unescaped.as_bytes()));
+                self.half_escaped.push(Form {
+                    name: Some(secret),
+                    range,
+                });
+            }
+        }
+    }
+
     fn add_in_json(&mut self, secret: usize, form: Range<usize>, body: Range<usize>) {
         self.escaped_in_json.push(Form {
             name: None,
@@ -270,6 +300,7 @@ mod tests {
     const NON_ASCII: &str = "é";
     const FILLER: char = '!';
     const PLAIN_ASCII: &str = "canary-plain-7f3a9c";
+    const BASE64_LIKE: &str = "QUJDREVGR0g+/w==";
 
     fn derived(value: &str) -> SecretForms {
         derive(vec![("name".to_owned(), value.to_owned())])
@@ -344,5 +375,12 @@ mod tests {
             distinct(&forms.named_text.text, &forms.decoded).len(),
             forms.decoded.len()
         );
+    }
+
+    #[test]
+    fn value_without_an_escaped_byte_has_no_half_escaped_form() {
+        for value in [PLAIN_ASCII, BASE64_LIKE, NON_ASCII] {
+            assert!(derived(value).half_escaped.is_empty(), "{value}");
+        }
     }
 }
