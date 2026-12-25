@@ -282,7 +282,7 @@ Close only runs whose process is gone. `close_run` takes ownership of the run, a
 - `root_only` (`rootOnly`) is true by default and lists only runs that no run started. Pass false to list child runs too. A child whose parent row is gone, an orphan, is listed with its parent id.
 - `limit` is 1 to 1000 and defaults to 100.
 
-Pages follow the order of the run ids: `InMemoryStore` and `SQLiteStore` (`SqliteStore`) compare them by character code, so `B` comes before `a`, and `PostgresStore` uses the collation of the database. This sample closes every open run that is more than a day old:
+Pages follow the order of the run ids: `InMemoryStore` and `SQLiteStore` (`SqliteStore`) compare them by character code, so `B` comes before `a`, and `PostgresStore` uses the collation of the database. The TypeScript `InMemoryStore` compares UTF-16 code units instead, which changes the order only for characters outside the Basic Multilingual Plane, such as emoji. This sample closes every open run that is more than a day old:
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -369,10 +369,11 @@ Version 2 stores when each run was created and closed, and adds the indexes that
 The package installs the command `hawser-agents-migrate`; in a TypeScript project run it with `npx`. To upgrade a version 1 store:
 
 1. Let runs in flight finish, then stop every process that uses the store.
-2. Preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
-3. Migrate: `hawser-agents-migrate --sqlite <path>`.
-4. Start the new release.
-5. Close the runs the old release left open. List them with `list_runs(state="open", root_only=False)` and close each abandoned one with `close_run`, as in [List, delete and purge runs](#list-delete-and-purge-runs). Only close runs whose process is gone.
+2. Back up the database. The backup is the only way back to the older release. For SQLite, copy the database file, and the `-wal` file next to it when there is one. For Postgres, make your usual backup, for example with `pg_dump`.
+3. Preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
+4. Migrate: `hawser-agents-migrate --sqlite <path>`.
+5. Start the new release.
+6. Close the runs the old release left open. List them with `list_runs(state="open", root_only=False)` and close each abandoned one with `close_run`, as in [List, delete and purge runs](#list-delete-and-purge-runs). Only close runs whose process is gone.
 
 The migration locks the runs table. Postgres gives up after 2 s of waiting for the lock with SQLSTATE `55P03` and the message `stop the app, then rerun migrate`; SQLite gives up after 5 s. Postgres holds the lock for about 6 s per million rows (an estimate). On SQLite the migration first runs `VACUUM`, which rewrites the database file and needs free disk space for a copy of it; if it fails, the store stays at version 1 and you can run the command again.
 

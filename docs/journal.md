@@ -63,7 +63,7 @@ These encoded forms of a value are replaced too:
 - Percent-encoding with uppercase hex that leaves only letters, digits and `-._~` unencoded, or those and `!*'()`, as `encodeURIComponent` does.
 - JSON string escapes.
 
-Streamed tool-call arguments may show `[REDACTED:]` without a name. A run holds the forms in memory: up to 45 times the length of a secret plus 2 KB for each secret, and about 9 times the length for a plain ASCII key. Redaction applies when an entry is written and does not rewrite stored entries.
+Streamed tool-call arguments may show `[REDACTED:]` without a name. A run holds the forms in memory: up to 45 times the length of a secret plus 2 KB for each secret, and up to 32 KB for each run on top. A plain ASCII key takes about 9 times its length. Redaction applies when an entry is written and does not rewrite stored entries.
 
 A name is 1 to 64 characters of `A-Za-z0-9_-`. A value is 8 to 8,192 bytes, and a run can register at most 128 values, counting the provider keys and bearer tokens. A value outside these bounds fails the start with a `StartError` that names the source and never shows the value, so leave out dummy keys, for example for a local model on loopback.
 
@@ -96,7 +96,7 @@ If you lose every key that sealed a row, you lose the runs in those rows. The SD
 
 Entries written with a key are sealed before they reach the database. The database files, dumps, backups, replicas, the SQLite `-wal` file and the Postgres WAL hold only ciphertext of every entry: the input, the instructions, model replies with their reasoning, tool arguments and results, denial reasons and the output. While `allow_plaintext_rows` (`allowPlaintextRows`) is off, moving or editing a sealed entry raises `JournalTampered` when the run is read. While it is on, see [Existing plaintext rows](stores.md#existing-plaintext-rows).
 
-Each sealed entry is bound to its tenant, run id and position. The first entry of a run is also bound to the run's journal version and parent link, and the last entry of a closed run is sealed as final. So reading a run raises `JournalTampered` when its parent link or journal version was changed, when its closed flag and its last entry disagree, or when an entry follows the final one.
+Each sealed entry is bound to its tenant, run id and position. The first entry of a run is also bound to the run's journal version and parent link, and the last entry of a closed run is sealed as final. So reading a run raises `JournalTampered` when its parent link or journal version was changed, when its closed flag and its last entry disagree, or when an entry follows the final one. A stored entry or parent run id that is no longer text raises `JournalError` itself, not `JournalTampered`, so catch `JournalError` to cover both.
 
 What it does not protect:
 
