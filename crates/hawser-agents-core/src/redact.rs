@@ -1,6 +1,7 @@
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::fmt;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, LazyLock};
 
 use serde_json::Value;
@@ -104,6 +105,21 @@ enum Tail {
 struct Rewritten<'t> {
     text: Cow<'t, str>,
     consumed: usize,
+}
+
+struct Scanned<'m> {
+    secrets: Vec<SecretSpan<'m>>,
+    consumed: usize,
+}
+
+struct SecretSpan<'m> {
+    name: &'m str,
+    range: Range<usize>,
+}
+
+struct ChangedEscape {
+    raw: Range<usize>,
+    normalized: Range<usize>,
 }
 
 impl Secrets {
@@ -244,16 +260,20 @@ impl Matcher {
     }
 
     fn rewrite<'t>(&self, text: &'t str, tail: Tail) -> Rewritten<'t> {
+        let Scanned { secrets, consumed } = self.scan(text, tail);
+        Rewritten {
+            text: with_placeholders(&text[..consumed], &secrets),
+            consumed,
+        }
+    }
+
+    fn scan(&self, text: &str, tail: Tail) -> Scanned<'_> {
+        let mut secrets = Vec::new();
         let mut consumed = text.len();
         if self.patterns.is_empty() {
-            return Rewritten {
-                text: Cow::Borrowed(text),
-                consumed,
-            };
+            return Scanned { secrets, consumed };
         }
         let bytes = text.as_bytes();
-        let mut output = String::new();
-        let mut copied = 0;
         let mut exact = self.next_candidate(bytes, 0);
         let mut half_escaped = self.next_half_escaped_start(bytes, 0);
         while let Some(start) = [exact, half_escaped].into_iter().flatten().min() {
@@ -267,12 +287,12 @@ impl Matcher {
             }
             let from = match found {
                 Found::Secret { form, len } => {
-                    output.push_str(&text[copied..start]);
-                    output.push_str(PLACEHOLDER_OPEN);
-                    output.push_str(self.name(form));
-                    output.push(PLACEHOLDER_CLOSE);
-                    copied = start + len;
-                    copied
+                    let end = start + len;
+                    secrets.push(SecretSpan {
+                        name: self.name(form),
+                        range: start..end,
+                    });
+                    end
                 }
                 Found::Unfinished => {
                     consumed = start;
@@ -287,17 +307,7 @@ impl Matcher {
                 half_escaped = self.next_half_escaped_start(bytes, from);
             }
         }
-        if copied == 0 {
-            return Rewritten {
-                text: Cow::Borrowed(&text[..consumed]),
-                consumed,
-            };
-        }
-        output.push_str(&text[copied..consumed]);
-        Rewritten {
-            text: Cow::Owned(output),
-            consumed,
-        }
+        Scanned { secrets, consumed }
     }
 
     fn holds_exact_form(&self, text: &str) -> bool {
@@ -658,6 +668,23 @@ fn set_bit(words: &mut [u64], index: usize) {
     words[index / WORD_BITS] |= 1 << (index % WORD_BITS);
 }
 
+fn with_placeholders<'t>(text: &'t str, secrets: &[SecretSpan]) -> Cow<'t, str> {
+    if secrets.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut output = String::new();
+    let mut copied = 0;
+    for secret in secrets {
+        output.push_str(&text[copied..secret.range.start]);
+        output.push_str(PLACEHOLDER_OPEN);
+        output.push_str(secret.name);
+        output.push(PLACEHOLDER_CLOSE);
+        copied = secret.range.end;
+    }
+    output.push_str(&text[copied..]);
+    Cow::Owned(output)
+}
+
 pub fn redact_text<'t>(secrets: &Secrets, text: &'t str) -> Cow<'t, str> {
     secrets.decoded.rewrite(text, Tail::Complete).text
 }
@@ -704,7 +731,7 @@ impl JsonStreamRedactor {
             self.unfinished_escape.push_str(json_text);
             Cow::Owned(std::mem::take(&mut self.unfinished_escape))
         };
-        let unfinished_from = normalize_escapes(&raw, &mut self.pending);
+        let unfinished_from = normalize_escapes(&raw, &mut self.pending, |_| {});
         self.unfinished_escape.push_str(&raw[unfinished_from..]);
         let rewritten = secrets.json_matcher().rewrite(&self.pending, Tail::Open);
         let consumed = rewritten.consumed;
@@ -727,13 +754,21 @@ enum Escape {
 }
 
 pub(crate) fn escapes_normalized(raw: &str) -> String {
+    normalized_whole(raw, |_| {})
+}
+
+fn normalized_whole(raw: &str, on_changed: impl FnMut(ChangedEscape)) -> String {
     let mut normalized = String::with_capacity(raw.len());
-    let unfinished_from = normalize_escapes(raw, &mut normalized);
+    let unfinished_from = normalize_escapes(raw, &mut normalized, on_changed);
     normalized.push_str(&raw[unfinished_from..]);
     normalized
 }
 
-fn normalize_escapes(raw: &str, normalized: &mut String) -> usize {
+fn normalize_escapes(
+    raw: &str,
+    normalized: &mut String,
+    mut on_changed: impl FnMut(ChangedEscape),
+) -> usize {
     let mut copied = 0;
     while let Some(offset) = raw[copied..].find(ESCAPE_INTRODUCER) {
         let escape_start = copied + offset;
@@ -741,7 +776,16 @@ fn normalize_escapes(raw: &str, normalized: &mut String) -> usize {
         copied = escape_start
             + match read_escape(&raw.as_bytes()[escape_start..]) {
                 Escape::Decoded { character, len } => {
-                    normalized.push_str(&json_string_body(character.encode_utf8(&mut [0; 4])));
+                    let written = json_string_body(character.encode_utf8(&mut [0; 4]));
+                    let raw_range = escape_start..escape_start + len;
+                    let normalized_start = normalized.len();
+                    normalized.push_str(&written);
+                    if raw[raw_range.clone()] != written {
+                        on_changed(ChangedEscape {
+                            raw: raw_range,
+                            normalized: normalized_start..normalized.len(),
+                        });
+                    }
                     len
                 }
                 Escape::Invalid => {
@@ -832,7 +876,7 @@ pub fn redact_parts(secrets: &Secrets, parts: Vec<Piece>) -> Vec<Piece> {
             } => Piece::ToolCall {
                 id: redact_string(secrets, id),
                 name: redact_string(secrets, name),
-                arguments: redact_json(secrets, redact_unparsed_arguments(secrets, arguments)),
+                arguments: redact_arguments(secrets, arguments),
             },
             Piece::Opaque { provider, value } => Piece::Opaque {
                 provider,
@@ -842,9 +886,9 @@ pub fn redact_parts(secrets: &Secrets, parts: Vec<Piece>) -> Vec<Piece> {
         .collect()
 }
 
-fn redact_unparsed_arguments(secrets: &Secrets, arguments: Canonical) -> Canonical {
+fn redact_arguments(secrets: &Secrets, arguments: Canonical) -> Canonical {
     let Some(unparsed) = json_string(&arguments) else {
-        return arguments;
+        return redact_json(secrets, arguments);
     };
     match redact_unparsed(secrets, &unparsed) {
         Some(redacted) => canonical::string(&redacted),
@@ -858,12 +902,55 @@ fn json_string(json: &Canonical) -> Option<String> {
 }
 
 fn redact_unparsed(secrets: &Secrets, text: &str) -> Option<String> {
-    let normalized = escapes_normalized(text);
-    let rewritten = secrets.json_matcher().rewrite(&normalized, Tail::Complete);
-    match rewritten.text {
+    let mut changed = Vec::new();
+    let normalized = normalized_whole(text, |escape| changed.push(escape));
+    let in_normalized = secrets.json_matcher().scan(&normalized, Tail::Complete);
+    let mut found = secrets.decoded.scan(text, Tail::Complete).secrets;
+    found.extend(in_normalized.secrets.into_iter().map(|secret| SecretSpan {
+        range: raw_range(&secret.range, &changed),
+        ..secret
+    }));
+    match with_placeholders(text, &overlapping_merged(found)) {
         Cow::Owned(redacted) => Some(redacted),
         Cow::Borrowed(_) => None,
     }
+}
+
+fn raw_range(normalized: &Range<usize>, changed: &[ChangedEscape]) -> Range<usize> {
+    let start = raw_escape_around(normalized.start, changed).start;
+    let end = raw_escape_around(normalized.end, changed).end;
+    start..end
+}
+
+fn raw_escape_around(offset: usize, changed: &[ChangedEscape]) -> Range<usize> {
+    let ended = changed.partition_point(|escape| escape.normalized.end <= offset);
+    if let Some(escape) = changed.get(ended)
+        && escape.normalized.start < offset
+    {
+        return escape.raw.clone();
+    }
+    let raw_offset = match ended.checked_sub(1).map(|last| &changed[last]) {
+        Some(last) => last.raw.end + (offset - last.normalized.end),
+        None => offset,
+    };
+    raw_offset..raw_offset
+}
+
+fn overlapping_merged(mut secrets: Vec<SecretSpan>) -> Vec<SecretSpan> {
+    secrets.sort_by_key(|secret| (secret.range.start, Reverse(secret.range.end)));
+    let mut merged: Vec<SecretSpan> = Vec::with_capacity(secrets.len());
+    for secret in secrets {
+        match merged.last_mut() {
+            Some(before) if secret.range.start < before.range.end => {
+                before.range.end = before.range.end.max(secret.range.end);
+                if before.name.is_empty() {
+                    before.name = secret.name;
+                }
+            }
+            _ => merged.push(secret),
+        }
+    }
+    merged
 }
 
 pub(crate) fn redact_json(secrets: &Secrets, json: Canonical) -> Canonical {
@@ -993,7 +1080,7 @@ pub fn redact_output(
         structured => structured.clone(),
     };
     let mut deepest_first: Vec<&Pointer> = marks.iter().collect();
-    deepest_first.sort_by_key(|pointer| std::cmp::Reverse(pointer.0.len()));
+    deepest_first.sort_by_key(|pointer| Reverse(pointer.0.len()));
     for pointer in deepest_first {
         let placeholder = format!("{PLACEHOLDER_OPEN}{pointer}{PLACEHOLDER_CLOSE}");
         mark(&mut marked, &pointer.0, &placeholder).map_err(|OffPath| MarkError {

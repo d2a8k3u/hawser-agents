@@ -1295,6 +1295,12 @@ const UNPARSABLE_ARGUMENT_FRAGMENTS: [&str; 5] = [
 ];
 const UNPARSABLE_ARGUMENTS_REDACTED: &str =
     r#"{"a":"[REDACTED:escaped]","b":"[REDACTED:escaped]","c":"[REDACTED:escaped]""#;
+const ENDS_WITH_BACKSLASH_AFTER_QUOTE: &str = r#"pa"ssword\"#;
+const SHORT_ONCE_SOLIDUS_UNESCAPED: &str = r#"a"b\/cde"#;
+const LOOKS_LIKE_UNICODE_ESCAPE: &str = "u0041secretkey";
+const READ_AS_ESCAPE_AFTER_BACKSLASH: [&str; 4] = ["", "/", "u0041", "n"];
+const STARTS_WITH_SOLIDUS: &str = "/x-key-12";
+const STARTS_WITH_ESCAPE_LETTER: &str = "nl-key-1234";
 const UNICODE_ESCAPED_BACKSLASH: &str = r"\u005c";
 const BACKSLASHES_ONLY_SECRET: &str = r"\u005c\u005c\u005c\u005c";
 const BACKSLASHES_ONLY_SECRET_UNESCAPED: &str = r"\\\\\\\\";
@@ -1625,6 +1631,89 @@ fn unparsable_arguments_are_redacted_in_the_journal() {
     assert_eq!(entry_texts(&resumed), Vec::<String>::new(), "{resumed}");
     assert_eq!(resumed["effects"], ended["effects"]);
     assert_eq!(resumed["status"], ended["status"]);
+}
+
+fn journaled_unparsable(secrets: &Secrets, arguments: &str) -> String {
+    let journaled = journaled_arguments(secrets, canonical::string(arguments));
+    serde_json::from_str(&journaled).expect("unparsable arguments are journaled as a string")
+}
+
+#[test]
+fn secret_matching_only_the_raw_arguments_is_redacted_next_to_another_secret() {
+    for (value, written, shown) in [
+        (
+            ENDS_WITH_BACKSLASH_AFTER_QUOTE,
+            r#"pa"ssword\/x"#,
+            "[REDACTED:v]/x",
+        ),
+        (SHORT_ONCE_SOLIDUS_UNESCAPED, r#"a"b\/cde"#, "[REDACTED:v]"),
+        (
+            LOOKS_LIKE_UNICODE_ESCAPE,
+            r"\u0041secretkey",
+            r"\[REDACTED:v]",
+        ),
+    ] {
+        let secrets = secrets(&[("v", value), ("other", ESCAPED), ("plain", PLAIN)]);
+
+        assert_eq!(
+            journaled_unparsable(&secrets, &format!("{{k:{written},{PLAIN}")),
+            format!("{{k:{shown},[REDACTED:plain]"),
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn journaled_arguments_keep_the_text_around_a_secret_as_written() {
+    let secrets = secrets(&[
+        ("escaped", JSON_STREAM_ESCAPED),
+        ("trailing", ENDS_WITH_BACKSLASH_AFTER_QUOTE),
+        ("solidus", STARTS_WITH_SOLIDUS),
+        ("letter", STARTS_WITH_ESCAPE_LETTER),
+    ]);
+
+    for (written, shown) in [
+        (
+            r#"\u0041\/ p\"w\d-77 \u0042 p\u0022w\d-77 \/"#,
+            r"\u0041\/ [REDACTED:escaped] \u0042 [REDACTED:escaped] \/",
+        ),
+        (r"\u0041\u000al-key-1234 \/", r"\u0041[REDACTED:] \/"),
+        (r#"\/pa"ssword\/x-key-12 \/"#, r"\/[REDACTED:trailing] \/"),
+    ] {
+        assert_eq!(journaled_unparsable(&secrets, written), shown, "{written}");
+    }
+}
+
+#[test]
+fn journaled_generated_arguments_never_leak() {
+    let secrets = half_escaped_secrets();
+    let mut random = Lcg(JSON_STREAM_SEED);
+
+    for case in 0..JSON_STREAM_GENERATED_CASES {
+        let plain = random.pick(&EVERY_CHOICE_SECRETS);
+        let escaped = random.pick(&EVERY_CHOICE_SECRETS);
+        let arguments = [
+            json_stream_filler(&mut random),
+            plain.to_owned(),
+            random.pick(&READ_AS_ESCAPE_AFTER_BACKSLASH).to_owned(),
+            json_stream_filler(&mut random),
+            written_by_model(escaped, &mut random),
+        ]
+        .concat();
+        let journaled = journaled_unparsable(&secrets, &arguments);
+
+        let plain_core = plain.trim_matches('\\');
+        assert!(
+            escaped == plain || !journaled.contains(plain_core),
+            "case {case}: {arguments} leaked {plain} as {journaled}"
+        );
+        for writing in plain_or_escaped_writings(escaped) {
+            assert!(
+                !normalized(&journaled).contains(&normalized(&writing)),
+                "case {case}: {arguments} leaked {writing} as {journaled}"
+            );
+        }
+    }
 }
 
 #[test]
