@@ -1,0 +1,8 @@
+{"agent":{"instructions":"Answer briefly.","model":"gpt-5.5","name":"assistant","runtime":{"budgets":{"model_calls":50,"steps":25,"tool_calls_per_tool":20},"chain":[{"context_window":1050000,"max_output_tokens":8192,"model":"gpt-5.5","provider":"openai","reasoning_effort":"none"}],"retry":{"base_ms":500,"cap_ms":30000,"max_retries":3},"trim_margin_pct":15},"tools":[{"at_most_once":true,"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}}]},"input":"What is 2 + 3?","run_id":"crash_resume_at_most_once","seq":0,"tenant":"acme","type":"run_started","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":1,"type":"model_called","v":1}
+{"effect":1,"response":{"content":[{"arguments":{"a":2,"b":3},"id":"call_1","name":"add","type":"tool_call"}],"usage":{"estimated":true,"input_tokens":82,"output_tokens":36}},"seq":2,"type":"model_responded","v":1}
+{"call_id":"call_1","seq":3,"tool":"add","type":"tool_called","v":1}
+{"effect":3,"error":{"message":"Tool call interrupted: the run stopped before its result was recorded. This tool runs at most once, so it was not run again and may or may not have taken effect."},"seq":4,"type":"tool_returned","v":1}
+{"attempt":0,"model":"gpt-5.5","seq":5,"type":"model_called","v":1}
+{"effect":5,"response":{"content":[{"text":"The addition was interrupted, so I have no result.","type":"text"}],"usage":{"estimated":true,"input_tokens":186,"output_tokens":36}},"seq":6,"type":"model_responded","v":1}
+{"output":"The addition was interrupted, so I have no result.","seq":7,"type":"run_completed","v":1}

@@ -16,6 +16,7 @@ from hawser_agents.errors import (
 
 DEFAULT_TENANT = "default"
 INITIAL_EPOCH = 1
+FIRST_APPENDED_SEQ = 1
 SCHEMA_VERSION = 2
 UPGRADABLE_SCHEMA_VERSION = 1
 EMPTY_STORE_VERSION = 0
@@ -298,6 +299,14 @@ def require_entries(operation: str, run_id: str, entries: Sequence[str]) -> None
         raise ValueError(f"{run_action(operation, run_id)} needs at least one entry")
 
 
+def require_appended_seq(run_id: str, first_seq: int) -> None:
+    if first_seq < FIRST_APPENDED_SEQ:
+        raise ValueError(
+            f"an append to run {run_id!r} starts at entry {FIRST_APPENDED_SEQ} "
+            f"or later, got entry {first_seq}"
+        )
+
+
 def conflict(operation: str, run_id: str) -> RunConflict:
     return RunConflict(f"{run_action(operation, run_id)} lost to another writer")
 
@@ -356,12 +365,14 @@ def parent_columns(parent: Parent | None) -> tuple[str | None, int | None]:
 
 
 def parent_from_columns(
-    run_id: str, parent_run_id: str | None, parent_effect: int | None
+    run_id: str, parent_run_id: object, parent_effect: int | None
 ) -> Parent | None:
     if parent_run_id is None and parent_effect is None:
         return None
     if parent_run_id is None or parent_effect is None:
         raise JournalError(f"run {run_id!r} has half a parent link")
+    if not isinstance(parent_run_id, str):
+        raise JournalError(f"run {run_id!r} has a parent run id that is not text")
     return Parent(parent_run_id, parent_effect)
 
 
@@ -395,13 +406,17 @@ def migration_report(
 
 
 def entries_from_rows(
-    run_id: str, next_seq: int, rows: Iterable[tuple[int, str]]
+    run_id: str, next_seq: int, rows: Iterable[tuple[int, object]]
 ) -> tuple[str, ...]:
     entries: list[str] = []
     for expected_seq, (seq, entry) in enumerate(rows):
         if seq != expected_seq:
             raise JournalError(
                 f"journal of run {run_id!r} has seq {seq} where seq {expected_seq} belongs"
+            )
+        if not isinstance(entry, str):
+            raise JournalError(
+                f"journal of run {run_id!r} has an entry at seq {seq} that is not text"
             )
         entries.append(entry)
     if len(entries) != next_seq:

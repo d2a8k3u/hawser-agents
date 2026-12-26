@@ -4,6 +4,7 @@ import { SCHEMA_VERSION, migrationReport, type MigrationReport } from "./schema-
 import {
   INITIAL_EPOCH,
   purgeBatch,
+  requireAppendedSeq,
   requireEntries,
   requireJournalVersion,
   requireWholeParent,
@@ -65,7 +66,10 @@ export class InMemoryStore implements Store, RunCatalog {
   readonly #openRunsByTenant = new Map<string, number>();
   readonly #childrenByTenant = new Map<string, Map<string, string[]>>();
 
-  constructor(options: StoreOptions = {}) {
+  constructor(options: Pick<StoreOptions, "tenantRunCap"> = {}) {
+    if (Object.hasOwn(options, "encryption")) {
+      throw new TypeError("InMemoryStore takes no encryption: it keeps journals in memory only");
+    }
     this.#tenantRunCap = validTenantRunCap(options);
   }
 
@@ -192,6 +196,7 @@ export class InMemoryStore implements Store, RunCatalog {
     closes: boolean,
   ): Promise<void> {
     requireEntries("append", runId, entries);
+    requireAppendedSeq(runId, seq);
     const run = this.#owned("append", tenant, runId, epoch, seq);
     if (run.journal.closed) {
       throw runConflict("append", runId);

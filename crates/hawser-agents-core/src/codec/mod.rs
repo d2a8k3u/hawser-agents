@@ -2,6 +2,7 @@ pub mod anthropic;
 pub mod gemini;
 pub mod neutral;
 pub mod openai;
+pub mod openai_responses;
 pub mod stream;
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use serde_json::Value;
 use crate::canonical::{self, Canonical};
 use crate::history::{Message, Piece};
 use crate::protocol::{ToolOutcome, ToolSpec};
-use crate::runtime::ChainEntry;
+use crate::runtime::{Api, ChainEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
@@ -49,43 +50,48 @@ impl Provider {
             .into_iter()
             .find(|provider| provider.wire_name() == name)
     }
+}
 
-    pub fn path(self, model: &str, stream: bool) -> String {
-        match self {
-            Provider::OpenAi | Provider::Local => openai::PATH.to_owned(),
-            Provider::Anthropic => anthropic::PATH.to_owned(),
-            Provider::Gemini => gemini::path(model, stream),
-        }
+pub fn path(entry: &ChainEntry, stream: bool) -> String {
+    match (entry.provider, entry.api) {
+        (Provider::OpenAi, Api::Responses) => openai_responses::PATH.to_owned(),
+        (Provider::OpenAi | Provider::Local, _) => openai::PATH.to_owned(),
+        (Provider::Anthropic, _) => anthropic::PATH.to_owned(),
+        (Provider::Gemini, _) => gemini::path(&entry.model, stream),
     }
+}
 
-    pub fn headers(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Provider::OpenAi | Provider::Local | Provider::Gemini => JSON_HEADERS,
-            Provider::Anthropic => anthropic::HEADERS,
-        }
+pub fn headers(entry: &ChainEntry) -> &'static [(&'static str, &'static str)] {
+    match (entry.provider, entry.api) {
+        (Provider::OpenAi | Provider::Local | Provider::Gemini, _) => JSON_HEADERS,
+        (Provider::Anthropic, _) => anthropic::HEADERS,
     }
+}
 
-    pub fn encode(self, view: &RequestView) -> Canonical {
-        match self {
-            Provider::OpenAi => openai::encode(view),
-            Provider::Local => openai::encode_local(view),
-            Provider::Anthropic => anthropic::encode(view),
-            Provider::Gemini => gemini::encode(view),
-        }
+pub fn encode(view: &RequestView) -> Canonical {
+    match (view.entry.provider, view.entry.api) {
+        (Provider::OpenAi, Api::Responses) => openai_responses::encode(view),
+        (Provider::OpenAi, _) => openai::encode(view),
+        (Provider::Local, _) => openai::encode_local(view),
+        (Provider::Anthropic, _) => anthropic::encode(view),
+        (Provider::Gemini, _) => gemini::encode(view),
     }
+}
 
-    pub fn decode(
-        self,
-        status: u16,
-        headers: &BTreeMap<String, String>,
-        body: &str,
-        now_ms: u64,
-    ) -> Decoded {
-        match self {
-            Provider::OpenAi | Provider::Local => openai::decode(status, headers, body, now_ms),
-            Provider::Anthropic => anthropic::decode(status, headers, body, now_ms),
-            Provider::Gemini => gemini::decode(status, headers, body, now_ms),
+pub fn decode(
+    entry: &ChainEntry,
+    status: u16,
+    headers: &BTreeMap<String, String>,
+    body: &str,
+    now_ms: u64,
+) -> Decoded {
+    match (entry.provider, entry.api) {
+        (Provider::OpenAi, Api::Responses) => {
+            openai_responses::decode(&entry.model, status, headers, body, now_ms)
         }
+        (Provider::OpenAi | Provider::Local, _) => openai::decode(status, headers, body, now_ms),
+        (Provider::Anthropic, _) => anthropic::decode(status, headers, body, now_ms),
+        (Provider::Gemini, _) => gemini::decode(status, headers, body, now_ms),
     }
 }
 

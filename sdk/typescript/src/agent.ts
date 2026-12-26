@@ -8,17 +8,28 @@ import {
   type AgentFileBudgets,
   type AgentFileMemory,
 } from "./agent-file.ts";
-import type { JsonObject } from "./core.ts";
+import type { ApprovalAuthorizer } from "./approvals.ts";
+import type { Doc, JsonObject } from "./core.ts";
 import { AgentFileError, CoreDefect } from "./errors.ts";
 import { McpServers, type McpServer } from "./mcp.ts";
 import { Memory } from "./memory.ts";
 import { Providers, requireTimeoutS } from "./providers.ts";
+import type { StreamPauses } from "./deadline.ts";
 import type { RunResult } from "./result.ts";
+import type { DocSink, RunControl } from "./run-loop.ts";
 import { startRun } from "./runner.ts";
-import type { RunSetup } from "./tree-wiring.ts";
+import { requireAuthorizer, requireOuterAuthorizer, type RunSetup } from "./tree-wiring.ts";
 import { ownProviders, TreeRuns, type RunOptions } from "./runs.ts";
 import { InMemoryStore } from "./stores/in-memory.ts";
-import { StreamQueue, type StreamEvent } from "./stream.ts";
+import {
+  docRunEvents,
+  docStreamEvents,
+  docText,
+  StreamQueue,
+  type Done,
+  type RunEvent,
+  type StreamEvent,
+} from "./stream.ts";
 import type { Store } from "./stores/store.ts";
 import type { Tool } from "./tool.ts";
 import { INVOKE_AGENT } from "./tracing.ts";
@@ -76,9 +87,13 @@ export type AgentOptions = {
   permissions?: Permissions;
   secrets?: Readonly<Record<string, string>>;
   mcp?: readonly McpServer[];
+  approvalAuthorizer?: ApprovalAuthorizer;
 };
 
-type AgentFileHostOptions = Pick<AgentOptions, "secrets" | "tracer" | "captureContent" | "toolTimeoutS">;
+type AgentFileHostOptions = Pick<
+  AgentOptions,
+  "secrets" | "tracer" | "captureContent" | "toolTimeoutS" | "approvalAuthorizer"
+>;
 
 export type AgentFileOptions = Pick<AgentOptions, "mcp" | "store" | "providers"> &
   AgentFileHostOptions & { tools?: readonly Tool[]; memories?: readonly Memory[] };
@@ -93,6 +108,20 @@ export type FileWiring = {
 };
 
 export type { RunOptions } from "./runs.ts";
+
+type QueuePut<E extends RunEvent> = (event: E, pauses?: StreamPauses) => Promise<void>;
+
+function textStreamEvents(doc: Doc): StreamEvent[] {
+  return docStreamEvents(docText(doc.stream), doc.events ?? []);
+}
+
+function projected<E extends RunEvent>(project: (doc: Doc) => readonly E[], put: QueuePut<E>): DocSink {
+  return async (doc, pauses) => {
+    for (const event of project(doc)) {
+      await put(event, pauses);
+    }
+  };
+}
 
 const DEFAULT_STEPS = 25;
 const DEFAULT_MODEL_CALLS = 50;
@@ -152,9 +181,15 @@ function runtimeDoc(
   };
 }
 
-export function toolDoc({ name, description, parameters, requiresApproval, redact }: Tool): JsonObject {
-  const doc = { name, description, parameters, requires_approval: requiresApproval };
-  return redact.length === 0 ? doc : { ...doc, redact: [...redact] };
+export function toolDoc({ name, description, parameters, requiresApproval, redact, atMostOnce }: Tool): JsonObject {
+  return {
+    name,
+    description,
+    parameters,
+    requires_approval: requiresApproval,
+    ...(redact.length === 0 ? {} : { redact: [...redact] }),
+    ...(atMostOnce ? { at_most_once: true } : {}),
+  };
 }
 
 function isAgentTool(spec: Tool | AgentTool): spec is AgentTool {
@@ -281,6 +316,7 @@ export class Agent extends TreeRuns {
     memory,
     maxChildren,
     maxHops,
+    approvalAuthorizer,
   }: AgentOptions) {
     handoffs.forEach((target, index) => requireAgentReference(target, `handoffs[${index}]`));
     const hostTools = tools.filter(isHostTool);
@@ -318,7 +354,9 @@ export class Agent extends TreeRuns {
         name,
         operation: INVOKE_AGENT,
       },
+      approvalAuthorizer: requireAuthorizer(approvalAuthorizer),
     };
+    requireOuterAuthorizer(name, setup.approvalAuthorizer, setup.edges);
     super(setup);
     this.#setup = setup;
     if (providers === undefined) {
@@ -347,16 +385,32 @@ export class Agent extends TreeRuns {
     return startRun(this.#setup, { tenant, runId, input, memoryNamespace }, { signal });
   }
 
-  async *stream(
+  stream(input: string, options: RunOptions = {}): AsyncGenerator<StreamEvent, void, undefined> {
+    return this.#streamed<StreamEvent>(input, options, (put) => ({ stream: projected(textStreamEvents, put) }));
+  }
+
+  streamEvents(
     input: string,
-    { runId = newRunId(), tenant, memoryNamespace, signal }: RunOptions = {},
-  ): AsyncGenerator<StreamEvent, void, undefined> {
+    { children = false, ...options }: RunOptions & { readonly children?: boolean } = {},
+  ): AsyncGenerator<RunEvent, void, undefined> {
+    return this.#streamed<RunEvent>(input, options, (put) => ({
+      stream: projected(docRunEvents, put),
+      children: children ? put : undefined,
+    }));
+  }
+
+  async *#streamed<E extends RunEvent>(
+    input: string,
+    { runId = newRunId(), tenant, memoryNamespace, signal }: RunOptions,
+    sinks: (put: QueuePut<E>) => Pick<RunControl, "stream" | "children">,
+  ): AsyncGenerator<E | Done, void, undefined> {
     const stop = new AbortController();
     const cancel = signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]);
-    const queue = new StreamQueue(STREAM_QUEUE_EVENTS);
+    const queue = new StreamQueue<E>(STREAM_QUEUE_EVENTS);
+    const put: QueuePut<E> = (event, pauses) => queue.put(event, cancel, pauses);
     const produced = startRun(this.#setup, { tenant, runId, input, memoryNamespace }, {
       signal: cancel,
-      stream: (event, pauses) => queue.put(event, cancel, pauses),
+      ...sinks(put),
     }).then(
       (result) => queue.finish({ type: "done", result }),
       (error: unknown) => queue.fail(error),

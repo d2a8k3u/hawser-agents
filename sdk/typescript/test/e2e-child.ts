@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { Tracer } from "@opentelemetry/api";
-import { BasicTracerProvider } from "@opentelemetry/sdk-trace-base";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
 
 import { Agent } from "../src/agent.ts";
 import { McpHttp } from "../src/mcp.ts";
@@ -105,7 +105,7 @@ async function streamUntilKilled(args: readonly string[]): Promise<void> {
   const logs = required(values.logs, "--logs");
   const events = required(values.events, "--events");
   subscribe(LOG_CHANNEL, (message) => appendFileSync(logs, `${JSON.stringify(message)}\n`));
-  const tracing = new BasicTracerProvider({ spanProcessors: [fileSpanProcessor(required(values.spans, "--spans"))] });
+  const tracing = new TracerProvider({ spanProcessors: [fileSpanProcessor(required(values.spans, "--spans"))] });
   const opened = openStore(`postgres:${required(values.dsn, "--dsn")}`);
   const agent = buildAgent(
     new ParkAfterSuspension(opened.store),

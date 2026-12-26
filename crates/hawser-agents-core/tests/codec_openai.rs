@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use hawser_agents_core::canonical::{self, Canonical};
 use hawser_agents_core::codec::{
-    Class, Decoded, Failure, Provider, Reply, RequestView, Stop, Usage, openai,
+    self, Class, Decoded, Failure, Provider, Reply, RequestView, Stop, Usage, openai,
 };
 use hawser_agents_core::history::{Message, Piece, handoff_seed};
 use hawser_agents_core::protocol::{Route, ToolOutcome, ToolSpec};
-use hawser_agents_core::runtime::ChainEntry;
+use hawser_agents_core::runtime::{Api, ChainEntry};
 use serde_json::json;
 
 const NOW_MS: u64 = 1_765_362_000_000;
@@ -22,13 +22,13 @@ macro_rules! fixture {
     };
 }
 
-fn entry(reasoning_effort_none: bool) -> ChainEntry {
+fn entry(api: Api) -> ChainEntry {
     ChainEntry {
         model: "gpt-5.5".to_owned(),
         provider: Provider::OpenAi,
         context_window: 400_000,
         max_output_tokens: MAX_OUTPUT_TOKENS,
-        reasoning_effort_none,
+        api,
     }
 }
 
@@ -42,6 +42,7 @@ fn weather_tool() -> ToolSpec {
             "required": ["city"],
         })),
         requires_approval: false,
+        at_most_once: false,
         route: Route::Host,
         redact: Vec::new(),
     }
@@ -121,7 +122,7 @@ fn error(class: Class, status: u16, code: Option<&str>, text: Option<&str>) -> D
 fn encode_minimal_text_history() {
     let messages = [Message::user("Hi".to_owned(), 1)];
 
-    let body = encode(&entry(false), "", &[], &messages);
+    let body = encode(&entry(Api::ProviderDefault), "", &[], &messages);
 
     assert_eq!(
         body,
@@ -147,7 +148,7 @@ fn seeded_zero_tool_request() {
         ),
     ]);
 
-    let body = encode(&entry(false), "", &[], &seed);
+    let body = encode(&entry(Api::ProviderDefault), "", &[], &seed);
 
     assert_eq!(
         body,
@@ -191,7 +192,12 @@ fn encode_tool_round_trip() {
         ),
     ];
 
-    let body = encode(&entry(false), "Be brief.", &[weather_tool()], &messages);
+    let body = encode(
+        &entry(Api::ProviderDefault),
+        "Be brief.",
+        &[weather_tool()],
+        &messages,
+    );
 
     assert_eq!(
         body,
@@ -223,11 +229,11 @@ fn encode_reasoning_effort_iff_entry_flag() {
     let head = r#"{"max_completion_tokens":1024,"messages":[{"content":"Hi","role":"user"}],"model":"gpt-5.5","#;
 
     assert_eq!(
-        encode(&entry(true), "", &tools, &messages),
+        encode(&entry(Api::ChatEffortNone), "", &tools, &messages),
         format!(r#"{head}"reasoning_effort":"none",{tools_json}"#)
     );
     assert_eq!(
-        encode(&entry(false), "", &tools, &messages),
+        encode(&entry(Api::ProviderDefault), "", &tools, &messages),
         format!("{head}{tools_json}")
     );
 }
@@ -240,7 +246,7 @@ fn local_request_bytes() {
     let local = ChainEntry {
         model: "llama3".to_owned(),
         provider: Provider::Local,
-        ..entry(true)
+        ..entry(Api::ChatEffortNone)
     };
     let view = RequestView {
         entry: &local,
@@ -250,7 +256,7 @@ fn local_request_bytes() {
         stream: false,
     };
 
-    let body: String = Provider::Local.encode(&view).into();
+    let body: String = codec::encode(&view).into();
 
     assert_eq!(
         body,
@@ -270,7 +276,7 @@ fn encode_unparseable_arguments_resent_verbatim() {
         Message::assistant(vec![call("c1", canonical::string("{a:1"))], 2),
     ];
 
-    let body = encode(&entry(false), "", &[], &messages);
+    let body = encode(&entry(Api::ProviderDefault), "", &[], &messages);
 
     assert_eq!(
         body,

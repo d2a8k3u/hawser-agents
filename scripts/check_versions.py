@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import sys
 import tomllib
 from collections.abc import Mapping
@@ -11,6 +12,9 @@ CARGO_MANIFEST = "Cargo.toml"
 PYTHON_MANIFEST = "sdk/python/pyproject.toml"
 NODE_MANIFEST = "sdk/typescript/package.json"
 PLATFORM_PACKAGES = "sdk/typescript/npm"
+PACKAGE_READMES = ("sdk/python/README.md", "sdk/typescript/README.md")
+REPOSITORY_URL = "https://github.com/d2a8k3u/hawser-agents"
+BLOB_REF = re.compile(rf"{re.escape(REPOSITORY_URL)}/blob/([^/\s]+)/")
 
 
 class VersionCheckError(Exception):
@@ -29,6 +33,27 @@ def version_problems(expected: str, versions: Mapping[str, str]) -> list[str]:
         for source, version in versions.items()
         if version != expected
     ]
+
+
+def link_problems(expected: str, readmes: Mapping[str, str]) -> list[str]:
+    expected_ref = f"{TAG_PREFIX}{expected}"
+    return [
+        f"{readme} links to {ref}, expected {expected_ref}"
+        for readme, text in readmes.items()
+        for ref in dict.fromkeys(BLOB_REF.findall(text))
+        if ref != expected_ref
+    ]
+
+
+def package_readme(repo_root: Path, readme: str) -> str:
+    try:
+        return (repo_root / readme).read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        raise VersionCheckError(f"no package README at {readme}") from error
+
+
+def read_package_readmes(repo_root: Path) -> dict[str, str]:
+    return {readme: package_readme(repo_root, readme) for readme in PACKAGE_READMES}
 
 
 def toml_table(path: Path) -> dict[str, object]:
@@ -97,12 +122,13 @@ def read_versions(repo_root: Path) -> dict[str, str]:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="check_versions.py",
-        description="Check that every package manifest carries one version, and the release tag's when given.",
+        description="Check that every package manifest and package README link carries one version, and the release tag's when given.",
     )
     parser.add_argument("--tag", help="release tag such as v0.1.0")
     arguments = parser.parse_args(argv)
     try:
         versions = read_versions(REPO_ROOT)
+        readmes = read_package_readmes(REPO_ROOT)
         expected = (
             versions[PYTHON_MANIFEST]
             if arguments.tag is None
@@ -111,7 +137,7 @@ def main(argv: list[str]) -> int:
     except VersionCheckError as error:
         print(f"check_versions: {error}", file=sys.stderr)
         return 1
-    problems = version_problems(expected, versions)
+    problems = version_problems(expected, versions) + link_problems(expected, readmes)
     for problem in problems:
         print(f"check_versions: {problem}", file=sys.stderr)
     if problems:

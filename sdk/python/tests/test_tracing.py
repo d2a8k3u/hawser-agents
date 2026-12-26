@@ -8,8 +8,10 @@ from typing import Any, cast
 
 import pytest
 from agent_harness import KEY, request_messages
+from fake_mcp import FakeMcpHttp, Script, text_tool
 from fake_provider import (
     FakeProvider,
+    RecordedRequest,
     Reply,
     openai_text,
     openai_tool_calls,
@@ -32,6 +34,7 @@ from hawser_agents import (
     ApprovalNotPending,
     Budgets,
     InMemoryStore,
+    McpHttp,
     MissingApiKey,
     ModelSettings,
     Permissions,
@@ -347,28 +350,170 @@ def test_content_absent_by_default() -> None:
     assert hits == Counter()
 
 
-def test_content_present_with_opt_in() -> None:
-    tracer, exporter = recording_tracer()
+def plain(value: object) -> object:
+    return json.loads(json.dumps(value))
 
+
+@pytest.fixture(scope="module")
+def captured_spans() -> Sequence[ReadableSpan]:
+    tracer, exporter = recording_tracer()
     run_canary_task(tracer, capture_content=True)
+    return exporter.get_finished_spans()
+
+
+CANARY_USER_MESSAGE = {
+    "role": "user",
+    "parts": [{"type": "text", "content": f"Weather? {CANARIES['input']}"}],
+}
+CANARY_TOOL_CALL_MESSAGE = {
+    "role": "assistant",
+    "parts": [
+        {
+            "type": "tool_call",
+            "id": "call_weather",
+            "name": "get_weather",
+            "arguments": {"city": CANARIES["arguments"]},
+        }
+    ],
+}
+
+
+def test_captured_messages_are_structured(
+    captured_spans: Sequence[ReadableSpan],
+) -> None:
+    first_chat, last_chat = named(captured_spans, CHAT_SPAN)
+
+    assert plain(attributes(first_chat)["gen_ai.input.messages"]) == [
+        CANARY_USER_MESSAGE
+    ]
+    assert plain(attributes(last_chat)["gen_ai.output.messages"]) == [
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": f"Sunny, {CANARIES['reply']}"}],
+        }
+    ]
+
+
+def test_tool_call_parts_round_trip(captured_spans: Sequence[ReadableSpan]) -> None:
+    first_chat, last_chat = named(captured_spans, CHAT_SPAN)
+
+    assert plain(attributes(first_chat)["gen_ai.output.messages"]) == [
+        CANARY_TOOL_CALL_MESSAGE
+    ]
+    assert plain(attributes(last_chat)["gen_ai.input.messages"]) == [
+        CANARY_USER_MESSAGE,
+        CANARY_TOOL_CALL_MESSAGE,
+        {
+            "role": "tool",
+            "parts": [
+                {
+                    "type": "tool_call_response",
+                    "id": "call_weather",
+                    "response": (
+                        f"18 celsius in {CANARIES['arguments']}, {CANARIES['result']}"
+                    ),
+                }
+            ],
+        },
+    ]
+
+
+def test_system_instructions_is_text_part(
+    captured_spans: Sequence[ReadableSpan],
+) -> None:
+    [invoke] = named(captured_spans, INVOKE_SPAN)
+
+    assert plain(attributes(invoke)["gen_ai.system_instructions"]) == [
+        {"type": "text", "content": f"Be brief. {CANARIES['instructions']}"}
+    ]
+
+
+def offered_definitions(request: RecordedRequest) -> list[dict[str, object]]:
+    return [
+        {"type": "function", **declared["function"]}
+        for declared in json.loads(request.body)["tools"]
+    ]
+
+
+def test_tool_definitions_on_chat_span() -> None:
+    tracer, exporter = recording_tracer()
+    mcp_tool = "srv__search"
+
+    async def run_and_close(agent: Agent) -> None:
+        try:
+            await agent.run("Find it.", run_id=RUN_ID)
+        finally:
+            await agent.aclose()
+
+    with (
+        FakeMcpHttp(Script(tools=[text_tool("search")])) as mcp,
+        FakeProvider(
+            [
+                openai_tool_calls(("call_search", mcp_tool, {"q": "oslo"})),
+                openai_text("Done."),
+            ]
+        ) as fake,
+    ):
+        agent = Agent(
+            AGENT_NAME,
+            MODEL,
+            tools=[weather_tool()],
+            mcp=[McpHttp("srv", mcp.url)],
+            permissions=Permissions(allow=(Rule("get_weather"), Rule("srv/*"))),
+            providers=providers_for(fake),
+            tracer=tracer,
+            capture_content=True,
+        )
+        asyncio.run(run_and_close(agent))
 
     spans = exporter.get_finished_spans()
     [invoke] = named(spans, INVOKE_SPAN)
-    first_chat, last_chat = named(spans, CHAT_SPAN)
-    [execution] = named(spans, "execute_tool get_weather")
-    carriers = {
-        "instructions": attributes(invoke)["gen_ai.system_instructions"],
-        "tool_definitions": attributes(invoke)["gen_ai.tool.definitions"],
-        "input": attributes(first_chat)["gen_ai.input.messages"],
-        "reply": attributes(last_chat)["gen_ai.output.messages"],
-        "arguments": attributes(execution)["gen_ai.tool.call.arguments"],
-        "result": attributes(execution)["gen_ai.tool.call.result"],
-    }
-    assert {
-        source: CANARIES[source] in str(carried) for source, carried in carriers.items()
-    } == dict.fromkeys(carriers, True)
-    assert CANARIES["arguments"] in str(
-        attributes(first_chat)["gen_ai.output.messages"]
+    first_chat, _ = named(spans, CHAT_SPAN)
+    offered = offered_definitions(fake.requests[0])
+    assert plain(attributes(first_chat)["gen_ai.tool.definitions"]) == offered
+    assert sorted(str(definition["name"]) for definition in offered) == [
+        "get_weather",
+        mcp_tool,
+    ]
+    assert len(named(spans, f"execute_tool {mcp_tool}")) == 1
+    assert "gen_ai.tool.definitions" not in attributes(invoke)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [{"orders": [{"id": "o-1", "note": None}]}, "two orders", None],
+    ids=["mapping_with_nested_null", "string", "null"],
+)
+def test_tool_arguments_and_result_structured(output: object) -> None:
+    tracer, exporter = recording_tracer()
+
+    @tool
+    def lookup_orders(customer: str) -> object:
+        return output
+
+    with FakeProvider(
+        [
+            openai_tool_calls(("call_orders", "lookup_orders", {"customer": "c-1"})),
+            openai_text("Done."),
+        ]
+    ) as fake:
+        agent = Agent(
+            AGENT_NAME,
+            MODEL,
+            tools=[lookup_orders],
+            providers=providers_for(fake),
+            tracer=tracer,
+            capture_content=True,
+        )
+        asyncio.run(agent.run("Orders?", run_id=RUN_ID))
+
+    [execution] = named(exporter.get_finished_spans(), "execute_tool lookup_orders")
+    recorded = attributes(execution)
+    assert plain(recorded["gen_ai.tool.call.arguments"]) == {"customer": "c-1"}
+    result = recorded.get("gen_ai.tool.call.result")
+    assert ("gen_ai.tool.call.result" in recorded, plain(result)) == (
+        output is not None,
+        output,
     )
 
 

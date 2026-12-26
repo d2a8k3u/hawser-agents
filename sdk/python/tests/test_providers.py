@@ -10,7 +10,13 @@ from typing import Any, TypeVar
 
 import httpx
 import pytest
-from fake_provider import PROVIDER_FIXTURES, FakeProvider, Reply
+from fake_provider import CONFORMANCE, PROVIDER_FIXTURES, FakeProvider, Reply
+from loopback_proxy import (
+    LOOPBACK_HOST,
+    SilentListener,
+    clear_proxy_env,
+    loopback_proxy,
+)
 from tracing_harness import NOW_MS, deterministic_clock
 
 from hawser_agents.errors import CoreDefect, MissingApiKey, StartError
@@ -21,6 +27,7 @@ from hawser_agents.providers import (
     ProviderConfig,
     Providers,
     StreamBatchSink,
+    unsupported_env_proxy,
 )
 from hawser_agents.stream import MAX_SSE_EVENT_BYTES, ReadPause, SseEvent
 
@@ -29,6 +36,16 @@ RANDOM = 7
 PATHS = {"openai": "/chat/completions", "anthropic": "/v1/messages"}
 Outcome = TypeVar("Outcome")
 FIXED_CLOCK = deterministic_clock(asyncio.sleep, RANDOM)
+PROXY_ENV_CASES = json.loads((CONFORMANCE / "proxy" / "env-cases.json").read_text())
+SILENT_CALL_TIMEOUT_S = 0.3
+UNSUPPORTED_HTTPS_PROXY = (
+    "HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://"
+)
+EXPECTED_PROXY_ROUTES = {
+    "proxy": (None, 1, 0),
+    "direct": (None, 0, 1),
+    "refused": (UNSUPPORTED_HTTPS_PROXY, 0, 0),
+}
 
 
 def model_call(
@@ -232,6 +249,91 @@ def test_env_proxy_never_carries_cleartext_http(
 
     assert proxy.requests == []
     assert fake.requests[0].headers["authorization"] == f"Bearer {KEY}"
+
+
+@pytest.mark.parametrize(
+    ("proxies", "label"),
+    [
+        ({"https": "socks5://h:1"}, "HTTPS_PROXY / https_proxy"),
+        ({"all": "ftp://h"}, "ALL_PROXY / all_proxy"),
+        ({"https": "h:1"}, None),
+        ({"https": "HTTPS://h"}, None),
+        ({}, None),
+        ({"http": "socks5://h"}, None),
+    ],
+)
+def test_unsupported_env_proxy_labels_offending_variable(
+    proxies: dict[str, str], label: str | None
+) -> None:
+    assert unsupported_env_proxy(proxies) == label
+
+
+def construct_and_call(target: SilentListener) -> str | None:
+    try:
+        providers = providers_at(f"https://{target.address}")
+    except StartError as refused:
+        return str(refused)
+    run_with(providers, lambda ready: ready.call(model_call(), SILENT_CALL_TIMEOUT_S))
+    return None
+
+
+@pytest.mark.parametrize(
+    "case", PROXY_ENV_CASES, ids=[case["name"] for case in PROXY_ENV_CASES]
+)
+def test_proxy_env_cases_match_the_shared_table(
+    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_proxy_env(monkeypatch)
+    with loopback_proxy() as proxy, loopback_proxy() as target:
+        for variable, value in case["env"].items():
+            monkeypatch.setenv(
+                variable, value.format(proxy=proxy.address, target=LOOPBACK_HOST)
+            )
+        refusal = construct_and_call(target)
+
+    assert (refusal, proxy.connections, target.connections) == (
+        EXPECTED_PROXY_ROUTES[case["expect"]]
+    )
+
+
+def test_all_proxy_is_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_proxy_env(monkeypatch)
+    with loopback_proxy() as proxy, loopback_proxy() as target:
+        monkeypatch.setenv("ALL_PROXY", f"http://{proxy.address}")
+        refusal = construct_and_call(target)
+
+    assert (refusal, proxy.connections, target.connections) == (None, 1, 0)
+
+
+def test_unsupported_scheme_set_after_construction_is_refused_on_first_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_proxy_env(monkeypatch)
+    with loopback_proxy() as proxy, loopback_proxy() as target:
+        providers = providers_at(f"https://{target.address}")
+        monkeypatch.setenv("HTTPS_PROXY", f"ftp://{proxy.address}")
+        with pytest.raises(StartError) as raised:
+            run_with(
+                providers,
+                lambda ready: ready.call(model_call(), SILENT_CALL_TIMEOUT_S),
+            )
+
+    assert str(raised.value) == UNSUPPORTED_HTTPS_PROXY
+    assert (proxy.connections, target.connections) == (0, 0)
+
+
+def test_unsupported_proxy_error_holds_no_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", f"socks5://u:s3cret@{LOOPBACK_HOST}:9")
+
+    with pytest.raises(StartError) as raised:
+        providers_at("https://api.example.com")
+
+    exposed = str(raised.value) + repr(raised.value.args)
+    assert "s3cret" not in exposed
+    assert "u:" not in exposed
 
 
 @pytest.mark.parametrize("env_key", [None, ""])

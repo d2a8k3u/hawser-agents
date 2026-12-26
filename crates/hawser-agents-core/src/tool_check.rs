@@ -1,4 +1,4 @@
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::canonical::{self, Canonical};
 use crate::mcp::{self, HeaderPlan};
@@ -26,6 +26,7 @@ struct McpRoute {
     server: String,
     tool: String,
     plan: HeaderPlan,
+    at_most_once: bool,
 }
 
 pub(crate) enum Verdict {
@@ -81,17 +82,17 @@ impl ToolCheck {
         let RouteCheck::Mcp(route) = &self.route else {
             return None;
         };
-        let headers: Map<String, Value> =
-            mcp::headers(&route.plan, &route.tool, &arguments.to_value())
-                .unwrap_or_else(|problem| panic!("verdict checked the header values: {problem}"))
-                .into_iter()
-                .map(|(name, value)| (name, Value::String(value)))
-                .collect();
-        Some(canonical::encode(&json!({
+        let headers = mcp::header_object(&route.plan, &route.tool, &arguments.to_value())
+            .unwrap_or_else(|problem| panic!("verdict checked the header values: {problem}"));
+        let mut members = json!({
             "headers": headers,
             "server": route.server,
             "tool": route.tool,
-        })))
+        });
+        if route.at_most_once {
+            members["at_most_once"] = json!(true);
+        }
+        Some(canonical::encode(&members))
     }
 
     pub(crate) fn of(spec: &ToolSpec) -> ToolCheck {
@@ -108,6 +109,7 @@ impl ToolCheck {
                         server: mcp.server.clone(),
                         tool: mcp.tool.clone(),
                         plan,
+                        at_most_once: spec.at_most_once,
                     }),
                 }
             }

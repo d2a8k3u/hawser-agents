@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import Any, Protocol
 
@@ -12,19 +13,20 @@ from hawser_agents.core import (
     doc_string,
     rejected_runner_input,
 )
-from hawser_agents.errors import ApprovalNotPending, CoreDefect
+from hawser_agents.errors import CoreDefect
 from hawser_agents.mcp import Bearers
 from hawser_agents.result import ChildRun, PendingApproval, RunResult
 from hawser_agents.run.effects import (
     APPROVAL_REQUEST,
     CHILD_RUN,
     CLOSE_CHILD,
+    TOOL_INTERRUPTED,
     ChildEffect,
     ToolCall,
-    approval_request,
     child_effect,
     holds_children,
     pending_approval,
+    required_approval_request,
     tool_call,
 )
 from hawser_agents.run.inputs import (
@@ -55,8 +57,14 @@ from hawser_agents.run.rejections import rejects_actor
 from hawser_agents.run.store_calls import StoreCalls
 from hawser_agents.run.tool_effect import call_code_tool
 from hawser_agents.run.tree import Wiring
-from hawser_agents.stream import StreamBuffer, doc_stream_events
-from hawser_agents.tracing import RUN_FAILURES, RunTracing
+from hawser_agents.stream import DocStream
+from hawser_agents.tracing import (
+    RUN_FAILURES,
+    LogFields,
+    LogRecord,
+    RunTracing,
+    log_event,
+)
 
 
 class ChildRuns(Protocol):
@@ -111,7 +119,7 @@ class RunLoop:
         journal_version: int,
         bearers: Bearers,
         children: ChildRuns | None,
-        stream: StreamBuffer | None = None,
+        stream: DocStream | None = None,
     ) -> None:
         self._wiring = wiring
         self._stream = stream
@@ -142,12 +150,9 @@ class RunLoop:
         return await self.drive(continued, continued.effects)
 
     async def decide(self, replayed: Doc, decision: ApprovalDecision) -> Doc:
-        request = approval_request(replayed.effects, decision.call_id)
-        if request is None:
-            raise ApprovalNotPending(
-                f"run {self.run_id!r} has no pending approval "
-                f"for call {decision.call_id!r}"
-            )
+        request = required_approval_request(
+            self.run_id, replayed.effects, decision.call_id
+        )
         decided = self._submit(approval_input(request, decision))
         await self._claim(replayed)
         await self._append(replayed)
@@ -201,7 +206,7 @@ class RunLoop:
         return outcome_of(doc, self.run_id, self._journal_version, self._pending)
 
     async def _claim(self, replayed: Doc) -> None:
-        self._wiring.providers.check(replayed.providers)
+        self._wiring.check_providers(replayed.providers)
         await self._fence_other_owners()
 
     async def _fence_other_owners(self) -> None:
@@ -250,8 +255,7 @@ class RunLoop:
     async def _emit(self, doc: Doc) -> None:
         if self._stream is None:
             return
-        for event in doc_stream_events(doc.delta, doc.events):
-            await self._stream.put(event)
+        await self._stream.put_doc(doc)
 
     async def _append(self, doc: Doc) -> None:
         if not doc.entries:
@@ -282,7 +286,7 @@ class RunLoop:
                     call_model(
                         seq,
                         effect,
-                        self._wiring.providers,
+                        self._wiring.model_providers(),
                         self._wiring.model_timeouts_s,
                         self.tracing,
                         self._stream,
@@ -291,6 +295,8 @@ class RunLoop:
                 )
             elif effect_type == "tool_call":
                 self._dispatch_tool(tool_call(effect))
+            elif effect_type == TOOL_INTERRUPTED:
+                self._report_interrupted(tool_call(effect))
             elif effect_type == APPROVAL_REQUEST:
                 self._pending.append(pending_approval(effect))
             elif effect_type == CHILD_RUN:
@@ -347,6 +353,15 @@ class RunLoop:
                 )
             )
 
+    def _report_interrupted(self, call: ToolCall) -> None:
+        fields: LogFields = {
+            "run_id": self.run_id,
+            "call_id": call.call_id,
+            "tool": call.tool,
+        }
+        log_event(LogRecord(logging.WARNING, TOOL_INTERRUPTED, fields))
+        self._spawn(_interrupted(call.seq))
+
     def _child_runs(self) -> ChildRuns:
         if self._children is None:
             raise CoreDefect("a read-only replay cannot run children")
@@ -365,6 +380,10 @@ class RunLoop:
         for task in self._running:
             task.cancel()
         await asyncio.gather(*self._running, return_exceptions=True)
+
+
+async def _interrupted(seq: int) -> Completion:
+    return {"type": TOOL_INTERRUPTED, "effect": seq}
 
 
 def _writes_on_resume(replayed: Doc) -> bool:

@@ -33,7 +33,7 @@ const NAME_ATTRIBUTES: Readonly<Record<Operation, string>> = {
 
 type ToolSpan = { readonly span: Span; timedOut: boolean };
 
-type JournaledAgent = { readonly instructions: string; readonly tools: readonly unknown[] };
+type JournaledAgent = { readonly instructions: string };
 
 const TOOL_ERROR = "tool_error";
 const TOOL_TIMEOUT = "timeout";
@@ -82,16 +82,25 @@ function markError(span: Span, errorType: string): void {
 function journaledAgent(runStarted: string): JournaledAgent {
   const agent = (JSON.parse(runStarted) as { readonly agent?: Partial<Record<keyof JournaledAgent, unknown>> }).agent;
   const instructions = agent?.instructions;
-  const tools = agent?.tools ?? [];
-  if (typeof instructions !== "string" || !Array.isArray(tools)) {
-    throw new CoreDefect("core journaled a run_started entry without agent instructions and tools");
+  if (typeof instructions !== "string") {
+    throw new CoreDefect("core journaled a run_started entry without agent instructions");
   }
-  return { instructions, tools };
+  return { instructions };
 }
 
-function captureMember(span: Span, attribute: string, event: CoreEvent, member: "content" | "output"): void {
-  if (member in event) {
-    span.setAttribute(attribute, JSON.stringify(event[member]));
+function captureArray(span: Span, attribute: string, member: unknown, at: string): void {
+  if (member === undefined) {
+    return;
+  }
+  if (!Array.isArray(member)) {
+    throw new CoreDefect(`core sent ${at} that is not an array`);
+  }
+  span.setAttribute(attribute, member);
+}
+
+function captureToolResult(span: Span, event: CoreEvent): void {
+  if (event.output !== undefined && event.output !== null) {
+    span.setAttribute("gen_ai.tool.call.result", event.output);
   }
 }
 
@@ -208,11 +217,8 @@ export class RunTracing {
     if (this.#tracesWorkflow || !this.#captures(this.#span)) {
       return;
     }
-    const { instructions, tools } = journaledAgent(entry);
-    this.#span.setAttributes({
-      "gen_ai.system_instructions": instructions,
-      "gen_ai.tool.definitions": JSON.stringify(tools),
-    });
+    const { instructions } = journaledAgent(entry);
+    this.#span.setAttribute("gen_ai.system_instructions", [{ type: "text", content: instructions }]);
   }
 
   modelCalled(effect: ModelCall): void {
@@ -229,13 +235,14 @@ export class RunTracing {
       },
       this.#children,
     );
-    if (this.#captures(span)) {
-      span.setAttribute("gen_ai.input.messages", effect.request);
-    }
+    this.#models.set(effect.seq, span);
     if (effect.http.stream === true) {
       span.setAttribute(STREAM_ATTRIBUTE, true);
     }
-    this.#models.set(effect.seq, span);
+    if (this.#captures(span)) {
+      captureArray(span, "gen_ai.input.messages", effect.gen_ai_input, "model_call.gen_ai_input");
+      captureArray(span, "gen_ai.tool.definitions", effect.gen_ai_tools, "model_call.gen_ai_tools");
+    }
   }
 
   toolCalled(effect: ToolCall): void {
@@ -247,7 +254,7 @@ export class RunTracing {
       span.setAttribute(MEMORY_NAMESPACE_ATTRIBUTE, effect.memory.namespace);
     }
     if (this.#captures(span)) {
-      span.setAttribute("gen_ai.tool.call.arguments", JSON.stringify(effect.arguments));
+      span.setAttribute("gen_ai.tool.call.arguments", effect.arguments);
     }
     this.#tools.set(effect.seq, { span, timedOut: false });
   }
@@ -408,7 +415,7 @@ export class RunTracing {
     if (failureClass !== undefined) {
       markError(span, failureClass);
     } else if (this.#captures(span)) {
-      captureMember(span, "gen_ai.output.messages", event, "content");
+      captureArray(span, "gen_ai.output.messages", event.gen_ai_output, "model_responded.gen_ai_output");
     }
     span.end();
   }
@@ -430,7 +437,7 @@ export class RunTracing {
       return;
     }
     if (this.#captures(tool.span)) {
-      captureMember(tool.span, "gen_ai.tool.call.result", event, "output");
+      captureToolResult(tool.span, event);
     }
     if (event.error === true) {
       markError(tool.span, tool.timedOut ? TOOL_TIMEOUT : TOOL_ERROR);

@@ -255,6 +255,7 @@ type CrashRun = {
   readonly runId: string;
   readonly provider: FakeProvider;
   readonly executionLog: string;
+  readonly atMostOnce?: boolean;
 };
 
 const FLOWS: Readonly<Record<ScenarioName, readonly ChildAction[]>> = {
@@ -362,6 +363,7 @@ function act(t: TestContext, run: CrashRun, action: ChildAction, flags: readonly
     run.provider.url,
     "--execution-log",
     run.executionLog,
+    ...(run.atMostOnce === true ? ["--at-most-once"] : []),
     ...flags,
   ]);
 }
@@ -491,6 +493,67 @@ for (const fixture of DURABLE_STORES) {
     assert.deepEqual(await storedEntries(durable.store, run.runId), expected.entries);
   });
 }
+
+async function killedInAtMostOnceTool(
+  t: TestContext,
+  durable: DurableStore,
+  scenario: ScenarioName,
+  point: KillPoint,
+): Promise<{ readonly run: CrashRun; readonly killedKey: string }> {
+  const run = { ...(await crashRun(t, durable, scenario, "at-most-once-run")), atMostOnce: true };
+  await crashAt(t, run, point);
+  const [killed, ...others] = executions(run.executionLog);
+  assert.deepEqual(others, []);
+  return { run, killedKey: killed.key };
+}
+
+function executedKeys(run: CrashRun): string[] {
+  return executions(run.executionLog).map((execution) => execution.key);
+}
+
+for (const fixture of DURABLE_STORES) {
+  test(`at-most-once tool killed while running is never run again (${fixture.name})`, fixture.options, async (t) => {
+    const durable = await fixture.open(t);
+    const { run, killedKey } = await killedInAtMostOnceTool(t, durable, "two_tools", DURING_FIRST_TOOL);
+
+    const recovered = await recover(t, run);
+
+    assert.equal(recovered.result?.status, "completed", JSON.stringify(recovered));
+    const [firstKey, secondKey] = returnedKeys(run.runId, await storedEntries(durable.store, run.runId));
+    assert.equal(firstKey, killedKey);
+    assert.deepEqual(executedKeys(run), [killedKey, secondKey]);
+  });
+
+  test(`two workers resuming an interrupted call run it zero times (${fixture.name})`, fixture.options, async (t) => {
+    const durable = await fixture.open(t);
+    const { run, killedKey } = await killedInAtMostOnceTool(t, durable, "two_tools", DURING_FIRST_TOOL);
+    const workers = [act(t, run, "resume", ["--gate-claim"]), act(t, run, "resume", ["--gate-claim"])];
+    assert.deepEqual(await Promise.all(workers.map((worker) => worker.signalled(CLAIM_READY_SIGNAL))), [true, true]);
+
+    for (const worker of workers) {
+      worker.release();
+    }
+    const outcomes = await Promise.all(workers.map((worker) => worker.outcome()));
+
+    const endings = outcomes.map((outcome) => outcome.error ?? outcome.result?.status);
+    assert.deepEqual(endings.sort(), ["RunConflict", "completed"], JSON.stringify(outcomes));
+    const isKilledCall = (key: string): boolean => key === killedKey;
+    assert.equal(executedKeys(run).filter(isKilledCall).length, 1);
+    const returned = returnedKeys(run.runId, await storedEntries(durable.store, run.runId));
+    assert.equal(returned.filter(isKilledCall).length, 1);
+  });
+}
+
+test("approved at-most-once tool killed while running is never run again", async (t) => {
+  const durable = await openSqlite(t);
+  const duringApprovedTool: KillPoint = { kind: "tool", action: 1, execution: 1 };
+  const { run, killedKey } = await killedInAtMostOnceTool(t, durable, "approval", duringApprovedTool);
+
+  const recovered = await recover(t, run);
+
+  assert.equal(recovered.result?.status, "completed", JSON.stringify(recovered));
+  assert.deepEqual(executedKeys(run), [killedKey]);
+});
 
 test("approve and deny from other process", async (t) => {
   const durable = await openSqlite(t);

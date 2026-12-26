@@ -1176,6 +1176,28 @@ fn mcp_tool_step_without_grant() {
 }
 
 #[test]
+fn mcp_tool_step_effect_carries_the_journaled_at_most_once() {
+    let granted = with(
+        workflow(json!([tool_step("search", "docs__search", "/input/args")])),
+        "permissions",
+        json!({"allow": [{"tool": "docs__search"}], "deny": []}),
+    );
+    let unmarked = start_of(granted, json!({"args": {}}));
+    let mut marked = unmarked.clone();
+    marked["tools"][2]["at_most_once"] = json!(true);
+    let headers = json!({"Mcp-Method": "tools/call", "Mcp-Name": "search"});
+
+    assert_eq!(
+        Flow::start(&marked).emitted[0]["mcp"],
+        json!({"at_most_once": true, "headers": headers, "server": "docs", "tool": "search"})
+    );
+    assert_eq!(
+        Flow::start(&unmarked).emitted[0]["mcp"],
+        json!({"headers": headers, "server": "docs", "tool": "search"})
+    );
+}
+
+#[test]
 fn tool_step_approval() {
     let definition = collecting(json!([for_each(
         "each",
@@ -1232,6 +1254,142 @@ fn tool_step_approval() {
         json!([{"ok": "paid"}, {"error": {"code": "tool_denied"}}])
     );
     assert_eq!(flow.emitted_of("tool_call").len(), 1);
+}
+
+fn resumed(flow: &Flow) -> Flow {
+    Flow::start(&resume(&flow.journal))
+}
+
+fn interrupted(effect: u64) -> Value {
+    json!({"type": "tool_interrupted", "effect": effect})
+}
+
+fn effect_types(ok: &Value) -> Vec<(u64, &str)> {
+    ok["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|effect| {
+            (
+                effect["seq"].as_u64().unwrap(),
+                effect["type"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn interrupted_tool_step_fails_the_step() {
+    let charging = |definition: Value, input: Value| {
+        let mut start = start_of(definition, input);
+        start["tools"] = json!([
+            {"name": "charge", "description": "Charge", "parameters": {"type": "object"}, "at_most_once": true},
+        ]);
+        Flow::start(&start)
+    };
+
+    let live = charging(
+        workflow(json!([tool_step("bill", "charge", "/input/args")])),
+        json!({"args": {"amount": 5}}),
+    );
+    assert_eq!(effect_types(live.last()), [(1, "tool_call")]);
+    let mut fail_fast = resumed(&live);
+    assert_eq!(
+        fail_fast.last()["effects"],
+        json!([{
+            "arguments": {"amount": 5},
+            "call_id": "bill",
+            "key": "acme/wf1/1",
+            "seq": 1,
+            "tool": "charge",
+            "type": "tool_interrupted",
+        }])
+    );
+    assert_eq!(fail_fast.last()["status"], "running");
+    assert_eq!(
+        fail_fast.rejected(&tool_ok(1, json!("paid")))["message"],
+        "effect: 1 is not an outstanding tool_call effect"
+    );
+    let stopped = fail_fast.send(&interrupted(1));
+    assert_eq!(
+        entries(&stopped)[0]["error"]["message"],
+        "Tool call interrupted: the run stopped before its result was recorded. This tool runs at most once, so it was not run again and may or may not have taken effect."
+    );
+    assert_eq!(
+        stop_entry(&stopped),
+        json!({"reason": "step_failed", "seq": 4, "step": "bill", "type": "run_stopped", "v": 2})
+    );
+
+    let two_of_three_open = charging(
+        with(
+            collecting(json!([for_each(
+                "each",
+                "/input/bills",
+                tool_step("bill", "charge", "/input/args")
+            )])),
+            "max_concurrency",
+            json!(2),
+        ),
+        json!({"bills": [1, 2, 3], "args": {}}),
+    );
+    let mut collect = resumed(&two_of_three_open);
+    assert_eq!(
+        effect_types(collect.last()),
+        [(1, "tool_interrupted"), (3, "tool_interrupted")]
+    );
+    let third_item = collect.send(&interrupted(1));
+    assert_eq!(effect_types(&third_item), [(6, "tool_call")]);
+    assert_eq!(
+        collect.rejected(&interrupted(6))["message"],
+        "effect: 6 is not an outstanding tool_interrupted effect"
+    );
+    collect.send(&tool_ok(6, json!("paid")));
+    assert_eq!(collect.last()["status"], "running");
+    assert_eq!(
+        output_of(&collect.send(&interrupted(3))),
+        json!([
+            {"error": {"code": "tool_error"}},
+            {"error": {"code": "tool_error"}},
+            {"ok": "paid"},
+        ])
+    );
+}
+
+#[test]
+fn approved_tool_step_is_interrupted_only_when_its_start_is_journaled() {
+    let mut start = start_of(
+        workflow(json!([tool_step("bill", "charge", "/input/args")])),
+        json!({"args": {"amount": 5}}),
+    );
+    start["tools"] = json!([{
+        "name": "charge",
+        "description": "Charge",
+        "parameters": {"type": "object"},
+        "requires_approval": true,
+        "at_most_once": true,
+    }]);
+    let mut live = Flow::start(&start);
+    live.send(&approval(1, true));
+    let journaled = live.journaled();
+    let types: Vec<&Value> = journaled[1..].iter().map(|entry| &entry["type"]).collect();
+    assert_eq!(
+        types,
+        [
+            "approval_requested",
+            "step_started",
+            "approval_decided",
+            "tool_called"
+        ]
+    );
+
+    let pending = Flow::start(&resume(&live.journal[..3]));
+    let decided = Flow::start(&resume(&live.journal[..4]));
+    let called = Flow::start(&resume(&live.journal));
+
+    assert_eq!(effect_types(pending.last()), [(1, "approval_request")]);
+    assert_eq!(pending.last()["status"], "suspended");
+    assert_eq!(effect_types(decided.last()), [(4, "tool_call")]);
+    assert_eq!(effect_types(called.last()), [(4, "tool_interrupted")]);
 }
 
 #[test]

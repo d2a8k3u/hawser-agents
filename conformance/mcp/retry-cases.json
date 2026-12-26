@@ -1,0 +1,20 @@
+[
+  { "attempt": 1, "reason": "unsent", "idempotent": false, "delay_s": 0.5 },
+  { "attempt": 2, "reason": "unsent", "idempotent": false, "delay_s": 1.0 },
+  { "attempt": 3, "reason": "unsent", "idempotent": false, "delay_s": null },
+  { "attempt": 1, "reason": "unsent", "idempotent": true, "delay_s": 0.5 },
+  { "attempt": 2, "reason": "unsent", "idempotent": true, "delay_s": 1.0 },
+  { "attempt": 3, "reason": "unsent", "idempotent": true, "delay_s": null },
+  { "attempt": 1, "reason": "unavailable", "idempotent": false, "delay_s": null },
+  { "attempt": 2, "reason": "unavailable", "idempotent": false, "delay_s": null },
+  { "attempt": 3, "reason": "unavailable", "idempotent": false, "delay_s": null },
+  { "attempt": 1, "reason": "unavailable", "idempotent": true, "delay_s": 0.5 },
+  { "attempt": 2, "reason": "unavailable", "idempotent": true, "delay_s": 1.0 },
+  { "attempt": 3, "reason": "unavailable", "idempotent": true, "delay_s": null },
+  { "attempt": 1, "reason": "header_mismatch", "idempotent": false, "delay_s": 0 },
+  { "attempt": 2, "reason": "header_mismatch", "idempotent": false, "delay_s": null },
+  { "attempt": 3, "reason": "header_mismatch", "idempotent": false, "delay_s": null },
+  { "attempt": 1, "reason": "header_mismatch", "idempotent": true, "delay_s": 0 },
+  { "attempt": 2, "reason": "header_mismatch", "idempotent": true, "delay_s": null },
+  { "attempt": 3, "reason": "header_mismatch", "idempotent": true, "delay_s": null }
+]

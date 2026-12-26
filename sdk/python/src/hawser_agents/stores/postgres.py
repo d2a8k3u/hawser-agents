@@ -1,5 +1,9 @@
-from collections.abc import Iterator, Sequence
-from contextlib import AbstractAsyncContextManager, contextmanager
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+)
 from typing import Any, Protocol
 
 from hawser_agents.errors import RunNotDeletable
@@ -45,6 +49,7 @@ CONNECTION_EXCEPTION_SQLSTATE_CLASS = "08"
 SERVER_UNREACHABLE_SQLSTATES = frozenset({"57P01", "57P02", "57P03", "53300"})
 UNIQUE_VIOLATION_SQLSTATE = "23505"
 NON_DURABLE_SYNCHRONOUS_COMMIT = "off"
+DURABLE_SYNCHRONOUS_COMMIT = "on"
 READ_COMMITTED_ISOLATION = "read committed"
 NON_READ_COMMITTED_ISOLATIONS = frozenset({"repeatable read", "serializable"})
 MIGRATE_COMMAND = "hawser-agents-migrate --postgres-env <ENV_VAR_WITH_DSN>"
@@ -194,10 +199,14 @@ ALTER TABLE {RUNS_TABLE}
     ADD CONSTRAINT {CLOSED_AT_CONSTRAINT} CHECK ({CLOSED_MATCHES_CLOSED_AT});
 {CREATE_RUNS_INDEXES};
 {RECORD_SCHEMA_VERSION}"""
-SHOW_SESSION_DEFAULTS = """
-SELECT current_setting('synchronous_commit'),
-       current_setting('default_transaction_isolation')
-"""
+SHOW_SESSION_DEFAULTS = "SELECT current_setting('default_transaction_isolation')"
+COMMIT_DURABILITY = f"""CASE
+    WHEN current_setting('synchronous_commit') = '{NON_DURABLE_SYNCHRONOUS_COMMIT}'
+    THEN set_config('synchronous_commit', '{DURABLE_SYNCHRONOUS_COMMIT}', true)
+    ELSE current_setting('synchronous_commit')
+END"""
+DURABLE_COMMIT = f"({COMMIT_DURABILITY}) <> '{NON_DURABLE_SYNCHRONOUS_COMMIT}'"
+FORCE_DURABLE_COMMIT = f"SELECT {COMMIT_DURABILITY}"
 CREATE_RUN = f"""
 WITH existing AS (
     SELECT 1 FROM {RUNS_TABLE} WHERE tenant = $1 AND run_id = $2
@@ -205,6 +214,7 @@ WITH existing AS (
     INSERT INTO hawser_agents_tenants (tenant, open_runs)
     SELECT $1, 1
     WHERE NOT EXISTS (SELECT 1 FROM existing) AND NOT $9::boolean
+        AND {DURABLE_COMMIT}
     ON CONFLICT (tenant) DO UPDATE SET open_runs = hawser_agents_tenants.open_runs + 1
     WHERE $7::integer IS NULL OR hawser_agents_tenants.open_runs < $7
     RETURNING 1
@@ -216,6 +226,7 @@ WITH existing AS (
         $10::text, $11::bigint, {NOW_MS}, CASE WHEN $9::boolean THEN {NOW_MS} END
     WHERE NOT EXISTS (SELECT 1 FROM existing)
         AND ($9::boolean OR EXISTS (SELECT 1 FROM slot))
+        AND {DURABLE_COMMIT}
     RETURNING 1
 ), entries AS (
     INSERT INTO hawser_agents_entries (tenant, run_id, seq, entry)
@@ -235,6 +246,7 @@ WITH tenant_lock AS (
     WHERE tenant = $1 AND run_id = $2 AND next_seq = $3 AND epoch = $5
         AND NOT closed
         AND (NOT $8 OR EXISTS (SELECT 1 FROM tenant_lock))
+        AND {DURABLE_COMMIT}
     RETURNING 1
 ), slot AS (
     UPDATE hawser_agents_tenants SET open_runs = open_runs - 1
@@ -247,6 +259,7 @@ WHERE EXISTS (SELECT 1 FROM bump)
 CLAIM_RUN = f"""
 UPDATE {RUNS_TABLE} SET epoch = epoch + 1
 WHERE tenant = $1 AND run_id = $2 AND epoch = $3 AND next_seq = $4
+    AND {DURABLE_COMMIT}
 RETURNING epoch
 """
 SELECT_RUN = f"""
@@ -324,6 +337,15 @@ def _existing_run_as_conflict(run_id: str) -> Iterator[None]:
         raise
 
 
+@asynccontextmanager
+async def _durable_transaction(
+    connection: Connection, *, readonly: bool
+) -> AsyncIterator[None]:
+    async with connection.transaction(isolation="read_committed", readonly=readonly):
+        await connection.execute(FORCE_DURABLE_COMMIT)
+        yield
+
+
 def _inserted_rows(command_status: str) -> int:
     return int(command_status.rpartition(" ")[2])
 
@@ -382,7 +404,7 @@ class PostgresStore:
             await self._require_session_defaults(action)
             async with (
                 self._pool.acquire() as connection,
-                connection.transaction(isolation="read_committed", readonly=False),
+                _durable_transaction(connection, readonly=False),
             ):
                 found = await _locked_schema_version(connection)
                 if found is None:
@@ -395,7 +417,7 @@ class PostgresStore:
         with transient_failures_as_unavailable(MIGRATE_ACTION):
             async with (
                 self._pool.acquire() as connection,
-                connection.transaction(isolation="read_committed", readonly=dry_run),
+                _durable_transaction(connection, readonly=dry_run),
             ):
                 if dry_run:
                     found = await _found_schema_version(connection)
@@ -419,7 +441,9 @@ class PostgresStore:
     ) -> int:
         require_entries("create", run_id, entries)
         require_whole_parent(run_id, parent)
-        sealed = self._entries.seal(tenant, run_id, 0, entries)
+        sealed = self._entries.seal_new_run(
+            tenant, run_id, entries, journal_version, parent, closes
+        )
         action = run_action("create", run_id)
         seqs = list(range(len(sealed)))
         new_run = (
@@ -505,7 +529,7 @@ class PostgresStore:
             await self._require_usable(action)
             async with (
                 self._pool.acquire() as connection,
-                connection.transaction(isolation="read_committed", readonly=False),
+                _durable_transaction(connection, readonly=False),
             ):
                 return await _delete_closed_tree(connection, tenant, run_id)
 
@@ -522,7 +546,7 @@ class PostgresStore:
             await self._require_usable(PURGE_CLOSED_ACTION)
             async with (
                 self._pool.acquire() as connection,
-                connection.transaction(isolation="read_committed", readonly=False),
+                _durable_transaction(connection, readonly=False),
             ):
                 rows = await connection.fetch(statement, *params)
                 eligible_trees = [
@@ -544,7 +568,7 @@ class PostgresStore:
         closes: bool,
     ) -> None:
         require_entries("append", run_id, entries)
-        sealed = self._entries.seal(tenant, run_id, seq, entries)
+        sealed = self._entries.seal_append(tenant, run_id, seq, entries, closes)
         action = run_action("append", run_id)
         next_seq = seq + len(sealed)
         seqs = list(range(seq, next_seq))
@@ -562,10 +586,7 @@ class PostgresStore:
     async def _require_session_defaults(self, action: str) -> None:
         if self._session_defaults_confirmed:
             return
-        synchronous_commit, isolation = await self._pool.fetchrow(SHOW_SESSION_DEFAULTS)
-        if synchronous_commit == NON_DURABLE_SYNCHRONOUS_COMMIT:
-            cause = "postgres synchronous_commit is off, commits are not durable"
-            raise misconfigured(action, cause)
+        isolation = await self._pool.fetchval(SHOW_SESSION_DEFAULTS)
         if isolation in NON_READ_COMMITTED_ISOLATIONS:
             cause = (
                 f"postgres default_transaction_isolation is {isolation}, "

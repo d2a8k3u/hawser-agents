@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 const CONCURRENT_TOOLS: usize = 3;
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(5);
+const INTERRUPTED: &str = "Tool call interrupted: the run stopped before its result was recorded. This tool runs at most once, so it was not run again and may or may not have taken effect.";
 
 fn names(suite: Suite) -> Vec<String> {
     suite
@@ -434,6 +435,41 @@ fn goldens_hold_placeholders_and_no_canary() {
     }
 }
 
+fn encoded_forms(vector: &str) -> Vec<String> {
+    let path = conformance_dir().join("governance/secret-forms.json");
+    let vectors: Vec<Value> = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let vector = vectors
+        .iter()
+        .find(|candidate| candidate["name"] == vector)
+        .unwrap_or_else(|| panic!("no vector named {vector}"));
+    vector["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|form| form.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn redaction_forms_golden_and_deltas_hold_no_encoded_secret() {
+    let name = "redaction_forms";
+    let golden = fs::read_to_string(governance_golden_path(name)).unwrap();
+    let deltas = drive(&governance_scenario(name), fixture_tool)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+        .deltas
+        .concat();
+
+    for (site, text) in [("golden", &golden), ("deltas", &deltas)] {
+        for (secret, vector) in [("api_token", "ascii"), ("db_password", "percent_reserved")] {
+            let placeholder = format!("[REDACTED:{secret}]");
+            assert!(text.contains(&placeholder), "{site}: {placeholder}");
+            for (index, form) in encoded_forms(vector).iter().enumerate() {
+                assert!(!text.contains(form), "{site}: {vector} form {index}");
+            }
+        }
+    }
+}
+
 const STREAM_TWINS: [(&str, [&str; 2]); 4] = [
     (
         "stream_openai",
@@ -752,6 +788,32 @@ fn crash_resume_reinvokes_tool_with_same_key() {
         BTreeMap::from([("call_1".to_owned(), vec!["crash_resume/3".to_owned(); 2])])
     );
     assert_eq!(crashed.journal, expected_journal);
+}
+
+#[test]
+fn crash_resume_reports_an_at_most_once_tool_to_the_model_instead_of_reinvoking_it() {
+    let crashed = drive(&scenario("crash_resume_at_most_once"), fixture_tool).unwrap();
+
+    let from_the_call: Vec<Value> = journal_entries(&crashed.journal)
+        .into_iter()
+        .skip_while(|entry| entry["type"] != "tool_called")
+        .take(3)
+        .collect();
+    assert_eq!(
+        crashed.invocations,
+        BTreeMap::from([(
+            "call_1".to_owned(),
+            vec!["acme/crash_resume_at_most_once/3".to_owned()]
+        )])
+    );
+    assert_eq!(
+        from_the_call,
+        [
+            json!({"call_id": "call_1", "seq": 3, "tool": "add", "type": "tool_called", "v": 1}),
+            json!({"effect": 3, "error": {"message": INTERRUPTED}, "seq": 4, "type": "tool_returned", "v": 1}),
+            json!({"attempt": 0, "model": "gpt-5.5", "seq": 5, "type": "model_called", "v": 1}),
+        ]
+    );
 }
 
 #[test]
@@ -1578,4 +1640,9 @@ fn scenario_deny_matches_golden() {
 #[test]
 fn scenario_crash_resume_matches_golden() {
     assert_matches_golden("crash_resume");
+}
+
+#[test]
+fn scenario_crash_resume_at_most_once_matches_golden() {
+    assert_matches_golden("crash_resume_at_most_once");
 }

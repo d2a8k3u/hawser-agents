@@ -7,10 +7,11 @@ use crate::canonical::{self, Canonical};
 use crate::closing::{
     ALREADY_CLOSING, ALREADY_FINISHED, Closing, ClosingEffect, Stopping, Terminal,
 };
-use crate::codec::stream::StreamDecoder;
+use crate::codec::stream::{StreamDecoder, StreamItem};
 use crate::codec::{
-    Class, Decoded, Failure, Provider, RequestView, Stop, Usage, neutral, sanitize_text,
+    self, Class, Decoded, Failure, RequestView, Stop, Usage, neutral, sanitize_text,
 };
+use crate::genai;
 use crate::history::{self, Dropped, History, Message, Piece};
 use crate::journal::{self, Caller, Decision, Decisions, Entry, ModelCall, Recorded};
 use crate::memory;
@@ -20,11 +21,11 @@ use crate::protocol::{
     self, Agent, AgentStart, Approval, ChildOutcome, ChildResult, ChildStatus, Close, CoreError,
     ErrorKind, Input, JOURNAL_V1, MemoryOp, Mode, ModelFailure, ModelHttp, ModelResult,
     ModelStream, ModelStreamEnd, Path, RedactionFailed, Route, SeedTurn, Session, Spent, Start,
-    StartBody, ToolOutcome, ToolResult, ToolSpec, input_type, invalid_input, not_outstanding,
-    require_v1, unexpected,
+    StartBody, StreamEvent, ToolOutcome, ToolResult, ToolSpec, input_type, invalid_input,
+    not_outstanding, require_v1, unexpected,
 };
-use crate::redact::{self, Pointer, Secrets, StreamRedactor};
-use crate::runtime::{Runtime, check_depth};
+use crate::redact::{self, JsonStreamRedactor, Pointer, Secrets, StreamRedactor};
+use crate::runtime::{ChainEntry, Runtime, check_depth};
 use crate::step::{CHILD_RUN, Step, StepBuilder, ToolEffect, effect_key};
 use crate::tool_check::{INVALID_TOOL_ARGUMENTS, ToolCheck, Verdict, tool_verdict};
 use crate::tree::{self, Child, ChildStart, Lineage, Tree};
@@ -43,8 +44,11 @@ const NOTHING_USED: Used = Used {
 const UNKNOWN_TOOL_REPLY: &str = "Unknown tool";
 const TOOL_CALL_DENIED: &str = "Tool call denied";
 const TOOL_CALL_NOT_PERMITTED: &str = "Tool call not permitted";
+pub(crate) const TOOL_INTERRUPTED: &str = "Tool call interrupted: the run stopped before its result was recorded. This tool runs at most once, so it was not run again and may or may not have taken effect.";
 const MODEL_CALL: &str = "model_call";
 const REQUIRES_RUNTIME: &str = "requires agent.runtime";
+const RUNTIME_MEMBERS_ONLY: &str =
+    "runtime doc members are produced only for a run with agent.runtime";
 const NOT_HALTED: &str = "continue: the run is not suspended by a model failure";
 const NOT_STREAMED: &str = "the session does not stream model calls";
 const REPLAY_PRODUCES_NO_ENTRY: &str = "replay produces no entry here";
@@ -162,7 +166,92 @@ impl FailureReport {
 
 struct Streaming {
     decoder: StreamDecoder,
-    redactor: StreamRedactor,
+    text: StreamRedactor,
+    calls: BTreeMap<u32, JsonStreamRedactor>,
+}
+
+impl Streaming {
+    fn new(entry: &ChainEntry) -> Streaming {
+        Streaming {
+            decoder: StreamDecoder::new(entry),
+            text: StreamRedactor::default(),
+            calls: BTreeMap::new(),
+        }
+    }
+
+    fn push(&mut self, secrets: &Secrets, events: &[StreamEvent]) -> Vec<StreamItem> {
+        let mut items = Vec::new();
+        for event in events {
+            for item in self.decoder.push(&event.event, &event.data) {
+                self.redact(secrets, item, &mut items);
+            }
+        }
+        items
+    }
+
+    fn redact(&mut self, secrets: &Secrets, item: StreamItem, items: &mut Vec<StreamItem>) {
+        match item {
+            StreamItem::Text(text) => push_text(items, self.text.push(secrets, &text)),
+            StreamItem::ToolCallStart {
+                index,
+                call_id,
+                name,
+            } => {
+                let already_open = self.calls.insert(index, JsonStreamRedactor::default());
+                assert!(
+                    already_open.is_none(),
+                    "stream item tool_call_start for call {index} that is already open"
+                );
+                items.push(StreamItem::ToolCallStart {
+                    index,
+                    call_id: redact::redact_string(secrets, call_id),
+                    name: redact::redact_string(secrets, name),
+                });
+            }
+            StreamItem::ToolCallDelta { index, arguments } => {
+                let call = self.calls.get_mut(&index).unwrap_or_else(|| {
+                    panic!("stream item tool_call_delta for call {index} without an open call")
+                });
+                push_arguments(items, index, call.push(secrets, &arguments));
+            }
+            StreamItem::ToolCallEnd { index } => {
+                let call = self.calls.remove(&index).unwrap_or_else(|| {
+                    panic!("stream item tool_call_end for call {index} without an open call")
+                });
+                close_call(items, index, call.finish(secrets));
+            }
+        }
+    }
+
+    fn tail(self, secrets: &Secrets) -> Vec<StreamItem> {
+        let mut items = Vec::new();
+        push_text(&mut items, self.text.finish(secrets));
+        for (index, call) in self.calls {
+            close_call(&mut items, index, call.finish(secrets));
+        }
+        items
+    }
+}
+
+fn push_text(items: &mut Vec<StreamItem>, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    match items.last_mut() {
+        Some(StreamItem::Text(merged)) => merged.push_str(&text),
+        _ => items.push(StreamItem::Text(text)),
+    }
+}
+
+fn push_arguments(items: &mut Vec<StreamItem>, index: u32, arguments: String) {
+    if !arguments.is_empty() {
+        items.push(StreamItem::ToolCallDelta { index, arguments });
+    }
+}
+
+fn close_call(items: &mut Vec<StreamItem>, index: u32, held_arguments: String) {
+    push_arguments(items, index, held_arguments);
+    items.push(StreamItem::ToolCallEnd { index });
 }
 
 struct Slot {
@@ -200,7 +289,6 @@ pub enum Accepted {
         text: Option<String>,
     },
     Streamed(ModelStream),
-    StreamEnded(Box<Accepted>),
     Continue,
     Close(Close),
     ToolResult {
@@ -327,8 +415,7 @@ pub fn validate(state: &State, input: Input) -> Result<Accepted, CoreError> {
         Input::ModelStreamEnd(end) => {
             let managed = run.expect_streamed_call(end.effect, "stream_end")?;
             let decoded = run.stream_decoded(managed, &end);
-            let accepted = managed.accept(end.effect, end.random, decoded, &run.secrets);
-            Ok(Accepted::StreamEnded(Box::new(accepted)))
+            Ok(managed.accept(end.effect, end.random, decoded, &run.secrets))
         }
         Input::ModelFailure(failed) => {
             run.managed("failure")?;
@@ -359,6 +446,14 @@ pub fn validate(state: &State, input: Input) -> Result<Accepted, CoreError> {
                 check_depth(output.depth(), &Path::Root.key("output"))?;
             }
             Ok(Accepted::ToolResult { slot, result })
+        }
+        Input::ToolInterrupted(effect) => {
+            require_v1(run.version, &Path::Root.key("type"))?;
+            let slot = run.outstanding_slot(effect, ToolEffect::Interrupted)?;
+            Ok(Accepted::ToolResult {
+                slot,
+                result: interrupted_result(effect),
+            })
         }
         Input::RedactionFailed(failed) => {
             require_v1(run.version, &Path::Root.key("type"))?;
@@ -409,17 +504,17 @@ pub fn apply(state: &mut State, accepted: Accepted, recorded: Decisions<'_>) -> 
             *state = *resumed;
             step
         }
-        Accepted::Responded(reply) => state.started_mut().respond(reply, recorded),
-        Accepted::Failed { failed, text } => state.started_mut().fail(failed, text, recorded),
+        Accepted::Responded(reply) => state
+            .started_mut()
+            .end_model_call(|run| run.respond(reply, recorded)),
+        Accepted::Failed { failed, text } => state
+            .started_mut()
+            .end_model_call(|run| run.fail(failed, text, recorded)),
         Accepted::Streamed(stream) => state.started_mut().stream(&stream),
-        Accepted::StreamEnded(accepted) => {
-            let tail = state.started_mut().take_stream_tail();
-            let mut step = apply(state, *accepted, recorded);
-            step.delta = Some(tail);
-            step
-        }
         Accepted::Continue => state.started_mut().continue_from_chain_head(recorded),
-        Accepted::Close(close) => state.started_mut().close(close, recorded),
+        Accepted::Close(close) => state
+            .started_mut()
+            .end_model_call(|run| run.close(close, recorded)),
         Accepted::ToolResult { slot, result } => state
             .started_mut()
             .record_tool_result(slot, result, recorded),
@@ -648,6 +743,7 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
             same_entry(&replayed, text, seq)?;
         }
     }
+    state.interrupt_journaled_calls(journal.len() as u64);
     let effects = match state.kind() {
         RunKind::Agent(run) => run.outstanding_effects(),
         RunKind::Workflow(workflow) => workflow.outstanding_effects(),
@@ -657,7 +753,7 @@ fn replay(journal: &[String]) -> Result<(State, Step), CoreError> {
         entries,
         events,
         effects,
-        delta: None,
+        stream: Vec::new(),
     };
     Ok((state, step))
 }
@@ -755,6 +851,14 @@ impl State {
         self.run
             .as_ref()
             .expect("a run is started before its state is read")
+    }
+
+    fn interrupt_journaled_calls(&mut self, journal_len: u64) {
+        match self.run.as_mut() {
+            Some(RunKind::Agent(run)) => run.interrupt_journaled_calls(journal_len),
+            Some(RunKind::Workflow(workflow)) => workflow.interrupt_journaled_calls(journal_len),
+            None => panic!("a replayed journal starts a run"),
+        }
     }
 
     fn adopt(&mut self, session: Session) {
@@ -871,9 +975,7 @@ impl Started {
     }
 
     fn managed_ref(&self) -> &Managed {
-        self.managed
-            .as_deref()
-            .expect("runtime doc members are produced only for a run with agent.runtime")
+        self.managed.as_deref().expect(RUNTIME_MEMBERS_ONLY)
     }
 
     fn expect_model_call(&self, effect: u64) -> Result<(), CoreError> {
@@ -907,41 +1009,40 @@ impl Started {
                 stream: Some(streaming),
                 ..
             } => finish(&streaming.decoder),
-            _ => finish(&StreamDecoder::new(managed.provider())),
+            _ => finish(&StreamDecoder::new(managed.entry())),
         }
     }
 
     fn stream(&mut self, input: &ModelStream) -> Step {
-        let provider = self.managed_ref().provider();
         let Phase::AwaitingModel { stream, .. } = &mut self.phase else {
             unreachable!("validate accepts model_stream only while its model call is outstanding");
         };
         let streaming = stream.get_or_insert_with(|| {
-            Box::new(Streaming {
-                decoder: StreamDecoder::new(provider),
-                redactor: StreamRedactor::default(),
-            })
+            let managed = self.managed.as_deref().expect(RUNTIME_MEMBERS_ONLY);
+            Box::new(Streaming::new(managed.entry()))
         });
-        let text: String = input
-            .events
-            .iter()
-            .map(|event| streaming.decoder.push(&event.event, &event.data))
-            .collect();
         Step {
             entries: Vec::new(),
             events: Vec::new(),
             effects: Vec::new(),
-            delta: Some(streaming.redactor.push(&self.secrets, &text)),
+            stream: streaming.push(&self.secrets, &input.events),
         }
     }
 
-    fn take_stream_tail(&mut self) -> String {
+    fn end_model_call(&mut self, end: impl FnOnce(&mut Started) -> Step) -> Step {
+        let tail = self.take_stream_tail();
+        let mut step = end(self);
+        step.stream = tail;
+        step
+    }
+
+    fn take_stream_tail(&mut self) -> Vec<StreamItem> {
         let Phase::AwaitingModel { stream, .. } = &mut self.phase else {
-            unreachable!("validate accepts stream_end only while its model call is outstanding");
+            return Vec::new();
         };
-        stream.take().map_or_else(String::new, |streaming| {
-            streaming.redactor.finish(&self.secrets)
-        })
+        stream
+            .take()
+            .map_or_else(Vec::new, |streaming| streaming.tail(&self.secrets))
     }
 
     fn neutral_request(&self) -> String {
@@ -954,23 +1055,27 @@ impl Started {
     }
 
     fn provider_call_json(&self, managed: &Managed, key: &Canonical, seq: &str) -> Canonical {
-        let entry = &managed.runtime.chain[managed.position.model];
-        let provider = entry.provider;
+        let entry = managed.entry();
         let offered_tools = self.agent.offered_specs();
-        let request = provider.encode(&RequestView {
+        let messages = self.history.messages();
+        let request = codec::encode(&RequestView {
             entry,
             instructions: &self.agent.spec.instructions,
             tools: &offered_tools,
-            messages: self.history.messages(),
+            messages,
             stream: self.stream,
         });
-        let header_values: Vec<Canonical> = provider
-            .headers()
+        let gen_ai_input = self
+            .capture_content
+            .then(|| genai::input_messages(messages));
+        let gen_ai_tools = self
+            .capture_content
+            .then(|| genai::tool_definitions(&offered_tools));
+        let header_values: Vec<Canonical> = codec::headers(entry)
             .iter()
             .map(|(_, value)| canonical::string(value))
             .collect();
-        let headers: Vec<(&'static str, &str)> = provider
-            .headers()
+        let headers: Vec<(&'static str, &str)> = codec::headers(entry)
             .iter()
             .zip(&header_values)
             .map(|(&(name, _), value)| (name, value.as_str()))
@@ -979,7 +1084,7 @@ impl Started {
             ("headers", Some(canonical::object(&headers).as_str())),
             (
                 "path",
-                Some(canonical::string(&provider.path(&entry.model, self.stream)).as_str()),
+                Some(canonical::string(&codec::path(entry, self.stream)).as_str()),
             ),
             ("stream", self.stream.then_some("true")),
         ]);
@@ -988,12 +1093,14 @@ impl Started {
         canonical::sparse_object(&[
             ("attempt", Some(attempt.as_str())),
             ("delay_ms", delay_ms.as_deref()),
+            ("gen_ai_input", gen_ai_input.as_ref().map(Canonical::as_str)),
+            ("gen_ai_tools", gen_ai_tools.as_ref().map(Canonical::as_str)),
             ("http", Some(http.as_str())),
             ("key", Some(key.as_str())),
             ("model", Some(canonical::string(&entry.model).as_str())),
             (
                 "provider",
-                Some(canonical::string(provider.wire_name()).as_str()),
+                Some(canonical::string(entry.provider.wire_name()).as_str()),
             ),
             (
                 "request",
@@ -1023,6 +1130,24 @@ impl Started {
             | Phase::Halted { .. }
             | Phase::Stopped { .. }
             | Phase::HandedOff { .. } => Vec::new(),
+        }
+    }
+
+    fn interrupt_journaled_calls(&mut self, journal_len: u64) {
+        let Phase::AwaitingTools { slots } = &mut self.phase else {
+            return;
+        };
+        for slot in slots {
+            if let SlotProgress::Outstanding { effect, kind } = &mut slot.progress
+                && *kind == ToolEffect::ToolCall
+                && *effect < journal_len
+                && self
+                    .agent
+                    .tool(&slot.tool)
+                    .is_some_and(|tool| tool.at_most_once)
+            {
+                *kind = ToolEffect::Interrupted;
+            }
         }
     }
 
@@ -1068,6 +1193,9 @@ impl Started {
 
     fn respond(&mut self, reply: Responded, recorded: Decisions<'_>) -> Step {
         let mut step = self.step(recorded);
+        let gen_ai_output = self
+            .capture_content
+            .then(|| genai::output_messages(&reply.parts));
         let message = Message::assistant(reply.parts, step.next_seq());
         let usage = self
             .managed
@@ -1076,6 +1204,7 @@ impl Started {
         let responded = step.entry(Entry::ModelResponded {
             effect: reply.effect,
             content: &reply.content_json,
+            gen_ai_output: gen_ai_output.as_ref(),
             stop: reply.stop,
             usage,
         });
@@ -1742,13 +1871,18 @@ impl Managed {
         }
     }
 
-    fn provider(&self) -> Provider {
-        self.runtime.chain[self.position.model].provider
+    fn entry(&self) -> &ChainEntry {
+        &self.runtime.chain[self.position.model]
     }
 
     fn decode(&self, http: &ModelHttp) -> Decoded {
-        self.provider()
-            .decode(http.status, &http.headers, &http.body, http.now_ms)
+        codec::decode(
+            self.entry(),
+            http.status,
+            &http.headers,
+            &http.body,
+            http.now_ms,
+        )
     }
 
     fn accept(&self, effect: u64, random: u32, decoded: Decoded, secrets: &Secrets) -> Accepted {
@@ -1911,7 +2045,7 @@ impl Slot {
         matches!(
             self.progress,
             SlotProgress::Outstanding {
-                kind: ToolEffect::ToolCall | ToolEffect::ChildRun,
+                kind: ToolEffect::ToolCall | ToolEffect::Interrupted | ToolEffect::ChildRun,
                 ..
             }
         )
@@ -1934,6 +2068,15 @@ impl Slot {
                 panic!("an unresolved tool call has no message")
             }
         }
+    }
+}
+
+pub(crate) fn interrupted_result(effect: u64) -> ToolResult {
+    ToolResult {
+        effect,
+        outcome: ToolOutcome::Error {
+            message: TOOL_INTERRUPTED.to_owned(),
+        },
     }
 }
 

@@ -6,9 +6,10 @@ from typing import Protocol
 from hawser_agents.errors import (
     JournalIncompatible,
     JournalKeyMissing,
+    JournalSealCap,
     JournalTampered,
 )
-from hawser_agents.stores.contract import Journal
+from hawser_agents.stores.contract import Journal, Parent, require_appended_seq
 
 ENVELOPE_TAG = re.compile(r"hae[0-9]{1,9}:", re.ASCII)
 JOURNAL_KEY_BYTES = 32
@@ -51,17 +52,49 @@ class JournalEncryption:
 
 
 class EntryCodec(Protocol):
-    def seal(
-        self, tenant: str, run_id: str, first_seq: int, entries: Sequence[str]
+    def seal_new_run(
+        self,
+        tenant: str,
+        run_id: str,
+        entries: Sequence[str],
+        journal_version: int,
+        parent: Parent | None,
+        closes: bool,
+    ) -> tuple[str, ...]: ...
+
+    def seal_append(
+        self,
+        tenant: str,
+        run_id: str,
+        first_seq: int,
+        entries: Sequence[str],
+        closes: bool,
     ) -> tuple[str, ...]: ...
 
     def open(self, tenant: str, run_id: str, journal: Journal) -> Journal: ...
 
 
 class PlaintextEntries:
-    def seal(
-        self, tenant: str, run_id: str, first_seq: int, entries: Sequence[str]
+    def seal_new_run(
+        self,
+        tenant: str,
+        run_id: str,
+        entries: Sequence[str],
+        journal_version: int,
+        parent: Parent | None,
+        closes: bool,
     ) -> tuple[str, ...]:
+        return tuple(entries)
+
+    def seal_append(
+        self,
+        tenant: str,
+        run_id: str,
+        first_seq: int,
+        entries: Sequence[str],
+        closes: bool,
+    ) -> tuple[str, ...]:
+        require_appended_seq(run_id, first_seq)
         return tuple(entries)
 
     def open(self, tenant: str, run_id: str, journal: Journal) -> Journal:
@@ -115,6 +148,26 @@ def key_not_configured(run_id: str, seq: int, kid: str) -> JournalKeyMissing:
 
 def failed_authentication(run_id: str, seq: int) -> JournalTampered:
     return JournalTampered(f"{_entry(run_id, seq)} failed authentication")
+
+
+def seal_cap_reached(run_id: str, seq: int, cap: int) -> JournalSealCap:
+    return JournalSealCap(
+        f"{_entry(run_id, seq)} is past the seal cap of {cap} entries per run key; "
+        "start a new run"
+    )
+
+
+def run_binding_unreadable(run_id: str) -> JournalTampered:
+    return JournalTampered(
+        f"{_entry(run_id, 0)} has a run row parent or journal version "
+        "that cannot be authenticated"
+    )
+
+
+def older_envelope_after_newer(run_id: str, seq: int) -> JournalTampered:
+    return JournalTampered(
+        f"{_entry(run_id, seq)} is sealed in format hae1 after an entry in format hae2"
+    )
 
 
 def not_an_encrypted_entry(run_id: str, seq: int) -> JournalTampered:

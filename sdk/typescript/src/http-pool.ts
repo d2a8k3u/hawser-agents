@@ -16,13 +16,31 @@ const ENCRYPTED_PROTOCOL = "https:";
 const SCHEME_SEPARATOR = "://";
 const SCHEMELESS_PROXY_SCHEME = "http://";
 const INVALID_PROXY_CONFIG = "ERR_PROXY_INVALID_CONFIG";
+const SUPPORTED_PROXY_SCHEMES: ReadonlySet<string> = new Set(["http", "https"]);
+
+function lowercaseFirst(lowercase: string | undefined, uppercase: string | undefined): string | undefined {
+  return (lowercase ?? uppercase) || undefined;
+}
+
+function withLowercaseScheme(configured: string): string {
+  const separator = configured.indexOf(SCHEME_SEPARATOR);
+  if (separator === -1) {
+    return `${SCHEMELESS_PROXY_SCHEME}${configured}`;
+  }
+  return `${configured.slice(0, separator).toLowerCase()}${configured.slice(separator)}`;
+}
+
+function isSupportedProxyScheme(proxy: string): boolean {
+  return SUPPORTED_PROXY_SCHEMES.has(proxy.slice(0, proxy.indexOf(SCHEME_SEPARATOR)));
+}
 
 function httpsProxyEnv(env: ProxyEnv): ProxyEnv {
-  const proxy = env.https_proxy || env.HTTPS_PROXY;
-  return {
-    https_proxy: proxy && !proxy.includes(SCHEME_SEPARATOR) ? `${SCHEMELESS_PROXY_SCHEME}${proxy}` : proxy,
-    no_proxy: env.no_proxy || env.NO_PROXY,
-  };
+  const configured = lowercaseFirst(env.https_proxy, env.HTTPS_PROXY);
+  const proxy = configured === undefined ? undefined : withLowercaseScheme(configured);
+  if (proxy !== undefined && !isSupportedProxyScheme(proxy)) {
+    throw new StartError("HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://");
+  }
+  return { https_proxy: proxy, no_proxy: lowercaseFirst(env.no_proxy, env.NO_PROXY) };
 }
 
 function isInvalidProxyConfig(error: unknown): boolean {
@@ -30,12 +48,13 @@ function isInvalidProxyConfig(error: unknown): boolean {
 }
 
 function proxiedHttpsAgent(maxSockets: number, env: ProxyEnv): HttpsAgent {
+  const proxyEnv = httpsProxyEnv(env);
   try {
     return new HttpsAgent({
       keepAlive: true,
       maxSockets,
       timeout: IDLE_SOCKET_TIMEOUT_MS,
-      proxyEnv: httpsProxyEnv(env),
+      proxyEnv,
     });
   } catch (error) {
     if (isInvalidProxyConfig(error)) {
@@ -52,6 +71,12 @@ export class ConnectionLost extends Error {
 
   constructor(cause: unknown) {
     super("connection lost", { cause });
+  }
+}
+
+export class ConnectFailed extends ConnectionLost {
+  static {
+    this.prototype.name = "ConnectFailed";
   }
 }
 
@@ -72,6 +97,8 @@ export type PostRequest = {
   readonly connectTimeoutMs: number;
 };
 
+export type HttpMethod = "POST" | "DELETE";
+
 type ConnectedEvent = "connect" | "secureConnect";
 
 function replyOrConnectionLost(
@@ -81,13 +108,18 @@ function replyOrConnectionLost(
 ): Promise<IncomingMessage> {
   const { promise, resolve, reject } = Promise.withResolvers<IncomingMessage>();
   let connecting: Socket | undefined;
+  let connected = false;
+  const markConnected = (): void => {
+    connected = true;
+    stopConnectLimit();
+  };
   const stopConnectLimit = (): void => {
     clearTimeout(connectLimit);
-    connecting?.off(connectedEvent, stopConnectLimit);
+    connecting?.off(connectedEvent, markConnected);
   };
   const lose = (cause: unknown): void => {
     release();
-    reject(new ConnectionLost(cause));
+    reject(connected ? new ConnectionLost(cause) : new ConnectFailed(cause));
   };
   const loseToAbort = (): void => lose(signal.reason);
   const release = (): void => {
@@ -104,11 +136,11 @@ function replyOrConnectionLost(
   outgoing.once("close", stopConnectLimit);
   outgoing.once("socket", (socket) => {
     if (!socket.connecting) {
-      stopConnectLimit();
+      markConnected();
       return;
     }
     connecting = socket;
-    socket.once(connectedEvent, stopConnectLimit);
+    socket.once(connectedEvent, markConnected);
   });
   outgoing.once("response", (response) => {
     release();
@@ -126,11 +158,15 @@ export class HttpPool {
     this.#https = proxiedHttpsAgent(maxSockets, proxyEnv);
   }
 
-  async post(url: URL, request: PostRequest): Promise<IncomingMessage> {
+  post(url: URL, request: PostRequest): Promise<IncomingMessage> {
+    return this.send("POST", url, request);
+  }
+
+  async send(method: HttpMethod, url: URL, request: PostRequest): Promise<IncomingMessage> {
     request.signal.throwIfAborted();
     const encrypted = url.protocol === ENCRYPTED_PROTOCOL;
     const outgoing = (encrypted ? httpsRequest : httpRequest)(url, {
-      method: "POST",
+      method,
       agent: encrypted ? this.#https : this.#http,
       headers: { ...request.headers, "content-length": String(Buffer.byteLength(request.body)) },
       signal: request.signal,

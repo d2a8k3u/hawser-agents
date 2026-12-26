@@ -8,18 +8,20 @@ A store keeps the journal of each run: every step is written before its effects 
 | --- | --- | --- |
 | `InMemoryStore()` | `new InMemoryStore()` | Tests and scripts. Runs end with the process. This is the default. |
 | `SQLiteStore(path)` | `new SqliteStore(path)` | One machine. Call `await store.close()` when done. |
-| `PostgresStore(pool)` | `new PostgresStore(pool)` | Several processes. Takes an `asyncpg.Pool` in Python and a `pg` pool in TypeScript. |
+| `PostgresStore(pool)` | `new PostgresStore(pool)` | Several processes. Takes an `asyncpg.Pool` in Python and a `pg` pool in TypeScript. Supports Postgres 15 to 19. |
 
 The `Store` protocol and its values `Journal` and `Parent` are exported for type annotations (in Python from `hawser_agents.stores`); only the three stores above are supported.
 
 `PostgresStore` needs a driver you install yourself: `asyncpg` (or the `postgres` extra, `pip install "hawser-agents[postgres]"`) in Python, `pg` in TypeScript. Journal encryption in Python needs the `encryption` extra, `pip install "hawser-agents[encryption]"` (see [Encrypt the journal](#encrypt-the-journal)).
 
 ```python
+import os
+
 import asyncpg
 
 from hawser_agents import Agent, PostgresStore
 
-pool = await asyncpg.create_pool(dsn)
+pool = await asyncpg.create_pool(os.environ["DATABASE_URL"])
 store = PostgresStore(pool)
 await store.create_schema()
 agent = Agent("Support Agent", "gpt-5.5", store=store)
@@ -65,7 +67,7 @@ const key = Buffer.from(process.env.JOURNAL_KEY ?? "", "hex");
 const store = new SqliteStore("agent.db", { encryption: { keys: [key] } });
 ```
 
-`PostgresStore(pool, encryption=...)` and `new PostgresStore(pool, { encryption })` take the same value. `InMemoryStore` does not encrypt: Python rejects the `encryption` argument, and TypeScript ignores `encryption` in its options.
+`PostgresStore(pool, encryption=...)` and `new PostgresStore(pool, { encryption })` take the same value. `InMemoryStore` does not encrypt: both SDKs reject the `encryption` argument.
 
 Python needs the `encryption` extra, `pip install "hawser-agents[encryption]"`. Without it the store raises an `ImportError` that names the extra. TypeScript needs nothing to install.
 
@@ -115,13 +117,23 @@ Postgres appends are single statements. Each store call is limited to 5 s and tr
 
 ### Postgres settings
 
-Before its first call, `PostgresStore` reads `synchronous_commit` and `default_transaction_isolation` once. If `synchronous_commit` is `off`, or the default isolation is `repeatable read` or `serializable`, it raises `StoreMisconfigured` (a `StoreUnavailable`) at once, without retrying, and writes nothing.
+Before its first call, `PostgresStore` reads `default_transaction_isolation` once, on one session from your pool. If it is `repeatable read` or `serializable`, the store raises `StoreMisconfigured` (a `StoreUnavailable`) at once, without retrying, and writes nothing. Keep the default isolation at `read committed` for every session that touches these tables.
 
-The check runs on one session from your pool. A `synchronous_commit = off` set per session, per role or per transaction elsewhere is not detected and makes commits non-durable. Keep the setting at anything but `off` for every session, role and transaction that touches these tables, and keep the default isolation at `read committed`.
+Every `PostgresStore` write waits for at least the local WAL flush before its commit returns. Where `synchronous_commit` is `off`, whether the server, the database, the role, the connection options or the session set it, the store sets it to `on` for its own transaction only, so these writes wait even if you turned the setting off on purpose. `local`, `remote_write` and `remote_apply` are kept. A trigger or function on these tables that sets `synchronous_commit` after the store has set it is not covered.
 
 ## Resume and approve runs
 
 ```python
+from hawser_agents import Agent, SQLiteStore, tool
+
+
+@tool(requires_approval=True)
+def refund(order_id: str) -> str:
+    """Refund an order."""
+    return f"refunded {order_id}"
+
+
+agent = Agent("Support Agent", "gpt-5.5", tools=[refund], store=SQLiteStore("agent.db"))
 result = await agent.run("Refund order 1234", run_id="refund-1234")
 if result.status == "suspended" and result.pending_approvals:
     approval = result.pending_approvals[0]
@@ -147,11 +159,83 @@ if (result.status === "suspended" && result.pendingApprovals.length > 0) {
 
 After a crash, call `resume(run_id)` on an `Agent` that has the same tools and the same store. Resume replays the journal, claims the run, and sends again the model call or tool call that was in flight. On a finished run, `resume` returns its result.
 
-`approve` and `deny` can come from another process than the one that started the run. There is no access control on approvals: anyone who can reach the store can approve. `actor` records who decided, for your audit trail.
+`approve` and `deny` can come from another process than the one that started the run. The SDK authenticates no one, and `actor` is a string you pass that records who decided, for your audit trail. Unless you set an [approval authorizer](#who-may-approve), anyone who can reach the store can approve.
+
+### Who may approve
+
+Pass `approval_authorizer` (`approvalAuthorizer`) to `Agent`, `Workflow` or their `from_file` (`fromFile`) to decide who may approve or deny. It is an async function that gets an `ApprovalAttempt` and must return `True` (`true` in TypeScript).
+
+| `ApprovalAttempt` field | Meaning |
+| --- | --- |
+| `tenant` | The tenant of the call. |
+| `run_id` (`runId`) | The run id you passed to `approve` or `deny`. |
+| `holder_run_id` (`holderRunId`) | The id of the run that holds the request. It differs from `run_id` when a child run or a handoff target is waiting. |
+| `request` | The pending approval: `call_id` (`callId`), `tool` and `arguments`. |
+| `approved` | `True` for `approve`, `False` for `deny`. |
+| `actor` | The `actor` you passed, or `None` (`undefined`). |
+
+```python
+from hawser_agents import Agent, ApprovalAttempt, SQLiteStore, tool
+
+APPROVERS = {"refund": {"ops-7"}}
+
+
+@tool(requires_approval=True)
+def refund(order_id: str) -> str:
+    """Refund an order."""
+    return f"refunded {order_id}"
+
+
+async def may_decide(attempt: ApprovalAttempt) -> bool:
+    return attempt.actor in APPROVERS.get(attempt.request.tool, set())
+
+
+agent = Agent(
+    "Support Agent",
+    "gpt-5.5",
+    tools=[refund],
+    store=SQLiteStore("agent.db"),
+    approval_authorizer=may_decide,
+)
+```
+
+```ts
+import { Agent, SqliteStore, tool, type ApprovalAttempt } from "hawser-agents";
+
+const approvers = new Map([["refund", new Set(["ops-7"])]]);
+
+const refund = tool({
+  name: "refund",
+  description: "Refund an order",
+  requiresApproval: true,
+  execute: async () => "refunded",
+});
+
+const mayDecide = async ({ actor, request }: ApprovalAttempt): Promise<boolean> =>
+  actor !== undefined && (approvers.get(request.tool)?.has(actor) ?? false);
+
+const agent = new Agent({
+  name: "Support Agent",
+  model: "gpt-5.5",
+  tools: [refund],
+  store: new SqliteStore("agent.db"),
+  approvalAuthorizer: mayDecide,
+});
+```
+
+- Any other return value raises `ApprovalUnauthorized` (`run_id`, `call_id`) and logs `approval_unauthorized`. An error the authorizer raises reaches you unchanged. In both cases nothing is written and the approval stays pending.
+- `actor` reaches the authorizer as you passed it. Take it from the identity your code has authenticated, never from input the caller controls.
+- It covers `approve` and `deny`, not `close_run`.
+- It protects calls through your object only. Anyone with direct access to the store can still approve.
+- A call id that is not pending raises `ApprovalNotPending` before the authorizer runs. A caller who already has the tenant, run id and call id can tell an approval that is not pending from one they may not decide.
+- TypeScript passes the call's `signal` as the second argument. Aborting it while the authorizer runs rejects with `RunCancelled`.
+- In a tree of agents, the authorizer of the object you call `approve` on decides. See [Approvals in a tree](composition.md#approvals-in-a-tree).
 
 ### Upgrade the SDK
 
 Unfinished runs of an earlier release resume on a newer one. Replay still compares every entry with the journal byte for byte, but for model calls the journal decides: a retry, its delay, a fallback to the next model, a history trim and a context-too-large stop that the journal records are repeated as recorded, within the retry policy and model chain the run started with (they are stored in the journal). A release that encodes requests differently, and so measures their size differently, still resumes the run, because the trims and context stops come from the journal. Budget stops are worked out again from the budgets the run started with and the usage the journal records. Decisions the journal does not hold yet, because the run was interrupted before them, are made by the release that resumes it.
+
+With [journal encryption](#encrypt-the-journal) on, upgrade every process that shares the store before any of them resumes or starts a run. See [Roll it out](#roll-it-out).
 
 These still stop a resume with `JournalError`:
 
@@ -170,6 +254,9 @@ A run stays open until it completes or stops. A process killed with `kill -9`, a
 Close such a run:
 
 ```python
+from hawser_agents import Agent, SQLiteStore
+
+agent = Agent("Support Agent", "gpt-5.5", store=SQLiteStore("agent.db"))
 result = await agent.close_run("refund-1234", tenant="acme", actor="ops-7")
 ```
 
@@ -195,11 +282,14 @@ Close only runs whose process is gone. `close_run` takes ownership of the run, a
 - `root_only` (`rootOnly`) is true by default and lists only runs that no run started. Pass false to list child runs too. A child whose parent row is gone, an orphan, is listed with its parent id.
 - `limit` is 1 to 1000 and defaults to 100.
 
-Pages follow the order of the run ids. This sample closes every open run that is more than a day old:
+Pages follow the order of the run ids: `InMemoryStore` and `SQLiteStore` (`SqliteStore`) compare them by character code, so `B` comes before `a`, and `PostgresStore` uses the collation of the database. The TypeScript `InMemoryStore` compares UTF-16 code units instead, which changes the order only for characters outside the Basic Multilingual Plane, such as emoji. This sample closes every open run that is more than a day old:
 
 ```python
 from datetime import datetime, timedelta, timezone
 
+from hawser_agents import Agent, SQLiteStore
+
+agent = Agent("Support Agent", "gpt-5.5", store=SQLiteStore("agent.db"))
 oldest_to_keep = datetime.now(timezone.utc) - timedelta(days=1)
 page = await agent.list_runs(tenant="acme", state="open")
 while True:
@@ -243,6 +333,9 @@ As with `close_run`, close only runs whose process is gone.
 ```python
 from datetime import datetime, timedelta, timezone
 
+from hawser_agents import Agent, SQLiteStore
+
+agent = Agent("Support Agent", "gpt-5.5", store=SQLiteStore("agent.db"))
 cutoff = datetime.now(timezone.utc) - timedelta(days=90)
 deleted = await agent.purge_runs(cutoff, tenant="acme")
 ```
@@ -276,10 +369,11 @@ Version 2 stores when each run was created and closed, and adds the indexes that
 The package installs the command `hawser-agents-migrate`; in a TypeScript project run it with `npx`. To upgrade a version 1 store:
 
 1. Let runs in flight finish, then stop every process that uses the store.
-2. Preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
-3. Migrate: `hawser-agents-migrate --sqlite <path>`.
-4. Start the new release.
-5. Close the runs the old release left open. List them with `list_runs(state="open", root_only=False)` and close each abandoned one with `close_run`, as in [List, delete and purge runs](#list-delete-and-purge-runs). Only close runs whose process is gone.
+2. Back up the database. The backup is the only way back to the older release. For SQLite, copy the database file, and the `-wal` file next to it when there is one. For Postgres, make your usual backup, for example with `pg_dump`.
+3. Install the new release, because the older command does not know version 2, and preview the steps: `hawser-agents-migrate --sqlite <path> --dry-run`.
+4. Migrate: `hawser-agents-migrate --sqlite <path>`.
+5. Start your app on the new release.
+6. Close the runs the old release left open. List them with `list_runs(state="open", root_only=False)` and close each abandoned one with `close_run`, as in [List, delete and purge runs](#list-delete-and-purge-runs). Only close runs whose process is gone.
 
 The migration locks the runs table. Postgres gives up after 2 s of waiting for the lock with SQLSTATE `55P03` and the message `stop the app, then rerun migrate`; SQLite gives up after 5 s. Postgres holds the lock for about 6 s per million rows (an estimate). On SQLite the migration first runs `VACUUM`, which rewrites the database file and needs free disk space for a copy of it; if it fails, the store stays at version 1 and you can run the command again.
 

@@ -1,4 +1,4 @@
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from types import TracebackType
 from typing import Any
 
@@ -35,5 +35,6 @@ def create_pool(
     *,
     min_size: int = 10,
     max_size: int = 10,
+    setup: Callable[[Connection], Awaitable[None]] | None = None,
     server_settings: dict[str, str] | None = None,
 ) -> Pool: ...

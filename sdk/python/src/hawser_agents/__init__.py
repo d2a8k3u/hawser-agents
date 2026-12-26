@@ -13,6 +13,7 @@ from hawser_agents.errors import (
     AgentMismatch,
     AmbiguousApproval,
     ApprovalNotPending,
+    ApprovalUnauthorized,
     CoreDefect,
     HawserAgentsError,
     InvalidTenant,
@@ -20,6 +21,7 @@ from hawser_agents.errors import (
     JournalError,
     JournalIncompatible,
     JournalKeyMissing,
+    JournalSealCap,
     JournalTampered,
     McpLegacyServer,
     McpServerUnavailable,
@@ -58,6 +60,7 @@ from hawser_agents.result import (
     RunResult,
     Usage,
 )
+from hawser_agents.run.inputs import ApprovalAttempt, ApprovalAuthorizer
 from hawser_agents.stores import (
     InMemoryStore,
     Journal,
@@ -73,7 +76,21 @@ from hawser_agents.stores.contract import (
     RunSummary,
 )
 from hawser_agents.stores.encryption import JournalEncryption
-from hawser_agents.stream import Done, Restart, StepEnd, StreamEvent, TextDelta
+from hawser_agents.stream import (
+    ChildEvent,
+    ChildStreamEvent,
+    Done,
+    Restart,
+    RunEvent,
+    StepEnd,
+    StreamEvent,
+)
+from hawser_agents.stream_items import (
+    TextDelta,
+    ToolCallDelta,
+    ToolCallEnd,
+    ToolCallStart,
+)
 from hawser_agents.tools import Tool, ToolContext, tool
 from hawser_agents.workflow import (
     Case,
@@ -95,12 +112,17 @@ __all__ = [
     "AgentMismatch",
     "AgentTool",
     "AmbiguousApproval",
+    "ApprovalAttempt",
+    "ApprovalAuthorizer",
     "ApprovalNotPending",
+    "ApprovalUnauthorized",
     "Auth",
     "Budgets",
     "Case",
     "ChildApproval",
+    "ChildEvent",
     "ChildRun",
+    "ChildStreamEvent",
     "Clock",
     "CoreDefect",
     "Done",
@@ -114,6 +136,7 @@ __all__ = [
     "JournalError",
     "JournalIncompatible",
     "JournalKeyMissing",
+    "JournalSealCap",
     "JournalTampered",
     "McpHttp",
     "McpLegacyServer",
@@ -147,6 +170,7 @@ __all__ = [
     "Retry",
     "Rule",
     "RunConflict",
+    "RunEvent",
     "RunNotDeletable",
     "RunNotFound",
     "RunPage",
@@ -166,6 +190,9 @@ __all__ = [
     "TenantRunCap",
     "TextDelta",
     "Tool",
+    "ToolCallDelta",
+    "ToolCallEnd",
+    "ToolCallStart",
     "ToolContext",
     "Usage",
     "Workflow",

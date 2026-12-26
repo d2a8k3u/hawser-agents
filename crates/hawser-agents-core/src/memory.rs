@@ -82,6 +82,7 @@ fn tool_spec(name: &str, description: &str, parameters: Value, op: MemoryOp) -> 
         description: description.to_owned(),
         parameters: canonical::encode(&parameters),
         requires_approval: false,
+        at_most_once: false,
         route: Route::Memory { op },
         redact: Vec::new(),
     }

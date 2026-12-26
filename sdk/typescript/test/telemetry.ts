@@ -4,12 +4,12 @@ import type { TestContext } from "node:test";
 
 import type { Tracer } from "@opentelemetry/api";
 import {
-  BasicTracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
+  TracerProvider,
   type ReadableSpan,
   type SpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+} from "@opentelemetry/sdk-trace";
 
 import type { JsonObject } from "../src/core.ts";
 
@@ -19,7 +19,7 @@ export type SpanCapture = { readonly tracer: Tracer; spans(): ReadableSpan[] };
 
 export function spanCapture(): SpanCapture {
   const exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
   return { tracer: provider.getTracer("hawser-agents-test"), spans: () => exporter.getFinishedSpans() };
 }
 

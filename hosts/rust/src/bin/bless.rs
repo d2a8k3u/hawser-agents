@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
-use std::path::Path;
 use std::process::ExitCode;
 
 use hawser_agents_host_rust::{
-    Blessed, GOLDEN_LOCK_FILE, GoldenLock, LockProblem, Scenario, Suite, bless, conformance_dir,
-    is_golden,
+    Blessed, GOLDEN_LOCK_FILE, GoldenLock, LockProblem, Scenario, Suite, bless, commit_blessing,
+    conformance_dir, is_golden,
 };
 
 const REFUSED: &str = "bless refused: no file written";
@@ -38,12 +36,7 @@ fn bless_conformance() -> Result<(), String> {
     let relocked = committed
         .with_new_goldens(&goldens(&blessed))
         .map_err(|problems| lock_refusal(&problems))?;
-    for file in &blessed {
-        write(&root, file)
-            .map_err(|error| format!("cannot write {}: {error}", file.path.display()))?;
-    }
-    fs::write(&lock_path, relocked.render())
-        .map_err(|error| format!("cannot write {}: {error}", lock_path.display()))
+    commit_blessing(&root, &blessed, &relocked)
 }
 
 fn goldens(blessed: &[Blessed]) -> BTreeMap<String, String> {
@@ -77,12 +70,4 @@ fn lock_refusal(problems: &[LockProblem]) -> String {
 fn refusal(mut lines: Vec<String>) -> String {
     lines.push(REFUSED.to_owned());
     lines.join("\n")
-}
-
-fn write(root: &Path, file: &Blessed) -> io::Result<()> {
-    let path = root.join(&file.path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, &file.contents)
 }

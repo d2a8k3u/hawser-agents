@@ -2,13 +2,15 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from agent_harness import journal, of_type
 from fake_mcp import FakeMcpHttp, Script, text_tool
 from fake_provider import FakeProvider, RecordedRequest, openai_text
+from loopback_proxy import LOOPBACK_HOST, clear_proxy_env
 from memory_port import ExactMemoryPort
 from opentelemetry.sdk.trace import ReadableSpan
 from tracing_harness import captured_logs, record_event, recording_tracer
@@ -49,6 +51,22 @@ FAN_OUT_ITEMS = 20
 FAN_OUT_RUNS = 20
 FAN_OUT_CAP = 3
 SECRET = "wf-secret-93ab"
+SOCKS_PROXY = f"socks5://{LOOPBACK_HOST}:9"
+UNSUPPORTED_HTTPS_PROXY = (
+    "HTTPS_PROXY / https_proxy: unsupported proxy scheme, use http:// or https://"
+)
+TOOL_ONLY_WORKFLOW_FILE = """
+schema_version: 2
+name: host
+model: gpt-5.5
+workflows:
+  flow:
+    steps:
+      - kind: tool
+        id: loud
+        tool: shout
+        input: /input
+"""
 
 
 def writer(fake: FakeProvider) -> Agent:
@@ -94,6 +112,44 @@ def test_sequence_passes_each_step_output_to_the_next() -> None:
     assert asked == ["rust"]
     assert result.status == "completed"
     assert json.loads(cast(str, result.output)) == DRAFT.upper()
+
+
+def test_tool_only_workflow_runs_under_an_unsupported_env_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", SOCKS_PROXY)
+
+    flow = Workflow("flow", [tool_step("loud", shout, input="/input")])
+    result = asyncio.run(flow.run({"text": "rust"}, run_id=RUN_ID))
+
+    assert result.status == "completed"
+    assert json.loads(cast(str, result.output)) == "RUST"
+
+
+def agent_step_workflow(tmp_path: Path) -> Workflow:
+    return Workflow("flow", [agent_step("draft", Agent("writer", MODEL))])
+
+
+def tool_only_workflow_file(tmp_path: Path) -> Workflow:
+    path = tmp_path / "agents.yaml"
+    path.write_text(TOOL_ONLY_WORKFLOW_FILE)
+    return Workflow.from_file(path, workflow="flow", tools=[shout])
+
+
+@pytest.mark.parametrize("build", [agent_step_workflow, tool_only_workflow_file])
+def test_workflow_that_builds_providers_refuses_an_unsupported_env_proxy(
+    build: Callable[[Path], Workflow],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", SOCKS_PROXY)
+
+    with pytest.raises(StartError) as raised:
+        build(tmp_path)
+
+    assert str(raised.value) == UNSUPPORTED_HTTPS_PROXY
 
 
 def test_workflow_secret_is_masked_in_the_journal() -> None:

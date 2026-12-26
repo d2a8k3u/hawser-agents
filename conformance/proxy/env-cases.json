@@ -1,0 +1,87 @@
+[
+  {
+    "name": "no proxy variable connects direct",
+    "env": {},
+    "expect": "direct"
+  },
+  {
+    "name": "HTTPS_PROXY carries https",
+    "env": { "HTTPS_PROXY": "http://{proxy}" },
+    "expect": "proxy"
+  },
+  {
+    "name": "https_proxy carries https",
+    "env": { "https_proxy": "http://{proxy}" },
+    "expect": "proxy"
+  },
+  {
+    "name": "empty https_proxy wins over HTTPS_PROXY",
+    "env": { "https_proxy": "", "HTTPS_PROXY": "http://{proxy}" },
+    "expect": "direct"
+  },
+  {
+    "name": "https_proxy wins over empty HTTPS_PROXY",
+    "env": { "https_proxy": "http://{proxy}", "HTTPS_PROXY": "" },
+    "expect": "proxy"
+  },
+  {
+    "name": "proxy without a scheme is an http proxy",
+    "env": { "HTTPS_PROXY": "{proxy}" },
+    "expect": "proxy"
+  },
+  {
+    "name": "https proxy scheme is accepted",
+    "env": { "HTTPS_PROXY": "https://{proxy}" },
+    "expect": "proxy"
+  },
+  {
+    "name": "uppercase HTTP scheme is accepted",
+    "env": { "HTTPS_PROXY": "HTTP://{proxy}" },
+    "expect": "proxy"
+  },
+  {
+    "name": "target in NO_PROXY connects direct",
+    "env": { "HTTPS_PROXY": "http://{proxy}", "NO_PROXY": "{target}" },
+    "expect": "direct"
+  },
+  {
+    "name": "target in no_proxy connects direct",
+    "env": { "HTTPS_PROXY": "http://{proxy}", "no_proxy": "{target}" },
+    "expect": "direct"
+  },
+  {
+    "name": "empty no_proxy wins over NO_PROXY",
+    "env": { "HTTPS_PROXY": "http://{proxy}", "no_proxy": "", "NO_PROXY": "{target}" },
+    "expect": "proxy"
+  },
+  {
+    "name": "socks5 in HTTPS_PROXY is refused",
+    "env": { "HTTPS_PROXY": "socks5://{proxy}" },
+    "expect": "refused"
+  },
+  {
+    "name": "socks5 in https_proxy is refused",
+    "env": { "https_proxy": "socks5://{proxy}" },
+    "expect": "refused"
+  },
+  {
+    "name": "ftp in HTTPS_PROXY is refused",
+    "env": { "HTTPS_PROXY": "ftp://{proxy}" },
+    "expect": "refused"
+  },
+  {
+    "name": "ftp in https_proxy is refused",
+    "env": { "https_proxy": "ftp://{proxy}" },
+    "expect": "refused"
+  },
+  {
+    "name": "uppercase SOCKS5 scheme is refused",
+    "env": { "HTTPS_PROXY": "SOCKS5://{proxy}" },
+    "expect": "refused"
+  },
+  {
+    "name": "socks5 https_proxy is refused even beside an http HTTPS_PROXY",
+    "env": { "HTTPS_PROXY": "http://{proxy}", "https_proxy": "socks5://{proxy}" },
+    "expect": "refused"
+  }
+]

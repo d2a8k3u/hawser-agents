@@ -28,7 +28,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - run: python3 scripts/check_tag_on_main.py
       - run: python3 scripts/check_versions.py --tag "$GITHUB_REF_NAME"
+      - run: python3 scripts/release_notes.py --tag "$GITHUB_REF_NAME" >/dev/null
       - id: toolchain
         run: >-
           python3 -c 'import tomllib; print("channel=" + tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])'
@@ -213,3 +216,18 @@ jobs:
             publish "${dir%/}"
           done
           publish .
+
+  github-release:
+    needs: [publish-pypi, publish-npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/github_release.py --tag "$GITHUB_REF_NAME"

@@ -148,7 +148,7 @@ export class SqliteStore implements Store, RunCatalog {
     requireJournalVersion(runId, journalVersion);
     requireWholeParent(runId, parent);
     this.#requireOpen();
-    const sealed = this.#entries.seal(tenant, runId, 0, entries);
+    const sealed = this.#entries.sealNewRun(tenant, runId, entries, journalVersion, parent, closes);
     const reply = await this.#request(
       { op: "create", tenant, runId, entries: sealed, journalVersion, closes, parent },
       { operation: "create", runId },
@@ -187,7 +187,7 @@ export class SqliteStore implements Store, RunCatalog {
   ): Promise<void> {
     requireEntries("append", runId, entries);
     this.#requireOpen();
-    const sealed = this.#entries.seal(tenant, runId, seq, entries);
+    const sealed = this.#entries.sealAppend(tenant, runId, seq, entries, closes);
     await new Promise<void>((resolve, reject) => {
       this.#pendingAppends.push({
         request: { tenant, runId, epoch, seq, entries: sealed, closes },

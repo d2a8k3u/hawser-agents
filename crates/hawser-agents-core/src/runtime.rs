@@ -26,13 +26,13 @@ const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 8_192;
 const CANNOT_RESOLVE_PROVIDER: &str = "cannot resolve provider; use provider:name";
 const UNKNOWN_CONTEXT_WINDOW: &str =
     "unknown context window; set context_window in agent.runtime.models";
-const RESPONSES_API_ONLY: &str = "model requires the Responses API for tool calls";
 const WINDOW_EXCEEDS_OUTPUT: &str = "context_window must be greater than max_output_tokens";
 const MATCHES_AGENT_MODEL: &str = "must match agent.model";
 const GEMINI_ID_MAX_LEN: usize = 64;
 const GEMINI_BARE_PREFIX: &str = "gemini-";
 const GEMINI_LIVE_PREFIX: &str = "gemini-4-live";
-const LIVE_API_ONLY: &str = "model is available on the Live API only";
+const LIVE_API_ONLY: &str = "model is available on the Live API only, a realtime audio session; the SDK calls models one request at a time";
+const API_RESPONSES: &str = "responses";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModelTrait {
@@ -145,7 +145,14 @@ pub struct ChainEntry {
     pub provider: Provider,
     pub context_window: u64,
     pub max_output_tokens: u64,
-    pub reasoning_effort_none: bool,
+    pub api: Api,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    ProviderDefault,
+    ChatEffortNone,
+    Responses,
 }
 
 impl Runtime {
@@ -186,8 +193,10 @@ impl ChainEntry {
             "model": self.model,
             "provider": self.provider.wire_name(),
         });
-        if self.reasoning_effort_none {
-            entry["reasoning_effort"] = REASONING_EFFORT_NONE.into();
+        match self.api {
+            Api::ProviderDefault => {}
+            Api::ChatEffortNone => entry["reasoning_effort"] = REASONING_EFFORT_NONE.into(),
+            Api::Responses => entry["api"] = API_RESPONSES.into(),
         }
         entry
     }
@@ -508,16 +517,18 @@ fn resolve_entry(
     if context_window <= max_output_tokens {
         return Err(EntryProblem::AtSettings(WINDOW_EXCEEDS_OUTPUT));
     }
-    let model_trait = row.and_then(|row| row.model_trait);
-    if has_tools && model_trait == Some(ModelTrait::ResponsesTools) {
-        return Err(EntryProblem::AtModel(RESPONSES_API_ONLY.to_owned()));
-    }
+    let model_trait = row.and_then(|row| row.model_trait).filter(|_| has_tools);
+    let api = match (provider, model_trait) {
+        (Provider::OpenAi, Some(ModelTrait::ResponsesTools)) => Api::Responses,
+        (_, Some(ModelTrait::EffortNone)) => Api::ChatEffortNone,
+        _ => Api::ProviderDefault,
+    };
     Ok(ChainEntry {
         model: model.to_owned(),
         provider,
         context_window,
         max_output_tokens,
-        reasoning_effort_none: has_tools && model_trait == Some(ModelTrait::EffortNone),
+        api,
     })
 }
 
@@ -617,6 +628,7 @@ fn is_date_suffix(text: &str) -> bool {
 fn parse_chain_entry(value: &Value, path: &Path) -> Result<ChainEntry, CoreError> {
     let entry = Fields::of(value, path)?;
     entry.reject_unknown(&[
+        "api",
         "context_window",
         "max_output_tokens",
         "model",
@@ -637,18 +649,38 @@ fn parse_chain_entry(value: &Value, path: &Path) -> Result<ChainEntry, CoreError
     if let Some(problem) = model_id_problem(provider, model) {
         return Err(invalid_input(&path.key("model"), &problem));
     }
-    let reasoning_effort_none = match entry.optional_string("reasoning_effort")? {
-        None => false,
-        Some(REASONING_EFFORT_NONE) => true,
-        Some(_) => {
-            return Err(invalid_input(&path.key("reasoning_effort"), "must be none"));
-        }
-    };
+    let api = parse_api(&entry, provider)?;
     Ok(ChainEntry {
         model: model.to_owned(),
         provider,
         context_window,
         max_output_tokens,
-        reasoning_effort_none,
+        api,
     })
+}
+
+fn parse_api(entry: &Fields, provider: Provider) -> Result<Api, CoreError> {
+    let api_path = entry.path.key("api");
+    let reasoning_effort_path = entry.path.key("reasoning_effort");
+    let reasoning_effort = entry.optional_string("reasoning_effort")?;
+    let Some(api) = entry.optional_string("api")? else {
+        return match reasoning_effort {
+            None => Ok(Api::ProviderDefault),
+            Some(REASONING_EFFORT_NONE) => Ok(Api::ChatEffortNone),
+            Some(_) => Err(invalid_input(&reasoning_effort_path, "must be none")),
+        };
+    };
+    if api != API_RESPONSES {
+        return Err(invalid_input(&api_path, "must be responses"));
+    }
+    if provider != Provider::OpenAi {
+        return Err(invalid_input(&api_path, "needs provider openai"));
+    }
+    if reasoning_effort.is_some() {
+        return Err(invalid_input(
+            &reasoning_effort_path,
+            "is not used with api responses",
+        ));
+    }
+    Ok(Api::Responses)
 }

@@ -95,7 +95,6 @@ const REJECTIONS: readonly Rejection[] = [
   { name: "duplicate tool name", options: { tools: [SEARCH, SEARCH] }, error: StartError },
   { name: "invalid tool name", options: { tools: [tool({ ...SEARCH, name: "bad.name" })] }, error: StartError },
   { name: "model without window", options: { model: "gpt-6" }, error: StartError },
-  { name: "responses-only model with tools", options: { model: "gpt-6-astra", tools: [SEARCH] }, error: StartError },
   { name: "missing key", options: { providers: new Providers({ openai: { baseUrl: "http://127.0.0.1:9" } }) }, error: MissingApiKey },
   {
     name: "cleartext base url off loopback",

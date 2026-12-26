@@ -13,6 +13,8 @@ export type ModelCall = {
   readonly request: string;
   readonly attempt: number;
   readonly delay_ms?: number;
+  readonly gen_ai_input?: unknown;
+  readonly gen_ai_tools?: unknown;
   readonly http: { readonly headers: Readonly<Record<string, string>>; readonly path: string; readonly stream?: boolean };
   readonly model: string;
   readonly provider: ProviderName;
@@ -22,6 +24,7 @@ export type McpRoute = {
   readonly server: string;
   readonly tool: string;
   readonly headers: Readonly<Record<string, string>>;
+  readonly at_most_once?: boolean;
 };
 
 export type MemoryRoute = {
@@ -32,7 +35,7 @@ export type MemoryRoute = {
 };
 
 export type ToolCall = {
-  readonly type: "tool_call" | "approval_request";
+  readonly type: "tool_call" | "approval_request" | "tool_interrupted";
   readonly seq: number;
   readonly key: string;
   readonly call_id: string;
@@ -103,6 +106,7 @@ export type CoreEvent = {
   readonly delay_ms?: number;
   readonly effect?: number;
   readonly error?: boolean;
+  readonly gen_ai_output?: unknown;
   readonly model?: string;
   readonly pointer?: string;
   readonly reason?: string;
@@ -120,7 +124,7 @@ export type Doc = {
   readonly events?: readonly CoreEvent[];
   readonly providers?: readonly ProviderName[];
   readonly result?: CoreResult;
-  readonly delta?: string;
+  readonly stream?: unknown;
 };
 
 export type Session = {
@@ -152,6 +156,7 @@ export type CoreInput = {
     | "model_result"
     | "model_stream"
     | "tool_result"
+    | "tool_interrupted"
     | "approval"
     | "continue"
     | "close"

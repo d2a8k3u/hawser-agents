@@ -5,9 +5,12 @@ import sqlite3
 import subprocess
 import sys
 import uuid
-from contextlib import closing
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
@@ -35,6 +38,7 @@ from store_harness import (
     open_journal,
     open_postgres_pool,
     open_sqlite_stores,
+    query_postgres,
     query_sqlite,
     stored_ms,
     trace_sqlite_statements,
@@ -60,7 +64,12 @@ from hawser_agents.stores import (
 )
 from hawser_agents.stores import postgres as postgres_store
 from hawser_agents.stores import sqlite as sqlite_store
-from hawser_agents.stores.contract import DEFAULT_TENANT, EMPTY_STORE_VERSION
+from hawser_agents.stores.contract import (
+    DEFAULT_TENANT,
+    EMPTY_STORE_VERSION,
+    purge_cutoff_ms,
+)
+from postgres_database import run_on_server
 
 RACE_ROUNDS = 50
 SCHEMA_RACE_ROUNDS = 10
@@ -115,6 +124,33 @@ SELECT_POSTGRES_RUN_TIMES = (
     "WHERE tenant = $1 AND run_id = $2"
 )
 TIMESTAMPTZ = "timestamp with time zone"
+NON_DURABLE_COMMIT = "off"
+DURABLE_COMMIT = "on"
+LOCAL_FLUSH_COMMIT = "local"
+TEST_ROLE_PREFIX = "hawser_agents_py_role_"
+FAR_FUTURE_CUTOFF_MS = purge_cutoff_ms(datetime(9999, 1, 1, tzinfo=UTC))
+PURGE_PAGE = 100
+OBSERVE_SETTING_AT_COMMIT = """
+CREATE TABLE durability_seen (setting text NOT NULL);
+GRANT INSERT ON durability_seen TO PUBLIC;
+CREATE FUNCTION record_setting_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO durability_seen VALUES (current_setting('synchronous_commit'));
+    RETURN NULL;
+END
+$$;
+CREATE CONSTRAINT TRIGGER setting_at_commit
+AFTER INSERT OR UPDATE OR DELETE ON hawser_agents_runs
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+EXECUTE FUNCTION record_setting_at_commit()
+"""
+FORGET_SETTINGS_SEEN_AT_COMMIT = "TRUNCATE durability_seen"
+SETTINGS_SEEN_AT_COMMIT = "SELECT setting FROM durability_seen"
+TOUCH_RUN_OUTSIDE_STORE = (
+    "UPDATE hawser_agents_runs SET epoch = epoch WHERE run_id = $1"
+)
+
+PoolSource = Callable[[str], AbstractAsyncContextManager[asyncpg.Pool]]
 V2_RUNS_SCHEMA = {
     "sqlite": [
         [
@@ -529,9 +565,32 @@ def test_writes_to_missing_run_conflict(open_stores: OpenStores, run_id: str) ->
                 await store.claim(DEFAULT_TENANT, run_id, 1, 0)
             with pytest.raises(RunConflict):
                 await store.append(
-                    DEFAULT_TENANT, run_id, 1, 0, (NEXT_ENTRY,), closes=False
+                    DEFAULT_TENANT, run_id, 1, 1, (NEXT_ENTRY,), closes=False
                 )
             assert await store.load(DEFAULT_TENANT, run_id) is None
+
+    asyncio.run(scenario())
+
+
+def test_append_at_seq_0_is_a_defect(open_stores: OpenStores, run_id: str) -> None:
+    async def scenario() -> None:
+        async with open_stores() as (store, _):
+            await store.create(
+                DEFAULT_TENANT,
+                run_id,
+                ENTRIES,
+                JOURNAL_VERSION,
+                closes=False,
+                parent=None,
+            )
+            with pytest.raises(ValueError) as raised:
+                await store.append(
+                    DEFAULT_TENANT, run_id, 1, 0, (NEXT_ENTRY,), closes=False
+                )
+            assert str(raised.value) == (
+                f"an append to run {run_id!r} starts at entry 1 or later, got entry 0"
+            )
+            assert await store.load(DEFAULT_TENANT, run_id) == open_journal(ENTRIES, 1)
 
     asyncio.run(scenario())
 
@@ -1147,54 +1206,186 @@ def test_sqlite_transient_failures(errorcode: int, transient: bool) -> None:
     assert sqlite_store.is_transient(error) is transient
 
 
+def role_dsn(dsn: str, role: str) -> str:
+    address = urlsplit(dsn)
+    server = address.netloc.rpartition("@")[2]
+    return address._replace(netloc=f"{role}@{server}").geturl()
+
+
+@asynccontextmanager
+async def pool_of_non_durable_role(dsn: str) -> AsyncIterator[asyncpg.Pool]:
+    role = f"{TEST_ROLE_PREFIX}{uuid.uuid4().hex}"
+    await run_on_server(dsn, f'CREATE ROLE "{role}" LOGIN')
+    try:
+        await run_on_server(
+            dsn,
+            f'GRANT ALL ON SCHEMA public TO "{role}"; '
+            f'ALTER ROLE "{role}" SET synchronous_commit = {NON_DURABLE_COMMIT}',
+        )
+        async with open_postgres_pool(role_dsn(dsn, role)) as pool:
+            yield pool
+    finally:
+        await run_on_server(dsn, f'DROP OWNED BY "{role}"; DROP ROLE "{role}"')
+
+
+@asynccontextmanager
+async def pool_of_non_durable_database(dsn: str) -> AsyncIterator[asyncpg.Pool]:
+    database = urlsplit(dsn).path.removeprefix("/")
+    await run_on_server(
+        dsn,
+        f'ALTER DATABASE "{database}" SET synchronous_commit = {NON_DURABLE_COMMIT}',
+    )
+    async with open_postgres_pool(dsn) as pool:
+        yield pool
+
+
+def pool_with_non_durable_startup(
+    dsn: str,
+) -> AbstractAsyncContextManager[asyncpg.Pool]:
+    return open_postgres_pool(dsn, synchronous_commit=NON_DURABLE_COMMIT)
+
+
+async def make_session_non_durable(connection: asyncpg.Connection) -> None:
+    await connection.execute(f"SET synchronous_commit = {NON_DURABLE_COMMIT}")
+
+
+@asynccontextmanager
+async def pool_of_one_non_durable_session(dsn: str) -> AsyncIterator[asyncpg.Pool]:
+    pool = await asyncpg.create_pool(
+        dsn, min_size=1, max_size=1, setup=make_session_non_durable
+    )
+    try:
+        yield pool
+    finally:
+        await pool.close()
+
+
+NON_DURABLE_SOURCES: Mapping[str, PoolSource] = {
+    "role": pool_of_non_durable_role,
+    "database": pool_of_non_durable_database,
+    "startup": pool_with_non_durable_startup,
+    "session": pool_of_one_non_durable_session,
+}
+
+
+async def settings_seen_at_commit(superuser_dsn: str) -> set[object]:
+    rows = await query_postgres(superuser_dsn, SETTINGS_SEEN_AT_COMMIT)
+    return {setting for (setting,) in rows}
+
+
+async def settings_seen_committing(
+    superuser_dsn: str, write: Callable[[], Awaitable[object]]
+) -> set[object]:
+    await run_on_server(superuser_dsn, FORGET_SETTINGS_SEEN_AT_COMMIT)
+    await write()
+    return await settings_seen_at_commit(superuser_dsn)
+
+
 @pytest.mark.parametrize(
-    "operation", STORE_OPERATIONS.values(), ids=STORE_OPERATIONS.keys()
+    "source", NON_DURABLE_SOURCES.values(), ids=NON_DURABLE_SOURCES.keys()
 )
-def test_postgres_synchronous_commit_off_is_store_unavailable(
-    postgres_dsn: str, operation: StoreOperation
+def test_postgres_forces_durable_commit(
+    bare_database_dsn: str, source: PoolSource
 ) -> None:
-    async def scenario() -> None:
-        async with open_postgres_pool(postgres_dsn, synchronous_commit="off") as pool:
-            with pytest.raises(StoreUnavailable, match="synchronous_commit"):
-                await operation(PostgresStore(pool))
+    run_a, run_b = "run-a", "run-b"
 
-    asyncio.run(scenario())
-
-
-def test_postgres_misconfiguration_is_reported_once_instead_of_retried(
-    postgres_dsn: str, run_id: str
-) -> None:
-    async def scenario() -> None:
-        async with open_postgres_pool(postgres_dsn, synchronous_commit="off") as pool:
-            recording = RecordingPool(pool)
-            calls = StoreCalls(PostgresStore(recording), instant, DEFAULT_TENANT)
-            with pytest.raises(StoreMisconfigured, match="synchronous_commit"):
-                await calls.load(run_id)
-        assert recording.calls.count(postgres_store.SHOW_SESSION_DEFAULTS) == 1
-
-    asyncio.run(scenario())
-
-
-def test_postgres_synchronous_commit_local_is_accepted(
-    isolated_postgres_dsn: str, run_id: str
-) -> None:
-    async def scenario() -> None:
-        async with open_postgres_pool(
-            isolated_postgres_dsn, synchronous_commit="local"
-        ) as pool:
+    async def scenario() -> dict[str, set[object]]:
+        async with source(bare_database_dsn) as pool:
             store = PostgresStore(pool)
             await store.create_schema()
-            assert (
-                await store.create(
+            await run_on_server(bare_database_dsn, OBSERVE_SETTING_AT_COMMIT)
+            writes: dict[str, Callable[[], Awaitable[object]]] = {
+                "create": lambda: store.create(
                     DEFAULT_TENANT,
-                    run_id,
+                    run_a,
                     ENTRIES,
                     JOURNAL_VERSION,
                     closes=False,
                     parent=None,
-                )
-                == 1
+                ),
+                "control": lambda: pool.execute(TOUCH_RUN_OUTSIDE_STORE, run_a),
+                "claim": lambda: store.claim(DEFAULT_TENANT, run_a, 1, len(ENTRIES)),
+                "append": lambda: store.append(
+                    DEFAULT_TENANT, run_a, 2, len(ENTRIES), (NEXT_ENTRY,), closes=False
+                ),
+                "closing append": lambda: store.append(
+                    DEFAULT_TENANT,
+                    run_a,
+                    2,
+                    len(ENTRIES) + 1,
+                    (NEXT_ENTRY,),
+                    closes=True,
+                ),
+                "delete_tree": lambda: store.delete_tree(DEFAULT_TENANT, run_a),
+                "closed create": lambda: store.create(
+                    DEFAULT_TENANT,
+                    run_b,
+                    ENTRIES,
+                    JOURNAL_VERSION,
+                    closes=True,
+                    parent=None,
+                ),
+                "purge_closed": lambda: store.purge_closed(
+                    DEFAULT_TENANT, FAR_FUTURE_CUTOFF_MS, None, PURGE_PAGE
+                ),
+            }
+            return {
+                step: await settings_seen_committing(bare_database_dsn, write)
+                for step, write in writes.items()
+            }
+
+    assert asyncio.run(scenario()) == {
+        "create": {DURABLE_COMMIT},
+        "control": {NON_DURABLE_COMMIT},
+        "claim": {DURABLE_COMMIT},
+        "append": {DURABLE_COMMIT},
+        "closing append": {DURABLE_COMMIT},
+        "delete_tree": {DURABLE_COMMIT},
+        "closed create": {DURABLE_COMMIT},
+        "purge_closed": {DURABLE_COMMIT},
+    }
+
+
+def test_postgres_keeps_synchronous_commit_local(
+    bare_database_dsn: str, run_id: str
+) -> None:
+    async def scenario() -> set[object]:
+        async with open_postgres_pool(
+            bare_database_dsn, synchronous_commit=LOCAL_FLUSH_COMMIT
+        ) as pool:
+            store = PostgresStore(pool)
+            await store.create_schema()
+            await run_on_server(bare_database_dsn, OBSERVE_SETTING_AT_COMMIT)
+            await store.create(
+                DEFAULT_TENANT,
+                run_id,
+                ENTRIES,
+                JOURNAL_VERSION,
+                closes=False,
+                parent=None,
             )
+            await store.append(
+                DEFAULT_TENANT, run_id, 1, len(ENTRIES), (NEXT_ENTRY,), closes=False
+            )
+        return await settings_seen_at_commit(bare_database_dsn)
+
+    assert asyncio.run(scenario()) == {LOCAL_FLUSH_COMMIT}
+
+
+def test_postgres_misconfiguration_is_reported_once_instead_of_retried(
+    bare_database_dsn: str, run_id: str
+) -> None:
+    async def scenario() -> None:
+        async with open_postgres_pool(
+            bare_database_dsn, default_transaction_isolation="serializable"
+        ) as pool:
+            recording = RecordingPool(pool)
+            calls = StoreCalls(PostgresStore(recording), instant, DEFAULT_TENANT)
+            with pytest.raises(
+                StoreMisconfigured, match="default_transaction_isolation"
+            ):
+                await calls.load(run_id)
+        assert recording.calls.count(postgres_store.SHOW_SESSION_DEFAULTS) == 1
 
     asyncio.run(scenario())
 
@@ -1273,30 +1464,50 @@ def test_create_schema_concurrent_one_marker_row(postgres_dsn: str) -> None:
     asyncio.run(scenario())
 
 
-def test_postgres_writes_take_one_statement_each(
-    isolated_postgres_dsn: str, run_id: str
+def test_postgres_hot_writes_add_no_statement(
+    bare_database_dsn: str, run_id: str
 ) -> None:
     async def scenario() -> None:
-        async with open_postgres_pool(isolated_postgres_dsn) as pool:
+        async with open_postgres_pool(bare_database_dsn) as pool:
             recording = RecordingPool(pool)
             store = PostgresStore(recording)
             await store.create_schema()
-            calls_before_writes = len(recording.calls)
-            await store.create(
-                DEFAULT_TENANT,
-                run_id,
-                ENTRIES,
-                JOURNAL_VERSION,
-                closes=False,
-                parent=CHILD_OF_EFFECT_7,
+
+            async def statements_of(
+                write: Callable[[], Awaitable[object]],
+            ) -> list[str]:
+                start = len(recording.calls)
+                await write()
+                return recording.calls[start:]
+
+            assert await statements_of(
+                lambda: store.create(
+                    DEFAULT_TENANT,
+                    run_id,
+                    ENTRIES,
+                    JOURNAL_VERSION,
+                    closes=False,
+                    parent=CHILD_OF_EFFECT_7,
+                )
+            ) == [postgres_store.CREATE_RUN]
+            assert await statements_of(
+                lambda: store.claim(DEFAULT_TENANT, run_id, 1, len(ENTRIES))
+            ) == [postgres_store.CLAIM_RUN]
+            assert await statements_of(
+                lambda: store.append(
+                    DEFAULT_TENANT, run_id, 2, len(ENTRIES), (NEXT_ENTRY,), closes=True
+                )
+            ) == [postgres_store.APPEND_ENTRIES]
+            deleting = await statements_of(
+                lambda: store.delete_tree(DEFAULT_TENANT, run_id)
             )
-            await store.append(DEFAULT_TENANT, run_id, 1, 3, (NEXT_ENTRY,), closes=True)
-            await store.claim(DEFAULT_TENANT, run_id, 1, 4)
-            assert recording.calls[calls_before_writes:] == [
-                postgres_store.CREATE_RUN,
-                postgres_store.APPEND_ENTRIES,
-                postgres_store.CLAIM_RUN,
-            ]
+            purging = await statements_of(
+                lambda: store.purge_closed(
+                    DEFAULT_TENANT, FAR_FUTURE_CUTOFF_MS, None, PURGE_PAGE
+                )
+            )
+            assert deleting[0] == postgres_store.FORCE_DURABLE_COMMIT
+            assert purging[0] == postgres_store.FORCE_DURABLE_COMMIT
             assert recording.calls.count(postgres_store.SHOW_SESSION_DEFAULTS) == 1
 
     asyncio.run(scenario())

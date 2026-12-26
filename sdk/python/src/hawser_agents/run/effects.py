@@ -4,11 +4,12 @@ from dataclasses import dataclass
 from hawser_agents.core import (
     Effect,
     doc_array,
+    doc_bool,
     doc_count,
     doc_object,
     doc_string,
 )
-from hawser_agents.errors import CoreDefect
+from hawser_agents.errors import ApprovalNotPending, CoreDefect
 from hawser_agents.mcp import McpRoute
 from hawser_agents.memory import MEMORY_SEARCH, MEMORY_WRITE
 from hawser_agents.result import PendingApproval
@@ -17,6 +18,7 @@ APPROVAL_REQUEST = "approval_request"
 CHILD_RUN = "child_run"
 CLOSE_CHILD = "close_child"
 HANDOFF = "handoff"
+TOOL_INTERRUPTED = "tool_interrupted"
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,17 @@ def approval_request(effects: Sequence[Effect], call_id: str) -> Effect | None:
     return None
 
 
+def required_approval_request(
+    run_id: str, effects: Sequence[Effect], call_id: str
+) -> Effect:
+    request = approval_request(effects, call_id)
+    if request is None:
+        raise ApprovalNotPending(
+            f"run {run_id!r} has no pending approval for call {call_id!r}"
+        )
+    return request
+
+
 def holds_children(effects: Sequence[Effect]) -> bool:
     return any(effect.get("type") == CHILD_RUN for effect in effects)
 
@@ -126,4 +139,7 @@ def _mcp_route(route: object) -> McpRoute | None:
             name: doc_string(value, "effect.mcp.headers[]")
             for name, value in headers.items()
         },
+        at_most_once=doc_bool(
+            fields.get("at_most_once", False), "effect.mcp.at_most_once"
+        ),
     )

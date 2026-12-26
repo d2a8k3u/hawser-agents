@@ -12,12 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { Tracer } from "@opentelemetry/api";
-import {
-  BasicTracerProvider,
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-  type ReadableSpan,
-} from "@opentelemetry/sdk-trace-base";
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import pg from "pg";
 
 import { BUDGET_SCALE_VAR, INVALID_CONFIGURATION, OVER_BUDGET, PERCENT, budgetScale, p99 } from "./stats.ts";
@@ -722,7 +717,7 @@ function rssKib(): number {
 }
 
 function tracerInto(exporter: InMemorySpanExporter): Tracer {
-  const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
   return provider.getTracer("hawser-agents-bench");
 }
 

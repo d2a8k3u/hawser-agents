@@ -11,6 +11,7 @@ readonly BENCH_POSTGRES="hawser-agents-pg-bench"
 readonly DEFAULT_ROUNDS=3
 readonly BUILD_TIMEOUT_S=1800
 readonly BENCH_TIMEOUT_S=600
+readonly BENCH_KILL_AFTER_S=10
 readonly DOCKER_TIMEOUT_S=60
 readonly PG_START_TIMEOUT_S=180
 readonly IDLE_FOREIGN_CPU_PCT_MAX=50
@@ -30,6 +31,7 @@ readonly EXIT_BENCH_ERROR=4
 
 round_failed=0
 round_idle=1
+bench_pid=""
 
 source "$REPO_ROOT/scripts/require-commands.sh"
 
@@ -48,9 +50,14 @@ foreign_container_cpu_pct() {
             'index($1, own) != 1 { sub(/%$/, "", $2); total += $2 } END { printf "%.1f\n", total }'
 }
 
+docker_stats_failed() {
+    printf 'bench-gate: docker stats failed (%s); no idle verdict\n' "$1" >&2
+    exit "$EXIT_BENCH_ERROR"
+}
+
 check_idle() {
     local label="$1" cpu_pct
-    cpu_pct="$(foreign_container_cpu_pct)"
+    cpu_pct="$(foreign_container_cpu_pct)" || docker_stats_failed "$label"
     printf 'foreign container cpu %s: %s%%\n' "$label" "$cpu_pct"
     if ! awk -v pct="$cpu_pct" -v max="$IDLE_FOREIGN_CPU_PCT_MAX" 'BEGIN { exit !(pct <= max) }'; then
         round_idle=0
@@ -86,7 +93,10 @@ check_host_load() {
 run_bench() {
     local label="$1" dir="$2" status=0
     shift 2
-    (cd "$dir" && timeout "$BENCH_TIMEOUT_S" "$@") || status=$?
+    (cd "$dir" && exec timeout -k "$BENCH_KILL_AFTER_S" "$BENCH_TIMEOUT_S" "$@") &
+    bench_pid=$!
+    wait "$bench_pid" || status=$?
+    bench_pid=""
     printf 'bench %s exit %s\n' "$label" "$status"
     case "$status" in
         0) ;;
@@ -111,11 +121,19 @@ stop_bench_postgres() {
     fi
 }
 
+stop_bench_and_exit() {
+    local signal_exit="$1"
+    if [[ "$bench_pid" =~ ^[1-9][0-9]*$ ]] && kill -TERM "$bench_pid"; then
+        wait "$bench_pid" || true
+    fi
+    exit "$signal_exit"
+}
+
 start_bench_postgres() {
     local dsn
     trap stop_bench_postgres EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    trap 'stop_bench_and_exit 130' INT
+    trap 'stop_bench_and_exit 143' TERM
     if ! dsn="$(timeout "$PG_START_TIMEOUT_S" "$PG_TEST" bench-up)"; then
         printf 'bench-gate: bench postgres did not start\n' >&2
         exit "$EXIT_BENCH_ERROR"

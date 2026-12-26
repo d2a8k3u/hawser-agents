@@ -1,7 +1,13 @@
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -16,12 +22,22 @@ from hawser_agents.mcp import McpHttp, McpServers, McpStdio
 from hawser_agents.memory import Memory
 from hawser_agents.providers import Providers
 from hawser_agents.result import RunResult
+from hawser_agents.run.inputs import ApprovalAuthorizer
 from hawser_agents.run.start import StartRequest, refuse_tenantless_start, start_run
-from hawser_agents.run.tree import Tree, TreeAgent, Wiring
+from hawser_agents.run.tree import AgentWiring, Tree, TreeAgent, Wiring
 from hawser_agents.runs import TreeRuns
 from hawser_agents.stores import InMemoryStore
 from hawser_agents.stores.contract import DEFAULT_TENANT, Store
-from hawser_agents.stream import Done, StreamBuffer, StreamEvent
+from hawser_agents.stream import (
+    BufferedEvent,
+    ChildSink,
+    DocStream,
+    Done,
+    RunEvent,
+    StreamBuffer,
+    StreamEvent,
+    run_events_of,
+)
 from hawser_agents.tools import Tool
 from hawser_agents.tracing import TRACER_NAME, AgentTracing
 
@@ -114,11 +130,13 @@ class Agent(TreeRuns):
         memory: Memory | None = None,
         max_children: int | None = None,
         max_hops: int | None = None,
+        approval_authorizer: ApprovalAuthorizer | None = None,
     ) -> None:
         if not isinstance(capture_content, bool):
             raise TypeError("capture_content must be a bool")
         if permissions is not None and not isinstance(permissions, Permissions):
             raise TypeError("permissions must be a Permissions or None")
+        require_callable_authorizer(approval_authorizer)
         handoff_names = [
             agent_reference(target, f"handoffs[{index}]")
             for index, target in enumerate(handoffs)
@@ -131,6 +149,7 @@ class Agent(TreeRuns):
             *(as_tool.agent for as_tool in as_tools),
             *(target for target in handoffs if isinstance(target, Agent)),
         )
+        require_outer_authorizer(name, approval_authorizer, self._edges)
         self._name_refs = tuple(
             target for target in handoffs if isinstance(target, str)
         )
@@ -160,7 +179,7 @@ class Agent(TreeRuns):
             self._agent_doc["max_hops"] = max_hops
         agent_providers = providers if providers is not None else Providers()
         self._owned_providers = () if providers is not None else (agent_providers,)
-        self._wiring = Wiring(
+        self._wiring: AgentWiring = AgentWiring(
             store=store if store is not None else InMemoryStore(),
             providers=agent_providers,
             store_sleep=agent_providers.clock.sleep,
@@ -181,6 +200,7 @@ class Agent(TreeRuns):
             capture_content=capture_content,
             secrets=dict(secrets),
             memory=memory,
+            approval_authorizer=approval_authorizer,
         )
         self._member = TreeAgent(name, self._agent_doc, self._wiring)
         self._tracing = AgentTracing(
@@ -204,6 +224,7 @@ class Agent(TreeRuns):
         capture_content: bool = False,
         tool_timeout_s: float = 60,
         sync_tool_threads: int = 32,
+        approval_authorizer: ApprovalAuthorizer | None = None,
     ) -> "Agent":
         shared_providers = providers if providers is not None else Providers()
         wiring = FileWiring(
@@ -217,6 +238,7 @@ class Agent(TreeRuns):
             capture_content=capture_content,
             tool_timeout_s=tool_timeout_s,
             sync_tool_threads=sync_tool_threads,
+            approval_authorizer=approval_authorizer,
         )
         loaded = wiring.load(path)
         if "name" not in loaded:
@@ -254,7 +276,7 @@ class Agent(TreeRuns):
         request = start_request(input, run_id, memory_namespace)
         return await self._start(request, tenant, stream=None)
 
-    async def stream(
+    def stream(
         self,
         input: str,
         *,
@@ -262,9 +284,47 @@ class Agent(TreeRuns):
         tenant: str | None = None,
         memory_namespace: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
+        return self._produce(
+            StreamBuffer(STREAM_QUEUE_EVENTS),
+            input,
+            run_id=run_id,
+            tenant=tenant,
+            memory_namespace=memory_namespace,
+        )
+
+    def stream_events(
+        self,
+        input: str,
+        *,
+        run_id: str | None = None,
+        tenant: str | None = None,
+        memory_namespace: str | None = None,
+        children: bool = False,
+    ) -> AsyncIterator[RunEvent]:
+        buffer = StreamBuffer(STREAM_QUEUE_EVENTS, project=run_events_of)
+        return self._produce(
+            buffer,
+            input,
+            run_id=run_id,
+            tenant=tenant,
+            memory_namespace=memory_namespace,
+            child_sink=ChildSink(buffer) if children else None,
+        )
+
+    async def _produce(
+        self,
+        events: StreamBuffer[BufferedEvent],
+        input: str,
+        *,
+        run_id: str | None,
+        tenant: str | None,
+        memory_namespace: str | None,
+        child_sink: ChildSink | None = None,
+    ) -> AsyncGenerator[BufferedEvent, None]:
         request = start_request(input, run_id, memory_namespace)
-        events = StreamBuffer(STREAM_QUEUE_EVENTS)
-        producer = asyncio.create_task(self._produce(events, request, tenant))
+        producer = asyncio.create_task(
+            self._run_into(events, request, tenant, child_sink)
+        )
         try:
             while True:
                 event = await events.get()
@@ -278,11 +338,15 @@ class Agent(TreeRuns):
             producer.cancel()
             await asyncio.wait({producer})
 
-    async def _produce(
-        self, events: StreamBuffer, request: StartRequest, tenant: str | None
+    async def _run_into(
+        self,
+        events: StreamBuffer[BufferedEvent],
+        request: StartRequest,
+        tenant: str | None,
+        child_sink: ChildSink | None,
     ) -> None:
         try:
-            result = await self._start(request, tenant, stream=events)
+            result = await self._start(request, tenant, events, child_sink)
         except Exception:
             events.close()
             raise
@@ -292,7 +356,8 @@ class Agent(TreeRuns):
         self,
         request: StartRequest,
         tenant: str | None,
-        stream: StreamBuffer | None,
+        stream: DocStream | None,
+        child_sink: ChildSink | None = None,
     ) -> RunResult:
         reached = reached_agents([self])
         if tenant is None and holds_memory(reached):
@@ -302,7 +367,7 @@ class Agent(TreeRuns):
             request.run_id,
             run_tenant,
             lambda tracing: start_run(
-                _tree(self, reached), tracing, request, run_tenant, stream
+                _tree(self, reached), tracing, request, run_tenant, stream, child_sink
             ),
         )
 
@@ -329,6 +394,24 @@ def start_request(
         run_id=run_id if run_id is not None else uuid.uuid4().hex,
         memory_namespace=memory_namespace,
     )
+
+
+def require_callable_authorizer(authorizer: ApprovalAuthorizer | None) -> None:
+    if authorizer is not None and not callable(authorizer):
+        raise TypeError("approval_authorizer must be callable")
+
+
+def require_outer_authorizer(
+    name: str, authorizer: ApprovalAuthorizer | None, nested: Iterable[Agent]
+) -> None:
+    if authorizer is not None:
+        return
+    for agent in nested:
+        if agent._wiring.approval_authorizer is not None:
+            raise ValueError(
+                f"agent {agent._name!r} has an approval_authorizer, "
+                f"so {name!r} needs one: approvals are decided on the outer object"
+            )
 
 
 def reached_agents(roots: Sequence[Agent]) -> list[Agent]:
@@ -395,6 +478,7 @@ class FileWiring:
     capture_content: bool
     tool_timeout_s: float
     sync_tool_threads: int
+    approval_authorizer: ApprovalAuthorizer | None
 
     def load(self, path: str | os.PathLike[str]) -> dict[str, object]:
         return load_agent_file(
@@ -476,6 +560,7 @@ class FileAgents:
             memory=self._memory(definition.get("memory")),
             max_children=_file_cap(definition, "max_children"),
             max_hops=_file_cap(definition, "max_hops"),
+            approval_authorizer=wiring.approval_authorizer,
         )
 
     def _as_tool(self, entry: Mapping[str, object]) -> "AgentTool":
@@ -582,6 +667,8 @@ def tool_doc(tool: Tool) -> dict[str, object]:
     }
     if tool.redact:
         doc["redact"] = list(tool.redact)
+    if tool.at_most_once:
+        doc["at_most_once"] = True
     return doc
 
 

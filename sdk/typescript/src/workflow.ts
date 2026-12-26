@@ -22,13 +22,13 @@ import {
   type Budgets,
   type Permissions,
 } from "./agent.ts";
+import type { ApprovalAuthorizer } from "./approvals.ts";
 import type { JsonObject } from "./core.ts";
 import { AgentFileError, CoreDefect, StartError } from "./errors.ts";
 import { McpServers, type McpServer } from "./mcp.ts";
-import { Providers } from "./providers.ts";
 import type { RunResult } from "./result.ts";
 import { startRun } from "./runner.ts";
-import type { WorkflowSetup } from "./tree-wiring.ts";
+import { requireAuthorizer, requireOuterAuthorizer, type WorkflowSetup } from "./tree-wiring.ts";
 import { ownProviders, TreeRuns, type RunOptions } from "./runs.ts";
 import { InMemoryStore } from "./stores/in-memory.ts";
 import type { Store } from "./stores/store.ts";
@@ -65,6 +65,7 @@ export type WorkflowOptions = {
   mcp?: readonly McpServer[];
   secrets?: Readonly<Record<string, string>>;
   toolTimeoutS?: number;
+  approvalAuthorizer?: ApprovalAuthorizer;
 };
 
 export type WorkflowFileOptions = AgentFileOptions & { readonly workflow: string };
@@ -201,6 +202,7 @@ export class Workflow extends TreeRuns {
     mcp = [],
     secrets = {},
     toolTimeoutS = DEFAULT_TOOL_TIMEOUT_S,
+    approvalAuthorizer,
   }: WorkflowOptions) {
     const { agents, tools } = composed({}, steps);
     const hostTools = toolsByName(tools);
@@ -221,7 +223,6 @@ export class Workflow extends TreeRuns {
       mcp: new McpServers(mcp),
       memory: undefined,
       store,
-      providers: new Providers(),
       secrets: requirePlainSecrets(secrets),
       toolTimeoutMs: toolTimeoutMs(toolTimeoutS),
       modelTimeoutsS: new Map(),
@@ -231,7 +232,9 @@ export class Workflow extends TreeRuns {
         name,
         operation: INVOKE_WORKFLOW,
       },
+      approvalAuthorizer: requireAuthorizer(approvalAuthorizer),
     };
+    requireOuterAuthorizer(name, setup.approvalAuthorizer, setup.steps);
     super(setup);
     this.#setup = setup;
   }

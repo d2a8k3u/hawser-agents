@@ -727,7 +727,9 @@ class SQLiteStore:
     ) -> int:
         require_entries("create", run_id, entries)
         require_whole_parent(run_id, parent)
-        sealed = self._entries.seal(tenant, run_id, 0, entries)
+        sealed = self._entries.seal_new_run(
+            tenant, run_id, entries, journal_version, parent, closes
+        )
         work = partial(
             _create,
             tenant=tenant,
@@ -789,7 +791,7 @@ class SQLiteStore:
         closes: bool,
     ) -> None:
         require_entries(APPEND, run_id, entries)
-        sealed = self._entries.seal(tenant, run_id, seq, entries)
+        sealed = self._entries.seal_append(tenant, run_id, seq, entries, closes)
         request = AppendRequest(tenant, run_id, epoch, seq, sealed, closes)
         outcome = asyncio.get_running_loop().create_future()
         self._pending_appends.append(

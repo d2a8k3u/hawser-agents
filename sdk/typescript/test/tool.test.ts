@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 
 import { Agent } from "../src/agent.ts";
 import { CoreRun, type JsonObject } from "../src/core.ts";
+import { StartError } from "../src/errors.ts";
+import { InMemoryStore } from "../src/stores/in-memory.ts";
 import { tool, type ArgsOf, type Tool, type ToolContext } from "../src/tool.ts";
 import { toolStep } from "../src/workflow.ts";
+import { entriesOfType, fake, journal, openaiAt, requestBody } from "./agent-helpers.ts";
+import { SCRIPT_USAGE, type FakeProvider } from "./fake-provider.ts";
 
 type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends <T>() => T extends Y ? 1 : 2 ? true : false;
 type Expect<T extends true> = T;
@@ -175,6 +179,62 @@ test("tool defaults parameters to object schema and core accepts it", () => {
     input: "Find customers",
   });
   assert.equal(doc.status, "running");
+});
+
+function lookupOrder(name: string): Tool {
+  return tool({ name, description: "Look up an order", execute: async ({ order_id }) => `order ${String(order_id)}` });
+}
+
+function scriptedAgent(server: FakeProvider, tools: readonly Tool[], store?: InMemoryStore): Agent {
+  return new Agent({
+    name: "assistant",
+    model: "gpt-5.5",
+    providers: openaiAt(server.url),
+    tools,
+    store,
+    permissions: { allow: [{ tool: "lookup_order" }] },
+  });
+}
+
+test("tool name reaches request, journal and permissions", async (t) => {
+  const server = await fake(t, {
+    script: { steps: [[{ name: "lookup_order", arguments: { order_id: "o-1" } }]], final: "done", usage: SCRIPT_USAGE },
+  });
+  const store = new InMemoryStore();
+
+  const result = await scriptedAgent(server, [lookupOrder("lookup_order")], store).run("Where is my order?");
+
+  const offered = (requestBody(server.requests[0]).tools ?? []) as readonly { function: { name: string } }[];
+  assert.deepEqual(
+    offered.map((entry) => entry.function.name),
+    ["lookup_order"],
+  );
+  const entries = await journal(store, result.runId);
+  assert.deepEqual(
+    entriesOfType(entries, "tool_called").map((entry) => entry.tool),
+    ["lookup_order"],
+  );
+  assert.deepEqual(
+    entriesOfType(entries, "tool_returned").map((entry) => entry.output),
+    ["order o-1"],
+  );
+});
+
+test("empty and duplicate tool names fail start before any provider call", async (t) => {
+  const cases = [
+    { tools: [lookupOrder("")], message: /tools\[0\]\.name/ },
+    { tools: [lookupOrder("x"), lookupOrder("x")], message: /duplicate tool name/ },
+  ];
+  for (const { tools, message } of cases) {
+    const server = await fake(t, { script: { steps: [], final: "done", usage: SCRIPT_USAGE } });
+
+    await assert.rejects(scriptedAgent(server, tools).run("hi"), (error: unknown) => {
+      assert.ok(error instanceof StartError);
+      assert.match(error.message, message);
+      return true;
+    });
+    assert.equal(server.requests.length, 0);
+  }
 });
 
 export const deepTools: readonly Tool[] = [

@@ -22,7 +22,20 @@ An agent file describes an agent, or a whole system of agents and workflows, in 
 ```
 
 ```python
-from hawser_agents import Agent, McpHttp
+from hawser_agents import Agent, McpHttp, tool
+
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id} has shipped"
+
+
+@tool
+def search_docs(query: str) -> list[str]:
+    """Search the docs."""
+    return [f"{query}: see the returns policy"]
+
 
 docs = McpHttp("docs", "https://docs.example.com/mcp")
 agent = Agent.from_file(
@@ -40,7 +53,7 @@ const docs = McpHttp({ name: "docs", url: "https://docs.example.com/mcp" });
 const agent = Agent.fromFile("support-agent.json", { tools: [lookupOrder, searchDocs], mcp: [docs] });
 ```
 
-`Agent.from_file(path, ...)` (`Agent.fromFile(path, { ... })`) also takes `memories`, `store`, `providers`, `secrets`, `tracer`, `capture_content` and `tool_timeout_s`, plus `sync_tool_threads` in Python. Every name in `tools` must match a tool you pass, every name in `mcp_servers` the name of a server you pass, and every `memory` name the name of a `Memory` you pass. Servers you pass but the file does not name are not attached.
+`Agent.from_file(path, ...)` (`Agent.fromFile(path, { ... })`) also takes `memories`, `store`, `providers`, `secrets`, `tracer`, `capture_content`, `approval_authorizer` and `tool_timeout_s`, plus `sync_tool_threads` in Python. Every name in `tools` must match a tool you pass, every name in `mcp_servers` the name of a server you pass, and every `memory` name the name of a `Memory` you pass. Servers you pass but the file does not name are not attached.
 
 The format follows the suffix: `.json`, `.yaml` or `.yml`. The file may be at most 1 MiB.
 

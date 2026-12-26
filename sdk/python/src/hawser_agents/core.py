@@ -5,6 +5,13 @@ from typing import Protocol
 
 from hawser_agents import _native
 from hawser_agents.errors import CoreDefect, InvalidTenant
+from hawser_agents.stream_items import (
+    StreamItem,
+    TextDelta,
+    ToolCallDelta,
+    ToolCallEnd,
+    ToolCallStart,
+)
 
 Effect = Mapping[str, object]
 Event = Mapping[str, object]
@@ -14,6 +21,13 @@ INVALID_INPUT = "invalid_input"
 AGENT_CYCLE = "agent_cycle"
 INVALID_WORKFLOW = "invalid_workflow"
 WORKFLOW_KEY = "workflow"
+TEXT_DELTA_ITEM = "text_delta"
+TOOL_CALL_START_ITEM = "tool_call_start"
+TOOL_CALL_DELTA_ITEM = "tool_call_delta"
+TOOL_CALL_END_ITEM = "tool_call_end"
+TOOL_CALL_ITEMS = frozenset(
+    {TOOL_CALL_START_ITEM, TOOL_CALL_DELTA_ITEM, TOOL_CALL_END_ITEM}
+)
 
 
 class NativeRun(Protocol):
@@ -35,7 +49,7 @@ class Doc:
     events: tuple[Event, ...]
     providers: tuple[str, ...]
     result: Mapping[str, object] | None
-    delta: str | None = None
+    stream: tuple[StreamItem, ...] = ()
 
 
 class CoreRun:
@@ -118,7 +132,6 @@ def _ok_of(output: str) -> dict[str, object]:
 def parse_doc(output: str) -> Doc:
     ok = _ok_of(output)
     result = ok.get("result")
-    delta = ok.get("delta")
     return Doc(
         status=doc_string(ok.get("status"), "doc.ok.status"),
         entries=tuple(
@@ -138,8 +151,33 @@ def parse_doc(output: str) -> Doc:
             for provider in doc_array(ok.get("providers", []), "doc.ok.providers")
         ),
         result=None if result is None else doc_object(result, "doc.ok.result"),
-        delta=None if delta is None else doc_string(delta, "doc.ok.delta"),
+        stream=tuple(
+            _stream_item(item)
+            for item in doc_array(ok.get("stream", []), "doc.ok.stream")
+        ),
     )
+
+
+def _stream_item(value: object) -> StreamItem:
+    at = "doc.ok.stream[]"
+    item = doc_object(value, at)
+    item_type = doc_string(item.get("type"), f"{at}.type")
+    if item_type == TEXT_DELTA_ITEM:
+        return TextDelta(doc_string(item.get("text"), f"{at}.text"))
+    if item_type not in TOOL_CALL_ITEMS:
+        raise _malformed(f"{at}.type", "a known stream item type")
+    index = doc_count(item.get("index"), f"{at}.index")
+    if item_type == TOOL_CALL_START_ITEM:
+        return ToolCallStart(
+            index,
+            doc_string(item.get("call_id"), f"{at}.call_id"),
+            doc_string(item.get("name"), f"{at}.name"),
+        )
+    if item_type == TOOL_CALL_DELTA_ITEM:
+        return ToolCallDelta(
+            index, doc_string(item.get("arguments"), f"{at}.arguments")
+        )
+    return ToolCallEnd(index)
 
 
 def journaled_agent(run_started: str) -> dict[str, object]:
@@ -173,6 +211,12 @@ def doc_array(value: object, at: str) -> list[object]:
 def doc_string(value: object, at: str) -> str:
     if not isinstance(value, str):
         raise _malformed(at, "a string")
+    return value
+
+
+def doc_bool(value: object, at: str) -> bool:
+    if not isinstance(value, bool):
+        raise _malformed(at, "a boolean")
     return value
 
 

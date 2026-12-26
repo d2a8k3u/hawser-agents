@@ -1,10 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { inspect } from "node:util";
+
+import type { Attributes } from "@opentelemetry/api";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 
 import { Agent, type AgentOptions } from "../src/agent.ts";
 import type { JsonObject } from "../src/core.ts";
@@ -14,8 +17,10 @@ import type { RunResult } from "../src/result.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
 import { DEFAULT_TENANT, type Journal, type Store } from "../src/stores/store.ts";
 import { tool } from "../src/tool.ts";
-import type { FakeReply, RecordedRequest } from "./fake-provider.ts";
+import { CONFORMANCE_DIR } from "../conformance/driver.ts";
+import type { FakeReply, RecordedRequest, SseFixtureEvent } from "./fake-provider.ts";
 import {
+  collect,
   fake,
   journal,
   openaiAt,
@@ -29,6 +34,17 @@ import { needsPostgres } from "./pg.ts";
 import { logCapture, spanCapture, spanText } from "./telemetry.ts";
 
 const MODEL = "gpt-5.5";
+const RESPONSES_MODEL = "gpt-6.2-sol";
+const REASONING_CIPHER = "enc-cipher-7f2a";
+const ENCRYPTED_PLACEHOLDER = "[encrypted]";
+const CONTENT_ATTRIBUTES: readonly string[] = [
+  "gen_ai.system_instructions",
+  "gen_ai.tool.definitions",
+  "gen_ai.input.messages",
+  "gen_ai.output.messages",
+  "gen_ai.tool.call.arguments",
+  "gen_ai.tool.call.result",
+];
 const SECRET_NAME = "canary";
 const SECRET = 'cnry"qx7z\\kwvt';
 const SECRET_FRAGMENTS = ["cnry", "qx7z", "kwvt"];
@@ -48,6 +64,30 @@ const LONG_SECRET = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(
 const VALID_ENV_KEY = "sk-env-key-for-resume";
 const SECRET_VALUE_RULE = "must be a string of 8 to 8192 bytes";
 const BAD_REQUEST = 400;
+const OVERLOADED = 503;
+const NOT_PRINTABLE_ASCII = /[^ -~]/g;
+const FORM_SEPARATOR = " | ";
+const BYTE_BITS = 8;
+const BASE64_CHAR_BITS = 6;
+const LEAKED_RUN_CHARS = 10;
+const EMBEDDING_PREFIXES = ["", "u", "u:"];
+const EMBEDDING_SUFFIX = ";end";
+const ENCODED_SECRET = Buffer.from(SECRET).toString("base64");
+const EVENT_INTERVAL_MS = 10;
+const JOURNALED_SITES = [
+  "instructions",
+  "input",
+  "tool description",
+  "tool result",
+  "tool error",
+  "denial reason",
+  "actor",
+  "provider error",
+  "reply",
+  "streamed text",
+  "streamed arguments",
+];
+const SITES_OUTSIDE_SPANS = ["actor", "provider error"];
 const SCRIPT_USAGE = { input_tokens: 3, output_tokens: 2 };
 
 type Problem = {
@@ -324,7 +364,7 @@ test("capture content redacted", async (t) => {
   const [execution] = spans.filter((span) => span.name.startsWith("execute_tool"));
   const carriers = [
     ["gen_ai.system_instructions", invoke],
-    ["gen_ai.tool.definitions", invoke],
+    ["gen_ai.tool.definitions", chats[0]],
     ["gen_ai.input.messages", chats[0]],
     ["gen_ai.output.messages", chats.at(-1)],
     ["gen_ai.tool.call.arguments", execution],
@@ -332,11 +372,123 @@ test("capture content redacted", async (t) => {
   ] as const;
   assert.equal(result.status, "completed");
   assert.deepEqual(
-    carriers.map(([attribute, span]) => [attribute, String(span?.attributes[attribute]).includes(PLACEHOLDER)]),
+    carriers.map(([attribute, span]) => [
+      attribute,
+      JSON.stringify(span?.attributes[attribute] ?? null).includes(PLACEHOLDER),
+    ]),
     carriers.map(([attribute]) => [attribute, true]),
   );
   assert.deepEqual(
     spans.filter((span) => leaks(spanText(span))).map((span) => span.name),
+    [],
+  );
+});
+
+function responsesReply(...output: readonly JsonObject[]): FakeReply {
+  return {
+    body: JSON.stringify({
+      id: "resp_capture",
+      object: "response",
+      status: "completed",
+      model: RESPONSES_MODEL,
+      output,
+      usage: { input_tokens: 10, output_tokens: 5 },
+    }),
+  };
+}
+
+const REASONING_TOOL_TASK: readonly FakeReply[] = [
+  responsesReply(
+    { id: "rs_capture", type: "reasoning", summary: [], encrypted_content: REASONING_CIPHER },
+    {
+      id: "fc_capture",
+      type: "function_call",
+      status: "completed",
+      arguments: JSON.stringify({ customer: "c-1" }),
+      call_id: "call_orders",
+      name: "lookup_orders",
+    },
+  ),
+  responsesReply({
+    id: "msg_capture",
+    type: "message",
+    status: "completed",
+    role: "assistant",
+    content: [{ type: "output_text", text: "Two.", annotations: [] }],
+  }),
+];
+
+type TracedRun = {
+  readonly spans: readonly ReadableSpan[];
+  readonly requestBodies: readonly string[];
+  readonly entries: readonly JsonObject[];
+};
+
+async function tracedRun(
+  t: TestContext,
+  model: string,
+  replies: readonly FakeReply[],
+  captureContent: boolean,
+): Promise<TracedRun> {
+  const capture = spanCapture();
+  const lookupOrders = tool({
+    name: "lookup_orders",
+    description: "Look up orders",
+    execute: async () => "two orders",
+  });
+  const server = await fake(t, { replies });
+  const store = new InMemoryStore();
+  const agent = new Agent({
+    name: "assistant",
+    model,
+    tools: [lookupOrders],
+    store,
+    providers: openaiAt(server.url),
+    tracer: capture.tracer,
+    captureContent,
+  });
+
+  const result = await agent.run("Orders?");
+
+  assert.equal(result.status, "completed");
+  return {
+    spans: capture.spans(),
+    requestBodies: server.requests.map((request) => request.body),
+    entries: await journal(store, result.runId),
+  };
+}
+
+function chatAttributes(run: TracedRun): Attributes[] {
+  return run.spans.filter((span) => span.name.startsWith("chat")).map((span) => span.attributes);
+}
+
+test("reasoning ciphertext absent from spans", async (t) => {
+  const run = await tracedRun(t, RESPONSES_MODEL, REASONING_TOOL_TASK, true);
+
+  const [firstChat, secondChat] = chatAttributes(run);
+  assert.deepEqual(
+    [firstChat, secondChat].map((chat) => ["gen_ai.output.messages", "gen_ai.input.messages"].map((name) => name in chat)),
+    [
+      [true, true],
+      [true, true],
+    ],
+  );
+  assert.deepEqual(
+    run.spans
+      .filter((span) => spanText(span).includes(REASONING_CIPHER) || spanText(span).includes(ENCRYPTED_PLACEHOLDER))
+      .map((span) => span.name),
+    [],
+  );
+  assert.ok(run.requestBodies[1].includes(REASONING_CIPHER));
+});
+
+test("capture off records no content", async (t) => {
+  const run = await tracedRun(t, RESPONSES_MODEL, REASONING_TOOL_TASK, false);
+
+  assert.deepEqual(
+    run.spans
+      .filter((span) => CONTENT_ATTRIBUTES.some((attribute) => attribute in span.attributes))
+      .map((span) => span.name),
     [],
   );
 });
@@ -402,6 +554,240 @@ test("secrets must be a plain object", async (t) => {
 
   assert.equal(result.output, `Echo ${PLACEHOLDER}`);
   assert.equal(leaks(JSON.stringify(await journal(store, result.runId))), false);
+});
+
+type SecretVector = { readonly name: string; readonly value: string; readonly forms: readonly string[] };
+
+const SECRET_VECTORS = JSON.parse(
+  readFileSync(new URL("governance/secret-forms.json", CONFORMANCE_DIR), "utf8"),
+) as readonly SecretVector[];
+
+function asciiJson(text: string): string {
+  return text.replace(NOT_PRINTABLE_ASCII, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+function encodedForms(value: string): Readonly<Record<string, string>> {
+  const bytes = Buffer.from(value);
+  const jsonBody = JSON.stringify(value).slice(1, -1);
+  return {
+    base64: bytes.toString("base64"),
+    base64_unpadded: bytes.toString("base64").replace(/=+$/, ""),
+    base64url: bytes.toString("base64url"),
+    hex_lower: bytes.toString("hex"),
+    hex_upper: bytes.toString("hex").toUpperCase(),
+    uri_component: encodeURIComponent(value),
+    json: jsonBody,
+    json_ascii: asciiJson(jsonBody),
+  };
+}
+
+type RedactedRun = { readonly result: RunResult; readonly entries: readonly JsonObject[]; readonly output: unknown };
+
+async function runWithToolOutput(
+  t: TestContext,
+  output: Readonly<Record<string, string>>,
+  secret: string,
+): Promise<RedactedRun> {
+  const readCredentials = tool({
+    name: "read_credentials",
+    description: "Read the credentials",
+    execute: async () => output,
+  });
+  const server = await fake(t, {
+    replies: [
+      openaiReply({ calls: [{ name: "read_credentials", arguments: {} }] }),
+      openaiReply({ text: Object.values(output).join(FORM_SEPARATOR) }),
+    ],
+  });
+  const store = new InMemoryStore();
+  const agent = new Agent({
+    name: "assistant",
+    model: MODEL,
+    tools: [readCredentials],
+    store,
+    providers: openaiAt(server.url),
+    secrets: { [SECRET_NAME]: secret },
+  });
+
+  const result = await agent.run("Show the credentials");
+
+  const entries = await journal(store, result.runId);
+  const [returned] = ofType(entries, "tool_returned");
+  return { result, entries, output: returned.output };
+}
+
+for (const { name, value, forms: vectorForms } of SECRET_VECTORS) {
+  test(`encoded secret is redacted (${name})`, async (t) => {
+    const forms = encodedForms(value);
+    const formNames = Object.keys(forms);
+
+    const { result, entries, output } = await runWithToolOutput(t, forms, value);
+
+    const stored = JSON.stringify(entries);
+    assert.deepEqual(
+      formNames.filter((form) => !vectorForms.includes(forms[form])),
+      [],
+    );
+    assert.equal(result.output, formNames.map(() => PLACEHOLDER).join(FORM_SEPARATOR));
+    assert.deepEqual(output, Object.fromEntries(formNames.map((form) => [form, PLACEHOLDER])));
+    assert.deepEqual(
+      formNames.filter((form) => stored.includes(forms[form])),
+      [],
+    );
+  });
+}
+
+function runsOfSecretChars(encoded: string, bytesBefore: number, secret: string): string[] {
+  const first = Math.ceil((BYTE_BITS * bytesBefore) / BASE64_CHAR_BITS);
+  const end = Math.floor((BYTE_BITS * (bytesBefore + Buffer.byteLength(secret))) / BASE64_CHAR_BITS);
+  return Array.from({ length: end - LEAKED_RUN_CHARS + 1 - first }, (_, index) =>
+    encoded.slice(first + index, first + index + LEAKED_RUN_CHARS),
+  );
+}
+
+test("embedded base64 secret is redacted", async (t) => {
+  const secret = SECRET_VECTORS.find((vector) => vector.name === "plus_slash")?.value;
+  assert.ok(secret !== undefined);
+  const documents = EMBEDDING_PREFIXES.flatMap((prefix) =>
+    (["base64", "base64url"] as const).map((alphabet) => {
+      const encoded = Buffer.from(`${prefix}${secret}${EMBEDDING_SUFFIX}`).toString(alphabet);
+      const secretRuns = runsOfSecretChars(encoded, prefix.length, secret);
+      return { site: `${alphabet}_after_${prefix.length}_bytes`, encoded, secretRuns };
+    }),
+  );
+
+  const { result, entries, output } = await runWithToolOutput(
+    t,
+    Object.fromEntries(documents.map(({ site, encoded }) => [site, encoded])),
+    secret,
+  );
+
+  const stored = JSON.stringify(entries);
+  const redacted = output as Readonly<Record<string, string>>;
+  assert.equal(result.output, documents.map(({ site }) => redacted[site]).join(FORM_SEPARATOR));
+  assert.deepEqual(
+    documents.filter(({ site }) => !redacted[site].includes(PLACEHOLDER)).map(({ site }) => site),
+    [],
+  );
+  assert.ok(documents.every(({ secretRuns }) => secretRuns.length > 0));
+  assert.deepEqual(
+    documents.filter(({ secretRuns }) => secretRuns.some((run) => stored.includes(run))).map(({ site }) => site),
+    [],
+  );
+});
+
+function atSite(site: string): string {
+  return `${site} ${ENCODED_SECRET}`;
+}
+
+function sitesWithoutPlaceholder(texts: readonly string[]): string[] {
+  return JOURNALED_SITES.filter((site) => !texts.some((text) => text.includes(`${site} ${PLACEHOLDER}`)));
+}
+
+function halves(text: string): readonly [string, string] {
+  const middle = Math.floor(text.length / 2);
+  return [text.slice(0, middle), text.slice(middle)];
+}
+
+function streamChunk(delta: JsonObject, finishReason: string | null = null): SseFixtureEvent {
+  const choices = [{ index: 0, delta, finish_reason: finishReason }];
+  return {
+    event: "message",
+    data: JSON.stringify({ id: "chatcmpl-redaction", object: "chat.completion.chunk", choices }),
+  };
+}
+
+function streamedCallReply(name: string, argumentPieces: readonly string[], textPieces: readonly string[] = []): FakeReply {
+  const opening = { index: 0, id: `call_${name}`, type: "function", function: { name, arguments: "" } };
+  return {
+    events: [
+      ...textPieces.map((piece) => streamChunk({ content: piece })),
+      streamChunk({ tool_calls: [opening] }),
+      ...argumentPieces.map((piece) => streamChunk({ tool_calls: [{ index: 0, function: { arguments: piece } }] })),
+      streamChunk({}, "tool_calls"),
+      { event: "message", data: "[DONE]" },
+    ],
+    eventIntervalMs: EVENT_INTERVAL_MS,
+  };
+}
+
+test("encoded secret is redacted at every site", async (t) => {
+  const capture = spanCapture();
+  const messages = logCapture(t);
+  const lookupOrders = tool({
+    name: "lookup_orders",
+    description: atSite("tool description"),
+    execute: async () => atSite("tool result"),
+  });
+  const refundOrder = tool({
+    name: "refund_order",
+    description: "Refund an order",
+    execute: async () => {
+      throw new Error(atSite("tool error"));
+    },
+  });
+  const sendReport = tool({
+    name: "send_report",
+    description: "Send a report",
+    requiresApproval: true,
+    execute: async () => "sent",
+  });
+  const server = await fake(t, {
+    replies: [
+      streamedCallReply(
+        "lookup_orders",
+        halves(JSON.stringify({ customer: atSite("streamed arguments") })),
+        halves(atSite("streamed text")),
+      ),
+      streamedCallReply("refund_order", ['{"order":"o-1"}']),
+      streamedCallReply("send_report", ['{"summary":"sunny"}']),
+      { status: OVERLOADED, body: JSON.stringify({ error: { code: atSite("provider error") } }) },
+      openaiReply({ text: atSite("reply") }),
+    ],
+  });
+  const store = new InMemoryStore();
+  const agent = new Agent({
+    name: "assistant",
+    model: MODEL,
+    instructions: atSite("instructions"),
+    tools: [lookupOrders, refundOrder, sendReport],
+    store,
+    providers: openaiAt(server.url),
+    tracer: capture.tracer,
+    captureContent: true,
+    secrets: { [SECRET_NAME]: SECRET },
+  });
+  const runId = "encoded-at-every-site";
+
+  const events = await collect(agent.streamEvents(atSite("input"), { runId }));
+  const denied = await agent.deny(runId, "call_send_report", {
+    reason: atSite("denial reason"),
+    actor: atSite("actor"),
+  });
+
+  const entries = (await journal(store, runId)).map((entry) => JSON.stringify(entry));
+  const streamedText = events.map((event) => (event.type === "text_delta" ? event.text : "")).join("");
+  const streamedArguments = events.map((event) => (event.type === "tool_call_delta" ? event.arguments : "")).join("");
+  const sinks: Readonly<Record<string, readonly string[]>> = {
+    store: entries,
+    stream: [streamedText, streamedArguments, ...events.map((event) => JSON.stringify(event))],
+    spans: capture.spans().map(spanText),
+    logs: messages.map((message) => JSON.stringify(message)),
+    results: [inspect(denied)],
+    providerBodies: server.requests.map((request) => request.body),
+  };
+  const secretRuns = runsOfSecretChars(ENCODED_SECRET, 0, SECRET);
+  const hits = (text: string): boolean => secretRuns.some((run) => text.includes(run));
+  assert.equal(denied.output, `reply ${PLACEHOLDER}`);
+  assert.equal(streamedText, `streamed text ${PLACEHOLDER}`);
+  assert.ok(streamedArguments.includes("streamed arguments [REDACTED:"));
+  assert.deepEqual(sitesWithoutPlaceholder(entries), []);
+  assert.deepEqual(sitesWithoutPlaceholder(sinks.spans), SITES_OUTSIDE_SPANS);
+  assert.ok(Object.values(sinks).every((texts) => texts.length > 0));
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(sinks).map(([sink, texts]) => [sink, texts.filter(hits).length])),
+    Object.fromEntries(Object.keys(sinks).map((sink) => [sink, 0])),
+  );
 });
 
 class ProcessKilled extends Error {}

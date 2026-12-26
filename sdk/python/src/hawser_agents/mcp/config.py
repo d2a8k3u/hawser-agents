@@ -21,6 +21,16 @@ def _check_server(name: str, call_timeout_s: float, max_in_flight: int) -> None:
 class McpToolSettings:
     requires_approval: bool = False
     redact: Sequence[str] = ()
+    idempotent: bool = False
+    at_most_once: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.idempotent, bool):
+            raise TypeError("idempotent must be a bool")
+        if not isinstance(self.at_most_once, bool):
+            raise TypeError("at_most_once must be a bool")
+        if self.at_most_once and self.idempotent:
+            raise ValueError("at_most_once and idempotent exclude each other")
 
 
 @dataclass(frozen=True)

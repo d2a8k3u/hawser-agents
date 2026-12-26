@@ -2,16 +2,19 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
-import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 
 import { Agent, type AgentOptions } from "../src/agent.ts";
-import type { JsonObject } from "../src/core.ts";
-import { RunNotFound } from "../src/errors.ts";
+import type { JsonObject, ModelCall } from "../src/core.ts";
+import { CoreDefect, RunNotFound } from "../src/errors.ts";
+import { McpHttp } from "../src/mcp.ts";
 import { InMemoryStore } from "../src/stores/in-memory.ts";
 import { DEFAULT_TENANT } from "../src/stores/store.ts";
 import { tool } from "../src/tool.ts";
-import { OVERLOADED_REPLY, SCRIPT_USAGE, type FakeReply } from "./fake-provider.ts";
-import { fake, journal, openaiAt, openaiReply } from "./agent-helpers.ts";
+import { INVOKE_AGENT, RunTracing } from "../src/tracing.ts";
+import { FakeMcpHttp, textTool } from "./fake-mcp.ts";
+import { OVERLOADED_REPLY, SCRIPT_USAGE, type FakeReply, type RecordedRequest } from "./fake-provider.ts";
+import { fake, journal, openaiAt, openaiReply, requestBody } from "./agent-helpers.ts";
 import { logCapture, spanCapture, spanText } from "./telemetry.ts";
 
 const PENDING_APPEND_MS = 20;
@@ -209,23 +212,172 @@ test("non-boolean captureContent is rejected", () => {
   }
 });
 
-test("content present with opt-in", async (t) => {
-  const spans = await canaryRun(t, true);
+const CANARY_USER_MESSAGE = { role: "user", parts: [{ type: "text", content: `question ${CONTENT_CANARY}` }] };
+const CANARY_TOOL_CALL_MESSAGE = {
+  role: "assistant",
+  parts: [{ type: "tool_call", id: "call_0_0", name: "lookup", arguments: { city: CONTENT_CANARY } }],
+};
 
-  const carriesCanary = (span: ReadableSpan, attribute: string): boolean =>
-    String(span.attributes[attribute]).includes(CONTENT_CANARY);
-  const invoke = only(spans, "invoke_agent ");
-  assert.ok(carriesCanary(invoke, "gen_ai.system_instructions"));
-  assert.ok(carriesCanary(invoke, "gen_ai.tool.definitions"));
+function chatPair(spans: readonly ReadableSpan[]): readonly [ReadableSpan, ReadableSpan] {
   const chats = named(spans, "chat ");
   assert.equal(chats.length, 2);
-  for (const chat of chats) {
-    assert.ok(carriesCanary(chat, "gen_ai.input.messages"));
-    assert.ok(carriesCanary(chat, "gen_ai.output.messages"));
+  return [chats[0], chats[1]];
+}
+
+test("captured messages are structured", async (t) => {
+  const [firstChat, lastChat] = chatPair(await canaryRun(t, true));
+
+  assert.deepEqual(firstChat.attributes["gen_ai.input.messages"], [CANARY_USER_MESSAGE]);
+  assert.deepEqual(lastChat.attributes["gen_ai.output.messages"], [
+    { role: "assistant", parts: [{ type: "text", content: `answer ${CONTENT_CANARY}` }] },
+  ]);
+});
+
+test("tool call parts round trip", async (t) => {
+  const [firstChat, lastChat] = chatPair(await canaryRun(t, true));
+
+  assert.deepEqual(firstChat.attributes["gen_ai.output.messages"], [CANARY_TOOL_CALL_MESSAGE]);
+  assert.deepEqual(lastChat.attributes["gen_ai.input.messages"], [
+    CANARY_USER_MESSAGE,
+    CANARY_TOOL_CALL_MESSAGE,
+    {
+      role: "tool",
+      parts: [{ type: "tool_call_response", id: "call_0_0", response: { note: CONTENT_CANARY } }],
+    },
+  ]);
+});
+
+test("system instructions is text part", async (t) => {
+  const invoke = only(await canaryRun(t, true), "invoke_agent ");
+
+  assert.deepEqual(invoke.attributes["gen_ai.system_instructions"], [
+    { type: "text", content: `Be brief ${CONTENT_CANARY}` },
+  ]);
+});
+
+const CITY_PARAMETERS = { type: "object", properties: { city: { type: "string" } }, required: ["city"] };
+const MCP_SERVER = "srv";
+
+function offeredDefinitions(request: RecordedRequest): JsonObject[] {
+  const declared = requestBody(request).tools as readonly { readonly function: JsonObject }[];
+  return declared.map((tool) => ({ type: "function", ...tool.function }));
+}
+
+test("tool definitions on chat span", async (t) => {
+  const mcp = await FakeMcpHttp.start({ tools: [textTool("search")] });
+  t.after(() => mcp.close());
+  const mcpTool = `${MCP_SERVER}__search`;
+  const server = await fake(t, {
+    script: {
+      steps: [[{ name: "lookup", arguments: { city: "Prague" } }, { name: mcpTool, arguments: { q: "oslo" } }]],
+      final: "done",
+      usage: SCRIPT_USAGE,
+    },
+  });
+  const capture = spanCapture();
+  const agent = new Agent({
+    name: "assistant",
+    model: "gpt-5.5",
+    tools: [
+      tool({
+        name: "lookup",
+        description: "Look up a city",
+        parameters: CITY_PARAMETERS,
+        execute: async () => ({ temperature: 21 }),
+      }),
+    ],
+    mcp: [McpHttp({ name: MCP_SERVER, url: mcp.url })],
+    permissions: { allow: [{ tool: "lookup" }, { tool: `${MCP_SERVER}/*` }] },
+    providers: openaiAt(server.url),
+    tracer: capture.tracer,
+    captureContent: true,
+  });
+  t.after(() => agent.close());
+
+  await agent.run("Find it.");
+
+  const spans = capture.spans();
+  const [firstChat] = chatPair(spans);
+  const definitions = firstChat.attributes["gen_ai.tool.definitions"] as readonly JsonObject[];
+  assert.deepEqual(definitions, offeredDefinitions(server.requests[0]));
+  assert.deepEqual(
+    definitions.find((definition) => definition.name === "lookup"),
+    { type: "function", name: "lookup", description: "Look up a city", parameters: CITY_PARAMETERS },
+  );
+  assert.deepEqual(
+    definitions.map((definition) => definition.name).filter((name) => String(name).startsWith(`${MCP_SERVER}__`)),
+    [mcpTool],
+  );
+  assert.equal(named(spans, `execute_tool ${mcpTool}`).length, 1);
+  assert.equal("gen_ai.tool.definitions" in only(spans, "invoke_agent ").attributes, false);
+});
+
+const MALFORMED_SEQ = 4;
+const MALFORMED_CALL: ModelCall = {
+  type: "model_call",
+  seq: MALFORMED_SEQ,
+  key: "k",
+  request: "{}",
+  attempt: 0,
+  http: { headers: {}, path: "/v1/chat/completions" },
+  model: "gpt-5.5",
+  provider: "openai",
+};
+
+test("malformed captured core members are a core defect", () => {
+  const cases: readonly (readonly [string, (tracing: RunTracing) => void])[] = [
+    ["model_call.gen_ai_input", (tracing) => tracing.modelCalled({ ...MALFORMED_CALL, gen_ai_input: "text" })],
+    ["model_call.gen_ai_tools", (tracing) => tracing.modelCalled({ ...MALFORMED_CALL, gen_ai_tools: {} })],
+    [
+      "model_responded.gen_ai_output",
+      (tracing) => {
+        tracing.modelCalled(MALFORMED_CALL);
+        tracing.observe([{ seq: MALFORMED_SEQ + 1, type: "model_responded", effect: MALFORMED_SEQ, gen_ai_output: "text" }]);
+      },
+    ],
+  ];
+  for (const [at, misuse] of cases) {
+    const tracing = new RunTracing(
+      { tracer: spanCapture().tracer, captureContent: true, name: "assistant", operation: INVOKE_AGENT },
+      DEFAULT_TENANT,
+      "malformed-run",
+    );
+
+    assert.throws(() => misuse(tracing), new CoreDefect(`core sent ${at} that is not an array`), at);
   }
-  const toolSpan = only(spans, "execute_tool ");
-  assert.ok(carriesCanary(toolSpan, "gen_ai.tool.call.arguments"));
-  assert.ok(carriesCanary(toolSpan, "gen_ai.tool.call.result"));
+});
+
+const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
+  ["object with nested null", { orders: [{ id: "o-1", note: null }] }],
+  ["string", "two orders"],
+  ["null", null],
+];
+
+test("tool arguments and result structured", async (t) => {
+  for (const [name, output] of TOOL_OUTPUTS) {
+    const server = await fake(t, {
+      script: { steps: [[{ name: "lookup_orders", arguments: { customer: "c-1" } }]], final: "done", usage: SCRIPT_USAGE },
+    });
+    const capture = spanCapture();
+    const agent = new Agent({
+      name: "assistant",
+      model: "gpt-5.5",
+      tools: [tool({ name: "lookup_orders", description: "Look up orders", execute: async () => output })],
+      providers: openaiAt(server.url),
+      tracer: capture.tracer,
+      captureContent: true,
+    });
+
+    await agent.run("Orders?");
+
+    const { attributes } = only(capture.spans(), "execute_tool lookup_orders");
+    assert.deepEqual(attributes["gen_ai.tool.call.arguments"], { customer: "c-1" }, name);
+    assert.deepEqual(
+      ["gen_ai.tool.call.result" in attributes, attributes["gen_ai.tool.call.result"]],
+      [output !== null, output ?? undefined],
+      name,
+    );
+  }
 });
 
 const LOG_KEYS = new Set([

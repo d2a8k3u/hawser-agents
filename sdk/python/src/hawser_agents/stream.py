@@ -4,10 +4,17 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Literal
+from typing import Generic, Literal, TypeVar, overload
 
-from hawser_agents.core import Event, doc_count, doc_string
+from hawser_agents.core import Doc, Event, doc_count, doc_string
 from hawser_agents.result import RunResult
+from hawser_agents.stream_items import (
+    StreamItem,
+    TextDelta,
+    ToolCallDelta,
+    ToolCallEnd,
+    ToolCallStart,
+)
 
 MAX_STREAM_BATCH_EVENTS = 256
 MAX_STREAM_BATCH_BYTES = 1024 * 1024
@@ -22,11 +29,6 @@ VALUE_PADDING = " "
 
 
 RestartReason = Literal["retry", "fallback"]
-
-
-@dataclass(frozen=True)
-class TextDelta:
-    text: str
 
 
 @dataclass(frozen=True)
@@ -45,40 +47,84 @@ class Done:
 
 
 StreamEvent = TextDelta | Restart | StepEnd | Done
+ChildStreamEvent = (
+    TextDelta | ToolCallStart | ToolCallDelta | ToolCallEnd | StepEnd | Restart
+)
+
+
+@dataclass(frozen=True)
+class ChildEvent:
+    path: tuple[str, ...]
+    run_id: str
+    event: ChildStreamEvent
+
+
+RunEvent = ChildStreamEvent | Done | ChildEvent
+BufferedEvent = TypeVar("BufferedEvent", StreamEvent, RunEvent)
 MODEL_CALLED = "model_called"
 MODEL_FAILED = "model_failed"
 MODEL_RESPONDED = "model_responded"
 STEP_END_EVENTS = frozenset(
-    {"tool_called", "approval_requested", "tool_denied", MODEL_CALLED}
+    {"tool_called", "child_started", "approval_requested", "tool_denied", MODEL_CALLED}
 )
 
 
-class StreamBuffer:
-    def __init__(self, capacity: int) -> None:
+def stream_events_of(doc: Doc) -> list[StreamEvent]:
+    return doc_stream_events(doc_text(doc.stream), doc.events)
+
+
+def run_events_of(doc: Doc) -> list[ChildStreamEvent]:
+    return doc_run_events(doc.stream, doc.events)
+
+
+class StreamBuffer(Generic[BufferedEvent]):
+    @overload
+    def __init__(self: "StreamBuffer[StreamEvent]", capacity: int) -> None: ...
+
+    @overload
+    def __init__(
+        self, capacity: int, *, project: Callable[[Doc], Sequence[BufferedEvent]]
+    ) -> None: ...
+
+    def __init__(
+        self,
+        capacity: int,
+        *,
+        project: Callable[[Doc], Sequence[BufferedEvent]] = stream_events_of,
+    ) -> None:
         self._capacity = capacity
-        self._events: deque[StreamEvent] = deque()
+        self._project: Callable[[Doc], Sequence[BufferedEvent]] = project
+        self._events: deque[BufferedEvent] = deque()
         self._closed = False
         self._room = asyncio.Event()
         self._ready = asyncio.Event()
 
+    def pacer(
+        self, budget_s: float, on_spent: Callable[[], None]
+    ) -> "StreamPacer[BufferedEvent]":
+        return StreamPacer(self, self._project, budget_s, on_spent)
+
+    async def put_doc(self, doc: Doc) -> None:
+        for event in self._project(doc):
+            await self.put(event)
+
     async def wait_for_room(self) -> None:
         await self._wait_until(self.has_room)
 
-    async def put(self, event: StreamEvent) -> None:
+    async def put(self, event: BufferedEvent) -> None:
         await self._wait_until(self._is_read)
         self._append(event)
 
-    def put_now(self, event: StreamEvent) -> None:
+    def put_now(self, event: BufferedEvent) -> None:
         self._append(event)
 
-    def overflow(self, event: StreamEvent) -> None:
+    def overflow(self, event: BufferedEvent) -> None:
         events = self._events
-        if events and isinstance(event, TextDelta):
-            last = events[-1]
-            if isinstance(last, TextDelta):
-                events[-1] = TextDelta(last.text + event.text)
-                return
-        self._append(event)
+        joined = _joined(events[-1], event) if events else None
+        if joined is None:
+            self._append(event)
+            return
+        events[-1] = joined
 
     def has_room(self) -> bool:
         return len(self._events) < self._capacity
@@ -95,7 +141,7 @@ class StreamBuffer:
         self._closed = True
         self._ready.set()
 
-    async def get(self) -> StreamEvent | None:
+    async def get(self) -> BufferedEvent | None:
         while not self._events:
             if self._closed:
                 return None
@@ -105,9 +151,31 @@ class StreamBuffer:
         self._room.set()
         return event
 
-    def _append(self, event: StreamEvent) -> None:
+    def _append(self, event: BufferedEvent) -> None:
         self._events.append(event)
         self._ready.set()
+
+
+Joinable = TypeVar("Joinable", StreamEvent, ChildStreamEvent, RunEvent)
+
+
+def _joined(last: Joinable, event: Joinable) -> Joinable | None:
+    if type(event) is TextDelta and type(last) is TextDelta:
+        return TextDelta(last.text + event.text)
+    if (
+        type(event) is ToolCallDelta
+        and type(last) is ToolCallDelta
+        and last.index == event.index
+    ):
+        return ToolCallDelta(event.index, last.arguments + event.arguments)
+    if (
+        type(event) is ChildEvent
+        and type(last) is ChildEvent
+        and (last.path, last.run_id) == (event.path, event.run_id)
+    ):
+        inner = _joined(last.event, event.event)
+        return None if inner is None else ChildEvent(event.path, event.run_id, inner)
+    return None
 
 
 class ReadPause:
@@ -130,16 +198,25 @@ class ReadPause:
                 scope.reschedule(loop.time() + provider_left_s)
 
 
-class StreamPacer:
+class StreamPacer(Generic[BufferedEvent]):
     def __init__(
-        self, buffer: StreamBuffer, budget_s: float, on_spent: Callable[[], None]
+        self,
+        buffer: StreamBuffer[BufferedEvent],
+        project: Callable[[Doc], Sequence[BufferedEvent]],
+        budget_s: float,
+        on_spent: Callable[[], None],
     ) -> None:
-        self._buffer = buffer
+        self._buffer: StreamBuffer[BufferedEvent] = buffer
+        self._project: Callable[[Doc], Sequence[BufferedEvent]] = project
         self._left_s = budget_s
         self._on_spent = on_spent
         self._spent = False
 
-    async def emit(self, event: StreamEvent, pause: ReadPause) -> None:
+    async def emit_doc(self, doc: Doc, pause: ReadPause) -> None:
+        for event in self._project(doc):
+            await self.emit(event, pause)
+
+    async def emit(self, event: BufferedEvent, pause: ReadPause) -> None:
         if self._spent:
             self._buffer.overflow(event)
             return
@@ -161,10 +238,62 @@ class StreamPacer:
         self._buffer.put_now(event)
 
 
+DocPacer = StreamPacer[StreamEvent] | StreamPacer[RunEvent]
+
+
+@dataclass(frozen=True)
+class ChildRunStream:
+    buffer: StreamBuffer[RunEvent]
+    path: tuple[str, ...]
+    run_id: str
+
+    def project(self, doc: Doc) -> list[ChildEvent]:
+        return [
+            ChildEvent(self.path, self.run_id, event) for event in run_events_of(doc)
+        ]
+
+    async def put_doc(self, doc: Doc) -> None:
+        for event in self.project(doc):
+            await self.buffer.put(event)
+
+    def pacer(
+        self, budget_s: float, on_spent: Callable[[], None]
+    ) -> StreamPacer[RunEvent]:
+        return StreamPacer(self.buffer, self.project, budget_s, on_spent)
+
+
+@dataclass(frozen=True)
+class ChildSink:
+    buffer: StreamBuffer[RunEvent]
+    path: tuple[str, ...] = ()
+
+    def under(self, agent: str) -> "ChildSink":
+        return ChildSink(self.buffer, (*self.path, agent))
+
+    def run_stream(self, run_id: str) -> ChildRunStream:
+        return ChildRunStream(self.buffer, self.path, run_id)
+
+
+DocStream = StreamBuffer[StreamEvent] | StreamBuffer[RunEvent] | ChildRunStream
+
+
+def doc_text(items: Sequence[StreamItem]) -> str:
+    return "".join(item.text for item in items if isinstance(item, TextDelta))
+
+
 def doc_stream_events(delta: str | None, events: Sequence[Event]) -> list[StreamEvent]:
-    stream_events: list[StreamEvent] = []
-    if delta:
-        stream_events.append(TextDelta(delta))
+    text: list[StreamEvent] = [TextDelta(delta)] if delta else []
+    return [*text, *_boundary_events(events)]
+
+
+def doc_run_events(
+    items: Sequence[StreamItem], events: Sequence[Event]
+) -> list[ChildStreamEvent]:
+    return [*items, *_boundary_events(events)]
+
+
+def _boundary_events(events: Sequence[Event]) -> list[Restart | StepEnd]:
+    boundaries: list[Restart | StepEnd] = []
     failed = False
     responded = False
     for event in events:
@@ -173,14 +302,14 @@ def doc_stream_events(delta: str | None, events: Sequence[Event]) -> list[Stream
             failed = True
         elif event_type == MODEL_CALLED and failed:
             attempt = doc_count(event.get("attempt"), "model_called.attempt")
-            stream_events.append(Restart("retry" if attempt > 0 else "fallback"))
+            boundaries.append(Restart("retry" if attempt > 0 else "fallback"))
             failed = False
         elif event_type == MODEL_RESPONDED:
             responded = True
         elif responded and event_type in STEP_END_EVENTS:
-            stream_events.append(StepEnd())
+            boundaries.append(StepEnd())
             responded = False
-    return stream_events
+    return boundaries
 
 
 class SseTooLarge(Exception):

@@ -23,9 +23,11 @@ The agent's `model` decides which provider a run calls. Keys and addresses come 
 
 Claude names also match with a suffix after a hyphen. OpenAI names match exactly or with a `-YYYY-MM-DD` suffix, so `gpt-5.5-pro` is not `gpt-5.5`. Gemini names match exactly. The SDK requests `min(8192, max output)` tokens unless the model's settings say otherwise.
 
-OpenAI models are called through Chat Completions. Tool calling works there only on `gpt-5.5` and `gpt-6-luna`, and the SDK sends `reasoning_effort: "none"` for them. The other OpenAI models in the table need the Responses API for tools: with tools set they fail the start with `StartError`, without tools they work.
+OpenAI models are called through Chat Completions, with one exception: `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra` and `gpt-6.2-sol` use the Responses API when the agent has any tool, including MCP tools, agents as tools, handoffs and memory. A custom OpenAI `base_url` has to serve `/responses` for them. On `gpt-5.5` and `gpt-6-luna` tools work over Chat Completions, and the SDK sends `reasoning_effort: "none"` for them.
 
-Gemini ids are 1 to 64 characters of `a-z 0-9 . -`. `gemini-4-live...` models are for the Live API and raise `StartError`.
+On the Responses API the SDK sends `store: false` and keeps the conversation in its own journal. It journals the reasoning items a model returns and sends them back only to the model that wrote them (see [Model reasoning](journal.md#model-reasoning)). Reasoning counts against the output limit, so when a run stops with `output_truncated`, raise `max_output_tokens` for that model in `models`.
+
+Gemini ids are 1 to 64 characters of `a-z 0-9 . -`. `gemini-4-live...` models raise `StartError`: they are available on the Live API only, which is a realtime audio session, and the SDK calls models one request at a time.
 
 ## Describe other models
 
@@ -99,7 +101,7 @@ Python's `Providers` takes keyword arguments only. Without a provider's configur
 
 A base URL must use `https`. Plain `http` is accepted only for `localhost`, `127.0.0.0/8` and `[::1]`, so a key is never sent in clear text to another host. Anything else, and any URL with credentials, raises `StartError`. Redirects are not followed: a 3xx reply suspends the run with `provider_rejected`.
 
-`timeout_s` (`timeoutS`, default 180) limits one request including reading the body, and a timeout is retried. `connect_timeout_s` (`connectTimeoutS`, default 5) limits opening the connection; raise it on networks where connecting is slow. In TypeScript it is one budget for the DNS lookup, the TCP connection, a proxy tunnel and the TLS handshake. In Python it applies to the TCP connection and to the TLS handshake separately, so opening a connection can take up to twice that. A reply body larger than 16 MiB, or a streamed event larger than 1 MiB, suspends the run with `provider_response_invalid`.
+`timeout_s` (`timeoutS`, default 180) limits one request including reading the body, and a timeout is retried. `connect_timeout_s` (`connectTimeoutS`, default 5) limits opening the connection; raise it on networks where connecting is slow. In TypeScript it is one budget for the DNS lookup, the TCP connection, a proxy tunnel and the TLS handshake. In Python it applies to the TCP connection and to the TLS handshake separately, so opening a connection can take up to twice that. A reply body larger than 16 MiB, or a streamed event larger than 1 MiB, suspends the run with `provider_response_invalid`. TypeScript caps each timeout at 2147483 s (about 24.8 days) and raises `RangeError` above it; Python has no cap.
 
 ## Throughput
 
@@ -109,7 +111,9 @@ The cap belongs to one `Providers` instance, so create one per process and pass 
 
 ## Proxies
 
-TypeScript sends `https` provider calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`. It reads no other proxy variable, and Node's `NODE_USE_ENV_PROXY` is not needed. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings.
+TypeScript sends `https` provider calls through the proxy named by `HTTPS_PROXY` or `https_proxy`, unless the host matches `NO_PROXY` or `no_proxy`. It reads no other proxy variable, and Node's `NODE_USE_ENV_PROXY` is not needed. As in Python, a set lowercase variable wins over its uppercase twin, and an empty one means none: `https_proxy=""` turns the proxy off even when `HTTPS_PROXY` is set. `NO_PROXY` matches exact hosts, IP addresses and ranges, not CIDR blocks, so list loopback as `localhost,127.0.0.1,::1`. Python also reads `ALL_PROXY` and the operating system's proxy settings.
+
+Both SDKs accept only `http://` and `https://` proxies; a proxy without a scheme is an `http` proxy. Any other scheme, such as `socks5://`, fails `Providers` construction with `StartError`, so calls never bypass the proxy you set.
 
 Neither SDK sends a plain `http` call (allowed on loopback only) through a proxy, so a key is never sent to a proxy in clear text.
 

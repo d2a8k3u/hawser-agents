@@ -9,14 +9,16 @@ import { inspect } from "node:util";
 import workerThreads from "node:worker_threads";
 
 import { Agent } from "../src/agent.ts";
-import { JournalIncompatible, JournalKeyMissing, JournalTampered, RunConflict } from "../src/errors.ts";
+import { JournalIncompatible, JournalKeyMissing, JournalSealCap, JournalTampered, RunConflict } from "../src/errors.ts";
 import type { RunResult } from "../src/result.ts";
-import { entryCodec, keyId, openEntry, runKey, sealEntry } from "../src/stores/journal-cipher.ts";
+import { StoreCalls } from "../src/store-calls.ts";
+import { entryCodec, keyId, openEntry, runKey, sealEntry, type EntryAad } from "../src/stores/journal-cipher.ts";
 import { PostgresStore, type PostgresClient, type PostgresPool } from "../src/stores/postgres.ts";
 import type { MigrateOptions, MigrationReport } from "../src/stores/schema-version.ts";
 import { SqliteStore } from "../src/stores/sqlite.ts";
 import { openJournalDatabase } from "../src/stores/sqlite-journal.ts";
-import { DEFAULT_TENANT, type Journal, type RunCatalog, type Store, type StoreOptions } from "../src/stores/store.ts";
+import { DEFAULT_TENANT, type Journal, type Parent, type RunCatalog } from "../src/stores/store.ts";
+import type { Store, StoreOptions } from "../src/stores/store.ts";
 import { tool } from "../src/tool.ts";
 import { FirstAppendAckDroppedStore } from "./ack-dropped-store.ts";
 import { entryTypes, fake, openaiAt } from "./agent-helpers.ts";
@@ -24,6 +26,8 @@ import { postgresStore, sqliteStore } from "./durable-stores.ts";
 import { SCRIPT_USAGE, type Script } from "./fake-provider.ts";
 import { needsPostgres } from "./pg.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
+
+type VectorParent = { readonly run_id: string; readonly effect: number } | null;
 
 type SealCase = {
   readonly name: string;
@@ -36,6 +40,9 @@ type SealCase = {
   readonly kid: string;
   readonly run_key: string;
   readonly text: string;
+  readonly envelope?: string;
+  readonly final?: boolean;
+  readonly binding?: { readonly journal_version: number; readonly parent: VectorParent };
 };
 
 type OpenExpectation = { readonly entries: readonly string[] } | { readonly error: string; readonly seq: number };
@@ -48,6 +55,9 @@ type OpenCase = {
   readonly run_id: string;
   readonly rows: readonly string[];
   readonly expect: OpenExpectation;
+  readonly closed?: boolean;
+  readonly journal_version?: number;
+  readonly parent?: VectorParent;
 };
 
 type Vectors = {
@@ -67,6 +77,7 @@ type Backend = {
   storedTexts(): Promise<string[]>;
   storedEntries(runId: string): Promise<string[]>;
   setEntry(runId: string, seq: number, text: string): Promise<void>;
+  execute(statement: string): Promise<void>;
   runRow(runId: string): Promise<RunRow>;
 };
 
@@ -84,6 +95,14 @@ type Tamper = {
   readonly name: string;
   readonly loaded: string;
   readonly tamper: (backend: Backend) => Promise<void>;
+};
+
+type RunRowEdit = {
+  readonly name: string;
+  readonly parent: Parent | undefined;
+  readonly closes: boolean;
+  readonly statements: readonly string[];
+  readonly tamperedSeq: number;
 };
 
 type Operation = (agent: Agent, runId: string, callId: string) => Promise<RunResult>;
@@ -111,7 +130,8 @@ const WITH_K2: StoreOptions = { encryption: { keys: [K2] } };
 const ROTATED: StoreOptions = { encryption: { keys: [K2, K1] } };
 const K1_WITH_PLAINTEXT: StoreOptions = { encryption: { keys: [K1], allowPlaintextRows: true } };
 const NO_KEY: StoreOptions = {};
-const SEALED_PREFIX = "hae1:";
+const ENVELOPE_V1 = "hae1";
+const SEALED_PREFIX = "hae2:";
 const MARK = "MARK-";
 const INSTRUCTIONS = `${MARK}instructions`;
 const INPUT = `${MARK}input`;
@@ -122,8 +142,18 @@ const MODEL = "gpt-5.5";
 const JOURNAL_VERSION = 1;
 const ENTRIES = ['{"type":"first"}', '{"type":"second"}', '{"type":"third"}'];
 const APPENDED = '{"type":"appended"}';
+const CLOSING = '{"type":"closing"}';
 const RUN_A = "run-a";
 const RUN_B = "run-b";
+const PARENT: Parent = { runId: "parent-run", effect: 4 };
+const UPDATE_RUN = "UPDATE hawser_agents_runs SET";
+const OF_RUN_A = `WHERE run_id = '${RUN_A}'`;
+const REOPEN_RUN_A = `${UPDATE_RUN} closed = false, closed_at = NULL ${OF_RUN_A}`;
+const EFFECT_PAST_SAFE_INTEGERS = "9007199254740993";
+const RUN_ROW_UNREADABLE = "has a run row parent or journal version that cannot be authenticated";
+const SEAL_CAP = 2 ** 30;
+const RUN_A_PAST_SEAL_CAP = `run ${RUN_A} entry ${SEAL_CAP} is past the seal cap of ${SEAL_CAP} entries per run key; start a new run`;
+const NONCE_BYTES = 12;
 const PURGE_EVERYTHING_CLOSED_MS = 60_000;
 const INSPECT_ALL = { showHidden: true, depth: Infinity } as const;
 const RETRIED_ENTRY_TYPES = [
@@ -169,6 +199,25 @@ function vectorKey(name: string): Uint8Array {
   return new Uint8Array(Buffer.from(VECTORS.keys[name], "hex"));
 }
 
+function vectorParent(parent: VectorParent | undefined): Parent | undefined {
+  return parent === undefined || parent === null ? undefined : { runId: parent.run_id, effect: parent.effect };
+}
+
+function vectorAad(vector: SealCase): EntryAad {
+  return {
+    envelope: vector.envelope ?? ENVELOPE_V1,
+    kid: vector.kid,
+    tenant: vector.tenant,
+    runId: vector.run_id,
+    seq: vector.seq,
+    final: vector.final ?? false,
+    binding:
+      vector.binding === undefined
+        ? undefined
+        : { journalVersion: vector.binding.journal_version, parent: vectorParent(vector.binding.parent) },
+  };
+}
+
 function runRowOf(row: Readonly<Record<string, unknown>> | undefined): RunRow {
   assert.ok(row !== undefined);
   return { nextSeq: Number(row["next_seq"]), epoch: Number(row["epoch"]), entryCount: Number(row["entry_count"]) };
@@ -209,6 +258,9 @@ async function sqliteBackend(t: TestContext, options: StoreOptions): Promise<Bac
     setEntry: async (runId, seq, text) => {
       inspected((database) => database.prepare(SQLITE_STATEMENTS.setEntry).run(text, DEFAULT_TENANT, runId, seq));
     },
+    execute: async (statement) => {
+      inspected((database) => database.exec(statement));
+    },
     runRow: async (runId) =>
       runRowOf(inspected((database) => database.prepare(SQLITE_STATEMENTS.run).get(DEFAULT_TENANT, runId))),
   };
@@ -225,6 +277,9 @@ async function postgresBackend(t: TestContext, options: StoreOptions): Promise<B
       (await pool.query(POSTGRES_STATEMENTS.entries, [DEFAULT_TENANT, runId])).rows.map((row) => String(row.entry)),
     setEntry: async (runId, seq, text) => {
       await pool.query(POSTGRES_STATEMENTS.setEntry, [text, DEFAULT_TENANT, runId, seq]);
+    },
+    execute: async (statement) => {
+      await pool.query(statement);
     },
     runRow: async (runId) => runRowOf((await pool.query(POSTGRES_STATEMENTS.run, [DEFAULT_TENANT, runId])).rows.at(0)),
   };
@@ -268,6 +323,18 @@ async function suspendedRun(t: TestContext, store: Store, runId: string): Promis
 
 async function createRun(store: Store, runId: string): Promise<number> {
   return store.create(DEFAULT_TENANT, runId, ENTRIES, JOURNAL_VERSION, false, undefined);
+}
+
+function hae1Rows(runId: string, entries: readonly string[]): string[] {
+  const key = runKey(createSecretKey(K1), DEFAULT_TENANT, runId);
+  return entries.map((entry, seq) =>
+    sealEntry(
+      key,
+      { envelope: ENVELOPE_V1, kid: KID_1, tenant: DEFAULT_TENANT, runId, seq, final: false, binding: undefined },
+      Buffer.alloc(NONCE_BYTES, seq),
+      entry,
+    ),
+  );
 }
 
 function withMiddleCharChanged(text: string): string {
@@ -335,6 +402,62 @@ const TAMPERS: readonly Tamper[] = [
   },
 ];
 
+const RUN_ROW_EDITS: readonly RunRowEdit[] = [
+  {
+    name: "parent run id changed",
+    parent: PARENT,
+    closes: false,
+    statements: [`${UPDATE_RUN} parent_run_id = 'other-run' ${OF_RUN_A}`],
+    tamperedSeq: 0,
+  },
+  {
+    name: "parent effect changed",
+    parent: PARENT,
+    closes: false,
+    statements: [`${UPDATE_RUN} parent_effect = 5 ${OF_RUN_A}`],
+    tamperedSeq: 0,
+  },
+  {
+    name: "parent added to a root",
+    parent: undefined,
+    closes: false,
+    statements: [`${UPDATE_RUN} parent_run_id = 'parent-run', parent_effect = 4 ${OF_RUN_A}`],
+    tamperedSeq: 0,
+  },
+  {
+    name: "parent removed",
+    parent: PARENT,
+    closes: false,
+    statements: [`${UPDATE_RUN} parent_run_id = NULL, parent_effect = NULL ${OF_RUN_A}`],
+    tamperedSeq: 0,
+  },
+  {
+    name: "journal version changed",
+    parent: PARENT,
+    closes: false,
+    statements: [`${UPDATE_RUN} journal_version = 3 ${OF_RUN_A}`],
+    tamperedSeq: 0,
+  },
+  {
+    name: "open run closed",
+    parent: PARENT,
+    closes: false,
+    statements: [`${UPDATE_RUN} closed = true, closed_at = created_at ${OF_RUN_A}`],
+    tamperedSeq: 2,
+  },
+  {
+    name: "close entry deleted",
+    parent: PARENT,
+    closes: true,
+    statements: [
+      `DELETE FROM hawser_agents_entries ${OF_RUN_A} AND seq = 2`,
+      `${UPDATE_RUN} next_seq = 2 ${OF_RUN_A}`,
+    ],
+    tamperedSeq: 1,
+  },
+  { name: "closed run reopened", parent: PARENT, closes: true, statements: [REOPEN_RUN_A], tamperedSeq: 2 },
+];
+
 const OPERATIONS: Readonly<Record<string, Operation>> = {
   resume: (agent, runId) => agent.resume(runId),
   approve: (agent, runId, callId) => agent.approve(runId, callId),
@@ -377,12 +500,8 @@ test("vectors: seal cases reproduce Python text", () => {
 
     assert.equal(keyId(secret), vector.kid, vector.name);
     assert.equal(key.export().toString("hex"), vector.run_key, vector.name);
-    assert.equal(
-      sealEntry(key, vector.kid, vector.tenant, vector.run_id, vector.seq, nonce, vector.entry),
-      vector.text,
-      vector.name,
-    );
-    assert.equal(openEntry(key, vector.kid, vector.tenant, vector.run_id, vector.seq, vector.text), vector.entry);
+    assert.equal(sealEntry(key, vectorAad(vector), nonce, vector.entry), vector.text, vector.name);
+    assert.equal(openEntry(key, vectorAad(vector), vector.text), vector.entry, vector.name);
   }
 });
 
@@ -396,9 +515,9 @@ test("vectors: open cases match Python verdicts", () => {
     const journal: Journal = {
       entries: vector.rows,
       epoch: 1,
-      journalVersion: JOURNAL_VERSION,
-      closed: false,
-      parent: undefined,
+      journalVersion: vector.journal_version ?? JOURNAL_VERSION,
+      closed: vector.closed ?? false,
+      parent: vectorParent(vector.parent),
     };
     const open = () => codec.open(vector.tenant, vector.run_id, journal);
     const expected = vector.expect;
@@ -406,12 +525,16 @@ test("vectors: open cases match Python verdicts", () => {
     if ("entries" in expected) {
       assert.deepEqual(open().entries, expected.entries, vector.name);
     } else {
-      assert.throws(open, (error: unknown) => {
-        assert.ok(error instanceof Error, vector.name);
-        assert.equal(Object.getPrototypeOf(error), JOURNAL_ERRORS[expected.error].prototype, vector.name);
-        assert.match(error.message, new RegExp(`entry ${expected.seq} `), vector.name);
-        return true;
-      });
+      assert.throws(
+        open,
+        (error: unknown) => {
+          assert.ok(error instanceof Error, vector.name);
+          assert.equal(Object.getPrototypeOf(error), JOURNAL_ERRORS[expected.error].prototype, vector.name);
+          assert.match(error.message, new RegExp(`entry ${expected.seq} `), vector.name);
+          return true;
+        },
+        vector.name,
+      );
     }
   }
 });
@@ -451,6 +574,73 @@ for (const fixture of BACKENDS) {
       await assert.rejects(backend.store.load(DEFAULT_TENANT, loaded), { name: "JournalTampered" });
     });
   }
+
+  for (const edit of RUN_ROW_EDITS) {
+    test(`edited run row is tampered: ${edit.name} (${fixture.name})`, fixture.options, async (t) => {
+      const backend = await fixture.open(t, WITH_K1);
+      await backend.store.create(DEFAULT_TENANT, RUN_A, ENTRIES, JOURNAL_VERSION, edit.closes, edit.parent);
+
+      for (const statement of edit.statements) {
+        await backend.execute(statement);
+      }
+
+      await assert.rejects(backend.store.load(DEFAULT_TENANT, RUN_A), {
+        name: "JournalTampered",
+        message: `run ${RUN_A} entry ${edit.tamperedSeq} failed authentication`,
+      });
+    });
+  }
+
+  test(`entry after final is tampered (${fixture.name})`, fixture.options, async (t) => {
+    const backend = await fixture.open(t, WITH_K1);
+    const epoch = await backend.store.create(DEFAULT_TENANT, RUN_A, ENTRIES, JOURNAL_VERSION, true, undefined);
+
+    await backend.execute(REOPEN_RUN_A);
+    await backend.store.append(DEFAULT_TENANT, RUN_A, epoch, ENTRIES.length, [APPENDED], false);
+
+    await assert.rejects(backend.store.load(DEFAULT_TENANT, RUN_A), {
+      name: "JournalTampered",
+      message: `run ${RUN_A} entry ${ENTRIES.length - 1} failed authentication`,
+    });
+  });
+
+  test(`hae1 run resumes with hae2 appends (${fixture.name})`, fixture.options, async (t) => {
+    const backend = await fixture.open(t, WITH_K1);
+    await createRun(backend.store, RUN_A);
+    for (const [seq, text] of hae1Rows(RUN_A, ENTRIES).entries()) {
+      await backend.setEntry(RUN_A, seq, text);
+    }
+
+    const resumed = await backend.store.load(DEFAULT_TENANT, RUN_A);
+    assert.ok(resumed !== undefined);
+    const epoch = await backend.store.claim(DEFAULT_TENANT, RUN_A, resumed.epoch, resumed.entries.length);
+    await backend.store.append(DEFAULT_TENANT, RUN_A, epoch, ENTRIES.length, [APPENDED], false);
+    await backend.store.append(DEFAULT_TENANT, RUN_A, epoch, ENTRIES.length + 1, [CLOSING], true);
+    const closed = await backend.store.load(DEFAULT_TENANT, RUN_A);
+
+    assert.deepEqual(resumed.entries, ENTRIES);
+    assert.deepEqual(closed?.entries, [...ENTRIES, APPENDED, CLOSING]);
+    assert.equal(closed?.closed, true);
+    assert.deepEqual(
+      (await backend.storedEntries(RUN_A)).map((row) => row.slice(0, SEALED_PREFIX.length)),
+      ["hae1:", "hae1:", "hae1:", SEALED_PREFIX, SEALED_PREFIX],
+    );
+  });
+
+  test(`append at seal cap writes nothing (${fixture.name})`, fixture.options, async (t) => {
+    const backend = await fixture.open(t, WITH_K1);
+    const epoch = await createRun(backend.store, RUN_A);
+    const appendAt = async (seq: number): Promise<void> => {
+      await backend.execute(`${UPDATE_RUN} next_seq = ${seq} ${OF_RUN_A}`);
+      await backend.store.append(DEFAULT_TENANT, RUN_A, epoch, seq, [APPENDED], false);
+    };
+
+    await assert.rejects(appendAt(SEAL_CAP), { name: "JournalSealCap", message: RUN_A_PAST_SEAL_CAP });
+    assert.deepEqual(await backend.runRow(RUN_A), { nextSeq: SEAL_CAP, epoch, entryCount: ENTRIES.length });
+
+    await appendAt(SEAL_CAP - 1);
+    assert.deepEqual(await backend.runRow(RUN_A), { nextSeq: SEAL_CAP, epoch, entryCount: ENTRIES.length + 1 });
+  });
 
   for (const [operation, act] of Object.entries(OPERATIONS)) {
     test(`wrong ring raises before any write: ${operation} (${fixture.name})`, fixture.options, async (t) => {
@@ -557,7 +747,7 @@ for (const fixture of BACKENDS) {
   test(`no key material in stores or errors (${fixture.name})`, fixture.options, async (t) => {
     const workerTraffic = watchedWorkerTraffic(t);
     const backend = await fixture.open(t, WITH_K1);
-    await createRun(backend.store, RUN_A);
+    const epoch = await createRun(backend.store, RUN_A);
     const [, second] = await backend.storedEntries(RUN_A);
     await backend.setEntry(RUN_A, 1, withMiddleCharChanged(second));
 
@@ -566,11 +756,20 @@ for (const fixture of BACKENDS) {
       tampered = error;
       return error instanceof JournalTampered;
     });
+    let pastSealCap: unknown;
+    await assert.rejects(
+      backend.store.append(DEFAULT_TENANT, RUN_A, epoch, SEAL_CAP, [APPENDED], false),
+      (error: unknown) => {
+        pastSealCap = error;
+        return error instanceof JournalSealCap;
+      },
+    );
 
     const runKeyBytes = new Uint8Array(runKey(createSecretKey(K1), DEFAULT_TENANT, RUN_A).export());
     const secrets = [K1, runKeyBytes];
     assert.equal(exposes(inspect(backend.store, INSPECT_ALL), secrets), false);
     assert.equal(exposes(inspect(tampered, INSPECT_ALL), secrets), false);
+    assert.equal(exposes(inspect(pastSealCap, INSPECT_ALL), secrets), false);
     if (backend.kind === "sqlite") {
       const traffic = workerTraffic();
       assert.ok(traffic.workerData.length > 0 && traffic.requests.length > 0);
@@ -634,6 +833,67 @@ test("window rejects plaintext after sealed row (sqlite)", async (t) => {
     rejectedWith("JournalTampered", 1),
   );
 });
+
+test("seal cap is not retried", async (t) => {
+  const backend = await SQLITE.open(t, WITH_K1);
+  const epoch = await createRun(backend.store, RUN_A);
+  const appends = t.mock.method(backend.store, "append").mock;
+
+  await assert.rejects(
+    new StoreCalls(backend.store).append(DEFAULT_TENANT, RUN_A, epoch, SEAL_CAP, [APPENDED], false),
+    { name: "JournalSealCap", message: RUN_A_PAST_SEAL_CAP },
+  );
+
+  assert.equal(appends.callCount(), 1);
+});
+
+test("postgres row effect above 2^53 is tampered", needsPostgres, async (t) => {
+  const backend = await POSTGRES.open(t, WITH_K1);
+  await backend.store.create(DEFAULT_TENANT, RUN_A, ENTRIES, JOURNAL_VERSION, false, PARENT);
+
+  await backend.execute(`${UPDATE_RUN} parent_effect = ${EFFECT_PAST_SAFE_INTEGERS} ${OF_RUN_A}`);
+
+  await assert.rejects(backend.store.load(DEFAULT_TENANT, RUN_A), {
+    name: "JournalTampered",
+    message: `run ${RUN_A} entry 0 ${RUN_ROW_UNREADABLE}`,
+  });
+});
+
+const SQLITE_BOUND_VALUE_EDITS: Readonly<Record<string, string>> = {
+  "journal version as text": "journal_version = 'two'",
+  "journal version as real": "journal_version = 2.5",
+  "journal version as blob": "journal_version = x'02'",
+  "parent effect as text": "parent_effect = 'four'",
+  "parent effect as real": "parent_effect = 4.5",
+  "parent effect as blob": "parent_effect = x'05'",
+};
+
+for (const [name, assignment] of Object.entries(SQLITE_BOUND_VALUE_EDITS)) {
+  test(`sqlite bound value of another type is tampered: ${name}`, async (t) => {
+    const backend = await SQLITE.open(t, WITH_K1);
+    await backend.store.create(DEFAULT_TENANT, RUN_A, ENTRIES, JOURNAL_VERSION, false, PARENT);
+
+    await backend.execute(`${UPDATE_RUN} ${assignment} ${OF_RUN_A}`);
+
+    await assert.rejects(backend.store.load(DEFAULT_TENANT, RUN_A), rejectedWith("JournalTampered", 0));
+  });
+}
+
+const SQLITE_NON_TEXT_EDITS: Readonly<Record<string, string>> = {
+  "parent run id as blob": `${UPDATE_RUN} parent_run_id = x'00' ${OF_RUN_A}`,
+  "entry as blob": `UPDATE hawser_agents_entries SET entry = x'00' ${OF_RUN_A} AND seq = 1`,
+};
+
+for (const [name, statement] of Object.entries(SQLITE_NON_TEXT_EDITS)) {
+  test(`sqlite non-text value is a journal error: ${name}`, async (t) => {
+    const backend = await SQLITE.open(t, WITH_K1);
+    await backend.store.create(DEFAULT_TENANT, RUN_A, ENTRIES, JOURNAL_VERSION, false, PARENT);
+
+    await backend.execute(statement);
+
+    await assert.rejects(backend.store.load(DEFAULT_TENANT, RUN_A), { name: "JournalError" });
+  });
+}
 
 test("key adds no query (postgres)", needsPostgres, async (t) => {
   const { pool } = await postgresStore(t);

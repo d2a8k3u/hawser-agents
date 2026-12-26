@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "hawser-agents"
-version = "0.1.2"
+version = "1.0.0"
 description = "Run agents against OpenAI, Anthropic, Gemini or a local model and resume them after a crash, a restart or an approval."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,7 +13,7 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 authors = [{ name = "David Kulhánek" }]
 keywords = ["agents", "llm", "openai", "anthropic", "gemini", "durable-execution"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
@@ -50,6 +50,9 @@ dev = [
     "asyncpg==0.32.0",
     "cryptography==51.0.1",
 ]
+
+[tool.uv]
+required-version = ">=0.12.22"
 
 [tool.maturin]
 manifest-path = "../../crates/hawser-agents-py/Cargo.toml"

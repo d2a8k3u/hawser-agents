@@ -42,7 +42,6 @@ from hawser_agents.stream import (
     SseFramer,
     SseTooLarge,
     StreamBuffer,
-    StreamPacer,
     doc_stream_events,
     stream_batches,
 )
@@ -266,8 +265,16 @@ def test_stream_batches_bound_count_and_bytes() -> None:
             ],
             [StepEnd()],
         ),
+        (
+            [
+                {"type": "model_responded", "seq": 3},
+                {"type": "child_started", "seq": 4},
+                {"type": "child_started", "seq": 5},
+            ],
+            [StepEnd()],
+        ),
     ],
-    ids=["fallback", "final_reply", "rejected_tool_calls"],
+    ids=["fallback", "final_reply", "rejected_tool_calls", "agent_tool_or_handoff"],
 )
 def test_doc_stream_events(
     events: list[dict[str, object]], stream_events: list[StreamEvent]
@@ -528,7 +535,7 @@ def test_pacer_with_room_spends_no_budget() -> None:
 
     async def emit_into_room() -> list[StreamEvent | None]:
         buffer = StreamBuffer(2)
-        pacer = StreamPacer(buffer, budget_s=0.0, on_spent=lambda: spent.append(True))
+        pacer = buffer.pacer(budget_s=0.0, on_spent=lambda: spent.append(True))
         async with asyncio.timeout(READ_LEFT_S) as scope:
             pause = ReadPause(scope)
             await pacer.emit(TextDelta("a"), pause)
@@ -546,8 +553,8 @@ def test_pacer_pause_holds_provider_deadline() -> None:
     async def emit_into_full_buffer() -> tuple[bool, float, list[StreamEvent | None]]:
         buffer = StreamBuffer(1)
         buffer.put_now(TextDelta("unread"))
-        pacer = StreamPacer(
-            buffer, budget_s=PACER_BUDGET_S, on_spent=lambda: spent.append(True)
+        pacer = buffer.pacer(
+            budget_s=PACER_BUDGET_S, on_spent=lambda: spent.append(True)
         )
 
         async def take_late() -> StreamEvent | None:

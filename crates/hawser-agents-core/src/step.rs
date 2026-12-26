@@ -1,4 +1,5 @@
 use crate::canonical::Canonical;
+use crate::codec::stream::StreamItem;
 use crate::journal::{Decision, Decisions, Entry};
 
 pub(crate) const CHILD_RUN: &str = "child_run";
@@ -7,7 +8,7 @@ pub struct Step {
     pub entries: Vec<Canonical>,
     pub events: Vec<Canonical>,
     pub effects: Vec<u64>,
-    pub delta: Option<String>,
+    pub stream: Vec<StreamItem>,
 }
 
 pub(crate) struct StepBuilder<'r> {
@@ -34,7 +35,7 @@ impl<'r> StepBuilder<'r> {
                 entries: Vec::new(),
                 events: Vec::new(),
                 effects: Vec::new(),
-                delta: None,
+                stream: Vec::new(),
             },
         }
     }
@@ -76,6 +77,7 @@ impl<'r> StepBuilder<'r> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolEffect {
     ToolCall,
+    Interrupted,
     ApprovalRequest,
     ChildRun,
 }
@@ -84,6 +86,7 @@ impl ToolEffect {
     pub(crate) fn wire_name(self) -> &'static str {
         match self {
             ToolEffect::ToolCall => "tool_call",
+            ToolEffect::Interrupted => "tool_interrupted",
             ToolEffect::ApprovalRequest => "approval_request",
             ToolEffect::ChildRun => CHILD_RUN,
         }

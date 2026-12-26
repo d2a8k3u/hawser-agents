@@ -17,7 +17,7 @@ use crate::protocol::{
     unexpected,
 };
 use crate::redact::{Pointer, Secrets, array_index};
-use crate::run::{Origin, Status};
+use crate::run::{Origin, Status, interrupted_result};
 use crate::runtime::{Budgets, PAYLOAD_DEPTH_MAX, check_depth, parse_input_budgets};
 use crate::schema::{Schema, check_args, check_schema};
 use crate::step::{CHILD_RUN, Step, StepBuilder, ToolEffect, effect_key};
@@ -690,6 +690,17 @@ impl WorkflowRun {
         }
     }
 
+    pub(crate) fn interrupt_journaled_calls(&mut self, journal_len: u64) {
+        for (_, flight) in self.live.flights.range_mut(..journal_len) {
+            if let Work::Tool { tool, awaits, .. } = &mut flight.work
+                && *awaits == ToolEffect::ToolCall
+                && self.plan.tools[tool.as_str()].spec.at_most_once
+            {
+                *awaits = ToolEffect::Interrupted;
+            }
+        }
+    }
+
     pub(crate) fn effect_json(&self, seq: u64) -> Canonical {
         if let Some(flight) = self.live.flights.get(&seq) {
             return self.flight_json(flight, seq);
@@ -716,7 +727,9 @@ impl WorkflowRun {
                     ToolEffect::ToolCall => {
                         self.plan.tools[tool.as_str()].check.mcp_json(arguments)
                     }
-                    ToolEffect::ApprovalRequest | ToolEffect::ChildRun => None,
+                    ToolEffect::Interrupted
+                    | ToolEffect::ApprovalRequest
+                    | ToolEffect::ChildRun => None,
                 };
                 canonical::sparse_object(&[
                     ("arguments", Some(arguments.as_str())),
@@ -770,6 +783,10 @@ impl WorkflowRun {
                     check_depth(output.depth(), &Path::Root.key("output"))?;
                 }
                 Ok(WorkflowInput::ToolResult(result))
+            }
+            Input::ToolInterrupted(effect) => {
+                self.expect_tool_flight(effect, ToolEffect::Interrupted)?;
+                Ok(WorkflowInput::ToolResult(interrupted_result(effect)))
             }
             Input::RedactionFailed(failed) => {
                 self.expect_tool_flight(failed.effect, ToolEffect::ToolCall)?;
@@ -1020,10 +1037,12 @@ impl WorkflowRun {
                             call_id: &call_id,
                             tool,
                         },
-                        ToolEffect::ToolCall | ToolEffect::ChildRun => Entry::ToolCalled {
-                            call_id: &call_id,
-                            tool,
-                        },
+                        ToolEffect::ToolCall | ToolEffect::Interrupted | ToolEffect::ChildRun => {
+                            Entry::ToolCalled {
+                                call_id: &call_id,
+                                tool,
+                            }
+                        }
                     })
                 }
                 Work::Agent { agent, .. } => {
@@ -1148,7 +1167,9 @@ impl Flight {
 
     fn runs(&self) -> bool {
         match self.work {
-            Work::Tool { awaits, .. } => awaits == ToolEffect::ToolCall,
+            Work::Tool { awaits, .. } => {
+                matches!(awaits, ToolEffect::ToolCall | ToolEffect::Interrupted)
+            }
             Work::Agent { suspended, .. } => !suspended,
         }
     }

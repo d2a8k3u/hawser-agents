@@ -196,22 +196,122 @@ fn reasoning_effort_only_with_tools() {
     );
 }
 
+const RESPONSES_TOOLS_MODELS: [&str; 6] = [
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.2-sol-2026-11-13",
+];
+
+fn model_call_path(doc: &Value) -> String {
+    let reply = handle(doc);
+    let effects = reply["ok"]["effects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("start rejected: {reply}"));
+    let [effect] = effects.as_slice() else {
+        panic!("expected one effect, got {reply}");
+    };
+    assert_eq!(effect["type"], "model_call");
+    effect["http"]["path"].as_str().unwrap().to_owned()
+}
+
 #[test]
-fn responses_only_model_with_tools_rejected() {
-    let message = invalid_input_message(&start("gpt-6-astra", vec![lookup_tool()], json!({})));
-    assert_eq!(
-        message,
-        "agent.model: model requires the Responses API for tool calls"
-    );
-    assert_eq!(chain(&start("gpt-6-astra", vec![], json!({}))).len(), 1);
-    assert_rejected_at(
-        &start(
-            "gpt-5.5",
-            vec![lookup_tool()],
-            json!({"fallback": ["gpt-6.1-sol"]}),
+fn responses_rows_with_tools_route_to_responses() {
+    for model in RESPONSES_TOOLS_MODELS {
+        let doc = start(model, vec![lookup_tool()], json!({}));
+        let [head] = chain(&doc).try_into().unwrap();
+
+        assert_eq!(head["api"], "responses", "{model}");
+        assert_eq!(head.get("reasoning_effort"), None, "{model}");
+        assert_eq!(model_call_path(&doc), "/responses", "{model}");
+    }
+}
+
+#[test]
+fn responses_rows_without_tools_stay_on_chat() {
+    for model in RESPONSES_TOOLS_MODELS {
+        let doc = start(model, vec![], json!({}));
+        let [head] = chain(&doc).try_into().unwrap();
+
+        assert_eq!(head.get("api"), None, "{model}");
+        assert_eq!(model_call_path(&doc), "/chat/completions", "{model}");
+    }
+}
+
+#[test]
+fn chat_effort_rows_unchanged() {
+    for model in ["gpt-5.5", "gpt-6-luna"] {
+        let [head] = chain(&start(model, vec![lookup_tool()], json!({})))
+            .try_into()
+            .unwrap();
+
+        assert_eq!(head["reasoning_effort"], "none", "{model}");
+        assert_eq!(head.get("api"), None, "{model}");
+    }
+}
+
+fn resolved_head(head: Value) -> Value {
+    json!({
+        "budgets": {"model_calls": 50, "steps": 25, "tool_calls_per_tool": 20},
+        "chain": [head],
+        "retry": {"base_ms": 500, "cap_ms": 30000, "max_retries": 3},
+        "trim_margin_pct": 15,
+    })
+}
+
+#[test]
+fn chain_api_parse_rejects() {
+    let sol = |extra: Value| {
+        let mut head = json!({"context_window": 1050000, "max_output_tokens": 8192, "model": "gpt-6.2-sol", "provider": "openai"});
+        head.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        start("gpt-6.2-sol", vec![lookup_tool()], resolved_head(head))
+    };
+    let anthropic_responses = start(
+        "claude-haiku-4-5",
+        vec![lookup_tool()],
+        resolved_head(
+            json!({"api": "responses", "context_window": 200000, "max_output_tokens": 8192, "model": "claude-haiku-4-5", "provider": "anthropic"}),
         ),
-        "agent.runtime.fallback[0]",
     );
+
+    let cases = [
+        (
+            sol(json!({"api": "chat"})),
+            "agent.runtime.chain[0].api: must be responses",
+        ),
+        (
+            anthropic_responses,
+            "agent.runtime.chain[0].api: needs provider openai",
+        ),
+        (
+            sol(json!({"api": "responses", "reasoning_effort": "none"})),
+            "agent.runtime.chain[0].reasoning_effort: is not used with api responses",
+        ),
+    ];
+    for (doc, message) in cases {
+        assert_eq!(invalid_input_message(&doc), message, "{doc}");
+    }
+}
+
+#[test]
+fn resolved_responses_entry_round_trips() {
+    let first = start(
+        "gpt-6.2-sol",
+        vec![lookup_tool()],
+        json!({"fallback": ["gpt-6.1-terra"]}),
+    );
+    let resolved = resolved_runtime(&first);
+    assert_eq!(resolved["chain"][1]["api"], "responses");
+
+    let second = start("gpt-6.2-sol", vec![lookup_tool()], resolved);
+    assert_eq!(run_started(&second), run_started(&first));
+
+    let resume = json!({"type": "resume", "journal": entries(&first)});
+    assert!(handle(&resume).get("ok").is_some(), "{}", handle(&resume));
 }
 
 #[test]
@@ -482,7 +582,7 @@ fn routing_table() {
                 vec![],
                 with_window("gemini-4-live-x"),
             )),
-            "agent.model: model is available on the Live API only",
+            "agent.model: model is available on the Live API only, a realtime audio session; the SDK calls models one request at a time",
         ),
         (
             version_1(start("gemini:Bad_Id", vec![], with_window("gemini:Bad_Id"))),

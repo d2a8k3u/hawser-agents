@@ -28,8 +28,14 @@ pub const TREE_HISTORY_REQUEST_P99_MS: &str = "tree_history_request_p99_ms";
 pub const TREE_STEP_P99_US: &str = "tree_step_p99_us";
 pub const WORKFLOW_STEP_P99_US: &str = "workflow_step_p99_us";
 pub const REDACT_LARGE_PAYLOAD_P99_US: &str = "redact_64kib_p99_us";
+pub const REDACT_HEX_PAYLOAD_P99_US: &str = "redact_64kib_hex_p99_us";
 pub const LARGE_REDACTION_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const YAML_BOMB_PARSE_P99_MS: &str = "yaml_bomb_parse_p99_ms";
+pub const OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS: &str = "openai_responses_history_request_p99_ms";
+pub const STREAM_BATCH_64KIB_P99_US: &str = "stream_batch_64kib_p99_us";
+pub const STREAM_BATCH_1EVENT_P99_US: &str = "stream_batch_1event_p99_us";
+pub const STREAM_BATCH_BYTES: usize = 64 * 1024;
+pub const STREAM_BATCH_FIXTURE: &str = "stream-batch-responses.json";
 pub const GOVERNED_START_FIXTURE: &str = "governed-start.json";
 pub const GOVERNED_MODEL_RESULT_FIXTURE: &str = "governed-model-result.json";
 pub const GOVERNED_TOOL_RESULT_FIXTURE: &str = "governed-tool-result.json";
@@ -48,6 +54,11 @@ const REDACTION_SECRET_COUNT: usize = 100;
 const REDACTION_SECRET_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 const REDACTION_LCG_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
 const REDACTION_LCG_INCREMENT: u64 = 1_442_695_040_888_963_407;
+const REDACTION_LCG_LOW_BITS: u32 = 33;
+const RANDOM_SECRET_BYTES: usize = 32;
+const RANDOM_SECRET_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const HEX_DIGITS: &[u8] = b"0123456789abcdef";
 const REDACTION_FILLER: &str =
     "The quarterly report lists revenue, costs and risks for each desk. ";
 const YAML_LAUGH_LEVELS: usize = 9;
@@ -68,6 +79,7 @@ struct Budgets {
     workflow_step: Duration,
     redact_large_payload: Duration,
     yaml_bomb_parse: Duration,
+    stream_batch: Duration,
 }
 
 impl Budgets {
@@ -88,6 +100,7 @@ impl Budgets {
             workflow_step: Duration::from_micros(budget("workflow_step_us")),
             redact_large_payload: Duration::from_micros(budget("redact_64kib_us")),
             yaml_bomb_parse: Duration::from_millis(budget("yaml_bomb_parse_ms")),
+            stream_batch: Duration::from_micros(budget("stream_batch_64kib_us")),
         }
     }
 }
@@ -97,6 +110,25 @@ const FIRST_MODEL_CALL_EFFECT: u64 = 1;
 const OPENAI_BENCH_MODEL: &str = "gpt-5.5";
 const ANTHROPIC_BENCH_MODEL: &str = "claude-sonnet-4-5";
 const ANTHROPIC_BENCH_CONTEXT_WINDOW: u64 = 1_000_000;
+const RESPONSES_BENCH_MODEL: &str = "gpt-6.2-sol";
+const BENCH_CREATED_AT_S: u64 = 1_765_362_000;
+const RESPONSES_REASONING_BYTES: usize = 4_096;
+const RESPONSES_REASONING_PREFIX: &str = "gAAAAAB";
+const RESPONSES_REASONING_FILLER: &str = "benchReasoningCiphertext0123456789";
+const RESPONSES_REASONING_TOKENS: u64 = 512;
+const STREAM_RUN_ID: &str = "stream-batch";
+const STREAM_BATCH_EVENTS: usize = 256;
+const STREAM_CALLS: usize = 4;
+const STREAM_MESSAGE_ID: &str = "msg_bench_stream";
+const STREAM_TEXT_SECRET: &str = "bench-canary-stream-text-7d41c9e2";
+const STREAM_CALL_SECRET: &str = "bench-canary-stream-call-7d41c9e2";
+const STREAM_SECRET_CALL: usize = 2;
+const SSE_TEXT_DELTA: &str = "response.output_text.delta";
+const SSE_ITEM_ADDED: &str = "response.output_item.added";
+const SSE_ITEM_DONE: &str = "response.output_item.done";
+const SSE_ARGUMENTS_DELTA: &str = "response.function_call_arguments.delta";
+const SSE_ARGUMENTS_DONE: &str = "response.function_call_arguments.done";
+const TEXT_REPEATS_IN_BATCH: usize = 2;
 const FAN_OUT_MAX_OUTPUT_TOKENS: u64 = 8_192;
 const FAN_OUT_REPLY_INPUT_TOKENS: u64 = 60;
 const FAN_OUT_REPLY_OUTPUT_TOKENS: u64 = 1_344;
@@ -138,6 +170,7 @@ pub struct Latencies {
     pub resume64: Duration,
     pub openai_history_request: Duration,
     pub anthropic_history_request: Duration,
+    pub openai_responses_history_request: Duration,
     pub governed_start: Duration,
     pub governed_tool_result: Duration,
     pub governed_step: Duration,
@@ -148,7 +181,10 @@ pub struct Latencies {
     pub tree_step: Duration,
     pub workflow_step: Duration,
     pub redact_large_payload: Duration,
+    pub redact_hex_payload: Duration,
     pub yaml_bomb_parse: Duration,
+    pub stream_batch_64kib: Duration,
+    pub stream_batch_1event: Duration,
 }
 
 pub struct YamlBomb {
@@ -220,27 +256,67 @@ pub struct LargeRedaction {
     pub marker: String,
 }
 
+struct Lcg(u64);
+
+impl Lcg {
+    fn advance(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(REDACTION_LCG_MULTIPLIER)
+            .wrapping_add(REDACTION_LCG_INCREMENT);
+        self.0
+    }
+
+    fn pick(&mut self, characters: &[u8]) -> char {
+        let random = usize::try_from(self.advance() >> REDACTION_LCG_LOW_BITS)
+            .expect("the high bits of the state fit in usize");
+        char::from(characters[random % characters.len()])
+    }
+}
+
 pub fn large_redaction() -> LargeRedaction {
-    let mut state = REDACTION_SECRET_SEED;
-    let named: Vec<(String, String)> = (0..REDACTION_SECRET_COUNT)
-        .map(|index| {
-            state = state
-                .wrapping_mul(REDACTION_LCG_MULTIPLIER)
-                .wrapping_add(REDACTION_LCG_INCREMENT);
-            (format!("key{index}"), format!("sk-{state:016x}-{index:03}"))
-        })
+    let mut random = Lcg(REDACTION_SECRET_SEED);
+    let secrets = named_secrets(|index| format!("sk-{:016x}-{index:03}", random.advance()));
+    let written_secret = secrets[0].1.clone();
+    redaction_of(secrets, &written_secret, REDACTION_FILLER.chars().cycle())
+}
+
+pub fn large_hex_redaction() -> LargeRedaction {
+    let mut random = Lcg(REDACTION_SECRET_SEED);
+    let secrets = named_secrets(|_| {
+        (0..RANDOM_SECRET_BYTES)
+            .map(|_| random.pick(RANDOM_SECRET_ALPHABET))
+            .collect()
+    });
+    let hex_secret: String = secrets[0]
+        .1
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
         .collect();
-    let (first_name, first_secret) = named[0].clone();
-    let mut payload: String = REDACTION_FILLER
-        .chars()
-        .cycle()
-        .take(LARGE_REDACTION_PAYLOAD_BYTES - first_secret.len())
+    let hex_filler = std::iter::repeat_with(|| random.pick(HEX_DIGITS));
+    redaction_of(secrets, &hex_secret, hex_filler)
+}
+
+fn named_secrets(mut secret: impl FnMut(usize) -> String) -> Vec<(String, String)> {
+    (0..REDACTION_SECRET_COUNT)
+        .map(|index| (format!("key{index}"), secret(index)))
+        .collect()
+}
+
+fn redaction_of(
+    secrets: Vec<(String, String)>,
+    first_secret_text: &str,
+    filler: impl Iterator<Item = char>,
+) -> LargeRedaction {
+    let marker = format!("[REDACTED:{}]", secrets[0].0);
+    let mut payload: String = filler
+        .take(LARGE_REDACTION_PAYLOAD_BYTES - first_secret_text.len())
         .collect();
-    payload.insert_str(LARGE_REDACTION_PAYLOAD_BYTES / 2, &first_secret);
+    payload.insert_str(LARGE_REDACTION_PAYLOAD_BYTES / 2, first_secret_text);
     LargeRedaction {
-        matcher: Secrets::new(named),
+        matcher: Secrets::new(secrets),
         payload,
-        marker: format!("[REDACTED:{first_name}]"),
+        marker,
     }
 }
 
@@ -254,15 +330,21 @@ pub struct HistorySetup {
 pub enum ProviderCodec {
     OpenAi,
     Anthropic,
+    OpenAiResponses,
 }
 
 impl ProviderCodec {
-    pub const ALL: [ProviderCodec; 2] = [ProviderCodec::OpenAi, ProviderCodec::Anthropic];
+    pub const ALL: [ProviderCodec; 3] = [
+        ProviderCodec::OpenAi,
+        ProviderCodec::Anthropic,
+        ProviderCodec::OpenAiResponses,
+    ];
 
     pub fn fixture_name(self) -> &'static str {
         match self {
             ProviderCodec::OpenAi => "history-request-openai.json",
             ProviderCodec::Anthropic => "history-request-anthropic.json",
+            ProviderCodec::OpenAiResponses => "history-request-openai-responses.json",
         }
     }
 
@@ -285,6 +367,11 @@ impl ProviderCodec {
                     }},
                 }),
                 anthropic_fan_out_reply(),
+            ),
+            ProviderCodec::OpenAiResponses => (
+                RESPONSES_BENCH_MODEL,
+                json!({"budgets": budgets}),
+                responses_fan_out_reply(),
             ),
         };
         start["run_id"] = json!(self.fixture_name().trim_end_matches(".json"));
@@ -827,6 +914,11 @@ pub fn over_budget(latencies: &Latencies, scale: f64) -> Vec<&'static str> {
             budgets.history_request,
         ),
         (
+            OPENAI_RESPONSES_HISTORY_REQUEST_P99_MS,
+            latencies.openai_responses_history_request,
+            budgets.history_request,
+        ),
+        (
             GOVERNED_START_P99_US,
             latencies.governed_start,
             budgets.governed_start,
@@ -869,9 +961,19 @@ pub fn over_budget(latencies: &Latencies, scale: f64) -> Vec<&'static str> {
             budgets.redact_large_payload,
         ),
         (
+            REDACT_HEX_PAYLOAD_P99_US,
+            latencies.redact_hex_payload,
+            budgets.redact_large_payload,
+        ),
+        (
             YAML_BOMB_PARSE_P99_MS,
             latencies.yaml_bomb_parse,
             budgets.yaml_bomb_parse,
+        ),
+        (
+            STREAM_BATCH_64KIB_P99_US,
+            latencies.stream_batch_64kib,
+            budgets.stream_batch,
         ),
     ]
     .into_iter()
@@ -941,7 +1043,7 @@ fn openai_tool_calls_reply(calls: &[(&str, Value)]) -> Value {
     json!({
         "id": "chatcmpl-bench-history",
         "object": "chat.completion",
-        "created": 1_765_362_000,
+        "created": BENCH_CREATED_AT_S,
         "model": OPENAI_BENCH_MODEL,
         "choices": [{
             "index": 0,
@@ -977,6 +1079,221 @@ fn anthropic_fan_out_reply() -> Value {
             "output_tokens": FAN_OUT_REPLY_OUTPUT_TOKENS,
         },
     })
+}
+
+fn responses_fan_out_reply() -> Value {
+    let reasoning = json!({
+        "id": "rs_bench_history",
+        "type": "reasoning",
+        "summary": [],
+        "encrypted_content": responses_reasoning_ciphertext(),
+    });
+    let calls = (0..FAN_OUT_TOOL_CALLS).map(|index| {
+        json!({
+            "id": format!("fc_{index}"),
+            "type": "function_call",
+            "status": "completed",
+            "arguments": json!({"text": "x"}).to_string(),
+            "call_id": format!("call_{index}"),
+            "name": "echo",
+        })
+    });
+    json!({
+        "id": "resp_bench_history",
+        "object": "response",
+        "created_at": BENCH_CREATED_AT_S,
+        "status": "completed",
+        "error": null,
+        "incomplete_details": null,
+        "model": RESPONSES_BENCH_MODEL,
+        "output": std::iter::once(reasoning).chain(calls).collect::<Vec<Value>>(),
+        "store": false,
+        "usage": {
+            "input_tokens": FAN_OUT_REPLY_INPUT_TOKENS,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": FAN_OUT_REPLY_OUTPUT_TOKENS,
+            "output_tokens_details": {"reasoning_tokens": RESPONSES_REASONING_TOKENS},
+            "total_tokens": FAN_OUT_REPLY_INPUT_TOKENS + FAN_OUT_REPLY_OUTPUT_TOKENS,
+        },
+    })
+}
+
+fn responses_reasoning_ciphertext() -> String {
+    RESPONSES_REASONING_PREFIX
+        .chars()
+        .chain(RESPONSES_REASONING_FILLER.chars().cycle())
+        .take(RESPONSES_REASONING_BYTES)
+        .collect()
+}
+
+pub fn stream_batch() -> NextInput {
+    let fixture = bench_fixture_json(STREAM_BATCH_FIXTURE);
+    NextInput {
+        setup: vec![encode(&fixture["start"])],
+        input: encode(&fixture["stream"]),
+    }
+}
+
+pub fn stream_event() -> NextInput {
+    let fixture = bench_fixture_json(STREAM_BATCH_FIXTURE);
+    let mut stream = fixture["stream"].clone();
+    let first_text_delta = stream["events"]
+        .as_array()
+        .expect("the stream batch has events")
+        .iter()
+        .find(|event| event["event"] == SSE_TEXT_DELTA)
+        .expect("the stream batch has a text delta")
+        .clone();
+    stream["events"] = json!([first_text_delta]);
+    NextInput {
+        setup: vec![encode(&fixture["start"])],
+        input: encode(&stream),
+    }
+}
+
+pub(crate) fn stream_batch_fixture() -> Value {
+    let mut start = bench_fixture_json("start.json");
+    start["v"] = json!(JOURNAL_VERSION_1);
+    start["run_id"] = json!(STREAM_RUN_ID);
+    start["tenant"] = json!(BENCH_TENANT);
+    start["agent"]["model"] = json!(RESPONSES_BENCH_MODEL);
+    start["agent"]["runtime"] = json!({});
+    start["session"] = json!({
+        "stream": true,
+        "secrets": {"user": {
+            "stream_text_secret": STREAM_TEXT_SECRET,
+            "stream_call_secret": STREAM_CALL_SECRET,
+        }},
+    });
+    let mut probe = Run::new();
+    let started: Value = serde_json::from_str(&submit_ok(&mut probe, &encode(&start)))
+        .expect("the core emits a JSON doc");
+    json!({
+        "start": start,
+        "stream": {
+            "type": "model_stream",
+            "effect": started["ok"]["effects"][0]["seq"],
+            "events": stream_batch_events(),
+        },
+    })
+}
+
+fn stream_batch_events() -> Vec<Value> {
+    let text_deltas = STREAM_BATCH_EVENTS - responses_stream(&[]).len();
+    let mut texts = vec![String::new(); text_deltas];
+    texts[text_deltas / 2] = STREAM_TEXT_SECRET.to_owned();
+    let filler_chars =
+        (STREAM_BATCH_BYTES - batch_data_bytes(&responses_stream(&texts))) / TEXT_REPEATS_IN_BATCH;
+    let mut filler = REDACTION_FILLER.chars().cycle();
+    for (index, text) in texts.iter_mut().enumerate() {
+        let chars = filler_chars / text_deltas + usize::from(index < filler_chars % text_deltas);
+        text.extend(filler.by_ref().take(chars));
+    }
+    responses_stream(&texts)
+}
+
+fn batch_data_bytes(events: &[Value]) -> usize {
+    events
+        .iter()
+        .map(|event| {
+            event["data"]
+                .as_str()
+                .expect("an SSE event carries its data as text")
+                .len()
+        })
+        .sum()
+}
+
+fn responses_stream(texts: &[String]) -> Vec<Value> {
+    let message = |status: &str, content: Value| json!({"id": STREAM_MESSAGE_ID, "type": "message", "role": "assistant", "status": status, "content": content});
+    let mut events = vec![
+        (
+            "response.created",
+            json!({"response": {
+                "id": "resp_bench_stream",
+                "object": "response",
+                "created_at": BENCH_CREATED_AT_S,
+                "model": RESPONSES_BENCH_MODEL,
+                "status": "in_progress",
+                "output": [],
+                "usage": null,
+            }}),
+        ),
+        (
+            SSE_ITEM_ADDED,
+            json!({"output_index": 0, "item": message("in_progress", json!([]))}),
+        ),
+    ];
+    events.extend(texts.iter().map(|text| {
+        (
+            SSE_TEXT_DELTA,
+            json!({"item_id": STREAM_MESSAGE_ID, "output_index": 0, "content_index": 0, "delta": text}),
+        )
+    }));
+    events.push((
+        SSE_ITEM_DONE,
+        json!({"output_index": 0, "item": message(
+            "completed",
+            json!([{"type": "output_text", "text": texts.concat(), "annotations": []}]),
+        )}),
+    ));
+    for call in 0..STREAM_CALLS {
+        events.extend(streamed_call(call));
+    }
+    events
+        .into_iter()
+        .enumerate()
+        .map(|(sequence, (kind, mut data))| {
+            data["type"] = json!(kind);
+            data["sequence_number"] = json!(sequence);
+            json!({"event": kind, "data": data.to_string()})
+        })
+        .collect()
+}
+
+fn streamed_call(call: usize) -> Vec<(&'static str, Value)> {
+    let output_index = call + 1;
+    let item_id = format!("fc_bench_stream_{call}");
+    let text = match call {
+        STREAM_SECRET_CALL => STREAM_CALL_SECRET.to_owned(),
+        _ => format!("desk {call}"),
+    };
+    let (head, tail) = text.split_at(text.len() / 2);
+    let arguments = json!({"text": text}).to_string();
+    let item = |status: &str, arguments: &str| {
+        json!({
+            "id": item_id,
+            "type": "function_call",
+            "status": status,
+            "arguments": arguments,
+            "call_id": format!("call_bench_stream_{call}"),
+            "name": "echo",
+        })
+    };
+    let argument_delta = |delta: &str| {
+        (
+            SSE_ARGUMENTS_DELTA,
+            json!({"item_id": item_id, "output_index": output_index, "delta": delta}),
+        )
+    };
+    vec![
+        (
+            SSE_ITEM_ADDED,
+            json!({"output_index": output_index, "item": item("in_progress", "")}),
+        ),
+        argument_delta(r#"{"text":""#),
+        argument_delta(head),
+        argument_delta(tail),
+        argument_delta(r#""}"#),
+        (
+            SSE_ARGUMENTS_DONE,
+            json!({"item_id": item_id, "output_index": output_index, "arguments": arguments}),
+        ),
+        (
+            SSE_ITEM_DONE,
+            json!({"output_index": output_index, "item": item("completed", &arguments)}),
+        ),
+    ]
 }
 
 fn is_model_called(entry: &str) -> bool {

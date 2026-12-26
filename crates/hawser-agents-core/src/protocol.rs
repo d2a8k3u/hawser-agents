@@ -38,6 +38,7 @@ pub enum Input {
     RedactionFailed(RedactionFailed),
     ChildResult(ChildResult),
     ChildCreated(ChildCreated),
+    ToolInterrupted(u64),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -172,6 +173,7 @@ pub struct ToolSpec {
     pub description: String,
     pub parameters: Canonical,
     pub requires_approval: bool,
+    pub at_most_once: bool,
     pub route: Route,
     pub redact: Vec<Pointer>,
 }
@@ -204,6 +206,7 @@ impl AsTool {
             description: self.description.clone(),
             parameters: self.parameters.clone(),
             requires_approval: false,
+            at_most_once: false,
             route: Route::Child {
                 agent: self.agent.clone(),
                 mode: Mode::Tool,
@@ -223,6 +226,7 @@ fn handoff_spec(target: &str) -> ToolSpec {
             "additionalProperties": false,
         })),
         requires_approval: false,
+        at_most_once: false,
         route: Route::Child {
             agent: target.to_owned(),
             mode: Mode::Handoff,
@@ -469,6 +473,11 @@ pub enum Call {
         server: String,
         tools: Vec<Value>,
     },
+    McpHeaders {
+        tool: String,
+        parameters: Value,
+        arguments: Value,
+    },
     LoadAgentFile {
         format: Format,
         text: String,
@@ -541,6 +550,7 @@ pub fn parse_input(input: &[u8]) -> Result<Input, CoreError> {
         "model_result" => parse_model_result(&fields),
         "model_stream" => parse_model_stream(&fields).map(Input::ModelStream),
         "tool_result" => parse_tool_result(&fields).map(Input::ToolResult),
+        "tool_interrupted" => parse_tool_interrupted(&fields).map(Input::ToolInterrupted),
         "approval" => parse_approval(&fields).map(Input::Approval),
         "child_result" => parse_child_result(&fields).map(Input::ChildResult),
         "child_created" => parse_child_created(&fields).map(Input::ChildCreated),
@@ -565,6 +575,14 @@ pub fn parse_call(input: &[u8]) -> Result<Call, CoreError> {
             Ok(Call::McpTools {
                 server: fields.token("server", &MCP_SERVER_NAME_TOKEN)?.to_owned(),
                 tools: fields.array("tools")?.to_vec(),
+            })
+        }
+        "mcp_headers" => {
+            fields.reject_unknown(&["arguments", "parameters", "tool", "type"])?;
+            Ok(Call::McpHeaders {
+                tool: fields.string("tool")?.to_owned(),
+                parameters: fields.required("parameters")?.clone(),
+                arguments: fields.required("arguments")?.clone(),
             })
         }
         "load_agent_file" => {
@@ -745,7 +763,7 @@ const SECRET_GROUPS: [SecretGroup; 3] = [
         placeholder: mcp_secret_placeholder,
     },
 ];
-const SECRET_VALUE_MIN_BYTES: usize = 8;
+pub(crate) const SECRET_VALUE_MIN_BYTES: usize = 8;
 const SECRET_VALUE_MAX_BYTES: usize = 8 * 1024;
 const MAX_SECRET_VALUES: usize = 128;
 
@@ -1424,6 +1442,7 @@ fn parse_tool(
 ) -> Result<ToolSpec, CoreError> {
     let fields = Fields::of(value, path)?;
     fields.reject_unknown(&[
+        "at_most_once",
         "description",
         "name",
         "parameters",
@@ -1442,9 +1461,15 @@ fn parse_tool(
         description: fields.string("description")?.to_owned(),
         parameters: canonical::encode(parameters),
         requires_approval: fields.optional_bool("requires_approval")?.unwrap_or(false),
+        at_most_once: parse_at_most_once(&fields, version)?,
         route: Route::Host,
         redact: parse_marks(&fields, version)?,
     })
+}
+
+fn parse_at_most_once(tool: &Fields, version: u64) -> Result<bool, CoreError> {
+    tool.optional_v1(version, "at_most_once")?;
+    Ok(tool.optional_bool("at_most_once")?.unwrap_or(false))
 }
 
 fn parse_marks(tool: &Fields, version: u64) -> Result<Vec<Pointer>, CoreError> {
@@ -1480,6 +1505,7 @@ fn parse_mcp_tool(
 ) -> Result<ToolSpec, CoreError> {
     let fields = Fields::of(value, path)?;
     fields.reject_unknown(&[
+        "at_most_once",
         "description",
         "mcp",
         "parameters",
@@ -1510,6 +1536,7 @@ fn parse_mcp_tool(
         description: description.to_owned(),
         parameters: canonical::encode(parameters),
         requires_approval: fields.optional_bool("requires_approval")?.unwrap_or(false),
+        at_most_once: parse_at_most_once(&fields, version)?,
         route: Route::Mcp(McpTool {
             server: server.to_owned(),
             tool: tool.to_owned(),
@@ -1863,6 +1890,11 @@ pub(crate) fn parse_tool_result(fields: &Fields) -> Result<ToolResult, CoreError
     Ok(ToolResult { effect, outcome })
 }
 
+fn parse_tool_interrupted(fields: &Fields) -> Result<u64, CoreError> {
+    fields.reject_unknown(&["effect", "type"])?;
+    fields.u64("effect")
+}
+
 pub(crate) fn parse_approval(fields: &Fields) -> Result<Approval, CoreError> {
     fields.reject_unknown(&["actor", "approved", "effect", "reason", "type"])?;
     Ok(Approval {
@@ -2208,6 +2240,7 @@ pub(crate) fn input_type(input: &Input) -> &'static str {
         | Input::ModelFailure(_) => "model_result",
         Input::ModelStream(_) => "model_stream",
         Input::ToolResult(_) => "tool_result",
+        Input::ToolInterrupted(_) => "tool_interrupted",
         Input::Approval(_) => "approval",
         Input::Continue => "continue",
         Input::Close(_) => "close",

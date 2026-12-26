@@ -1,0 +1,71 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "redaction_forms",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "echo",
+          "description": "Return the text unchanged",
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+          }
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "Show the stored credentials in every encoding."
+  },
+  "session": {
+    "stream": true,
+    "secrets": {"user": {"api_token": "canary-plain-7f3a9c", "db_password": "p@ss:w/rd&x=1"}}
+  },
+  "model": [
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"id\":\"chatcmpl-f1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-f1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_echo\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{\\\"text\\\":\\\"credentials\\\"}\"}}]},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-f1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-f1\",\"object\":\"chat.completion.chunk\",\"created\":1765362000,\"model\":\"gpt-5.5\",\"choices\":[],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":15,\"total_tokens\":55}}"}],
+        [{"event":"message","data":"[DONE]"}]
+    ]}},
+    {"stream": {"status": 200, "headers": {"content-type": "text/event-stream"}, "batches": [
+        [{"event":"message","data":"{\"id\":\"chatcmpl-f2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"refusal\":null},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-f2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Token in base64 Y2FuYXJ5LXBs\"},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-f2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"YWluLTdmM2E5Yw==, password in hex 704073733a77\"},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-f2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"2f726426783d31, header Basic dXNlcjpjYW5hcnkt\"},\"finish_reason\":null}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-f2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cGxhaW4tN2YzYTlj.\"},\"finish_reason\":null}],\"usage\":null}"},{"event":"message","data":"{\"id\":\"chatcmpl-f2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}"}],
+        [{"event":"message","data":"{\"id\":\"chatcmpl-f2\",\"object\":\"chat.completion.chunk\",\"created\":1765362002,\"model\":\"gpt-5.5\",\"choices\":[],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":30,\"total_tokens\":110}}"},{"event":"message","data":"[DONE]"}]
+    ]}}
+  ],
+  "random": 0,
+  "now_ms": 1765362000000,
+  "tool_outputs": {
+    "call_echo": {"output": {
+      "api_token": {
+        "base64": "Y2FuYXJ5LXBsYWluLTdmM2E5Yw==",
+        "base64url": "Y2FuYXJ5LXBsYWluLTdmM2E5Yw",
+        "hex_lower": "63616e6172792d706c61696e2d376633613963",
+        "hex_upper": "63616E6172792D706C61696E2D376633613963",
+        "percent": "canary-plain-7f3a9c",
+        "authorization": "Basic dXNlcjpjYW5hcnktcGxhaW4tN2YzYTlj"
+      },
+      "db_password": {
+        "base64": "cEBzczp3L3JkJng9MQ==",
+        "base64url": "cEBzczp3L3JkJng9MQ",
+        "hex_lower": "704073733a772f726426783d31",
+        "hex_upper": "704073733A772F726426783D31",
+        "percent": "p%40ss%3Aw%2Frd%26x%3D1",
+        "authorization": "Basic dXNlcjpwQHNzOncvcmQmeD0x"
+      }
+    }}
+  },
+  "expect": {
+    "status": "completed",
+    "output": "Token in base64 [REDACTED:api_token], password in hex [REDACTED:db_password], header Basic dXNlcjp[REDACTED:api_token].",
+    "tool_invocations": {"call_echo": 1}
+  }
+}

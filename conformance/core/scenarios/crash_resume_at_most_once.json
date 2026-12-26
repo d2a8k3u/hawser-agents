@@ -1,0 +1,36 @@
+{
+  "start": {
+    "type": "start",
+    "v": 1,
+    "run_id": "crash_resume_at_most_once",
+    "tenant": "acme",
+    "agent": {
+      "name": "assistant",
+      "model": "gpt-5.5",
+      "instructions": "Answer briefly.",
+      "tools": [
+        {
+          "name": "add",
+          "description": "Add two integers",
+          "parameters": {
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"]
+          },
+          "at_most_once": true
+        }
+      ],
+      "runtime": {}
+    },
+    "input": "What is 2 + 3?"
+  },
+  "model": [
+    {"content": [{"type": "tool_call", "id": "call_1", "name": "add", "arguments": {"a": 2, "b": 3}}]},
+    {"content": [{"type": "text", "text": "The addition was interrupted, so I have no result."}]}
+  ],
+  "crash_after_tool": "call_1",
+  "expect": {
+    "output": "The addition was interrupted, so I have no result.",
+    "tool_invocations": {"call_1": 1}
+  }
+}

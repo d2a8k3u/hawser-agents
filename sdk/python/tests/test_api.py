@@ -129,12 +129,6 @@ START_REJECTIONS: dict[str, tuple[dict[str, Any], str, type[Exception], str]] = 
         r"tools\[0\]\.name",
     ),
     "unknown_window": ({"model": "gpt-6"}, "hi", StartError, "context_window"),
-    "responses_only_model_with_tools": (
-        {"model": "gpt-6-astra", "tools": [lookup]},
-        "hi",
-        StartError,
-        "requires the Responses API",
-    ),
     "missing_api_key": (
         {"providers": Providers(openai=ProviderConfig(base_url="http://127.0.0.1:9"))},
         "hi",

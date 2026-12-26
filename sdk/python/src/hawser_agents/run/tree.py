@@ -1,14 +1,15 @@
 import concurrent.futures
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from hawser_agents.errors import StartError
+from hawser_agents.errors import CoreDefect, StartError
 from hawser_agents.mcp import Bearers, McpServers
 from hawser_agents.memory import Memory
 from hawser_agents.providers import Providers
-from hawser_agents.run.inputs import CoreInput
+from hawser_agents.run.inputs import ApprovalAuthorizer, CoreInput
 from hawser_agents.run.store_calls import Sleep, StoreCalls
 from hawser_agents.stores.contract import Store
+from hawser_agents.stream import ChildRunStream, ChildSink
 from hawser_agents.tools import Tool
 
 SECRET_CONFLICT = "secret_conflict"
@@ -17,7 +18,6 @@ SECRET_CONFLICT = "secret_conflict"
 @dataclass(frozen=True)
 class Wiring:
     store: Store
-    providers: Providers
     mcp: McpServers
     tools: Mapping[str, Tool]
     tool_timeout_s: float
@@ -27,16 +27,35 @@ class Wiring:
     store_sleep: Sleep
     secrets: Mapping[str, str] = field(repr=False)
     memory: Memory | None = None
+    approval_authorizer: ApprovalAuthorizer | None = None
 
     def store_calls(self, tenant: str) -> StoreCalls:
         return StoreCalls(self.store, self.store_sleep, tenant)
+
+    def check_providers(self, announced: Sequence[str]) -> None:
+        if announced:
+            raise CoreDefect("core announced providers for a workflow run")
+
+    def model_providers(self) -> Providers:
+        raise CoreDefect("core called a model in a workflow run")
+
+
+@dataclass(frozen=True, kw_only=True)
+class AgentWiring(Wiring):
+    providers: Providers
+
+    def check_providers(self, announced: Sequence[str]) -> None:
+        self.providers.check(announced)
+
+    def model_providers(self) -> Providers:
+        return self.providers
 
 
 @dataclass(frozen=True)
 class TreeAgent:
     name: str
     doc: Mapping[str, object]
-    wiring: Wiring
+    wiring: AgentWiring
 
 
 @dataclass(frozen=True)
@@ -77,13 +96,24 @@ class TreeContext:
     tree: Tree
     session: TreeSession = field(repr=False)
     tenant: str
+    child_sink: ChildSink | None = None
 
     def child_session(self, member: TreeAgent) -> CoreInput:
         return {
             **self.session.doc,
-            "stream": False,
+            "stream": self.child_sink is not None,
             "capture_content": member.wiring.capture_content,
         }
+
+    def under(self, member: TreeAgent) -> "TreeContext":
+        if self.child_sink is None:
+            return self
+        return replace(self, child_sink=self.child_sink.under(member.name))
+
+    def run_stream(self, run_id: str) -> ChildRunStream | None:
+        if self.child_sink is None:
+            return None
+        return self.child_sink.run_stream(run_id)
 
     def child_resumption(self, member: TreeAgent) -> Resumption:
         return Resumption(self.child_session(member), self.session.bearers[member.name])

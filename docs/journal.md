@@ -15,7 +15,11 @@ from hawser_agents import Agent, tool
 @tool(redact=("/ssn", "/cards/*/number"))
 def lookup_customer(customer: str) -> dict[str, object]:
     """Look up a customer."""
-    return crm.fetch(customer)
+    return {
+        "name": customer,
+        "ssn": "000-12-3456",
+        "cards": [{"number": "4111111111111111", "brand": "visa"}],
+    }
 
 
 agent = Agent(
@@ -50,7 +54,18 @@ const agent = new Agent({
 
 ## Secrets
 
-`secrets` maps a name to a value. Each occurrence of the value becomes `[REDACTED:name]` in the input, the instructions, tool descriptions, tool results and errors, approval reasons, actors and the model's replies, including streamed text. The API keys the SDK resolves for the providers and the bearer tokens of MCP servers are registered automatically as `providers.NAME.api_key` and `mcp.SERVER.bearer`.
+`secrets` maps a name to a value. Each occurrence of the value becomes `[REDACTED:name]` in the input, the instructions, tool descriptions, tool results and errors, approval reasons, actors and the model's replies, including streamed text and tool-call arguments. The API keys the SDK resolves for the providers and the bearer tokens of MCP servers are registered automatically as `providers.NAME.api_key` and `mcp.SERVER.bearer`.
+
+These encoded forms of a value are replaced too:
+
+- base64 and URL-safe base64, with or without padding, also inside a longer base64 string such as a `Basic` authorization header. Inside a longer string, up to 4 bits of the secret stay in the character at each end.
+- Hex in lower or upper case.
+- Percent-encoding with uppercase hex that leaves only letters, digits and `-._~` unencoded, or those and `!*'()`, as `encodeURIComponent` does.
+- JSON string escapes. In tool-call arguments, a value holding `"`, `\` or a control character is also replaced when only some of those characters are escaped.
+
+A value that holds `\/` or a `\uXXXX` sequence more than once is replaced only when all of them are written the same way.
+
+Tool-call arguments may show `[REDACTED:]` without a name: streamed ones, and journaled ones that are not valid JSON. A run holds the forms in memory: up to 45 times the length of a secret plus 2 KB for each secret, and up to 32 KB for each run on top. A plain ASCII key takes about 9 times its length. Redaction applies when an entry is written and does not rewrite stored entries.
 
 A name is 1 to 64 characters of `A-Za-z0-9_-`. A value is 8 to 8,192 bytes, and a run can register at most 128 values, counting the provider keys and bearer tokens. A value outside these bounds fails the start with a `StartError` that names the source and never shows the value, so leave out dummy keys, for example for a local model on loopback.
 
@@ -64,14 +79,18 @@ When a marked path cannot be redacted, because the output is not JSON or the val
 
 Each model reply is journaled once with its reasoning (thinking and encrypted reasoning blocks). The journal keeps it because Anthropic needs every thinking block of a tool-loop turn sent back unchanged, and rejects the request with a 400 if one is dropped or altered ([Anthropic: thinking with tool use](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use)). Only the reasoning of the reply that ends a run is never sent again, and it stays in the journal.
 
+OpenAI models on the [Responses API](providers.md#choose-a-model) return reasoning items with `encrypted_content`. The SDK journals them with the reply and sends them back only to the model that wrote them.
+
 [History trimming](agents.md#history-trimming) removes reasoning from the requests it builds, not from the journal. Registered secrets are redacted from reasoning like from any journaled text, which can make the provider reject the altered block (see below).
 
 ## What redaction does not cover
 
 - Anything you did not register or mark stays in plaintext, in the store and in the model request.
-- Only the literal value is matched. Derived forms such as base64, URL encoding, a hash or a value split across fields are not detected.
+- Encodings other than the [listed forms](#secrets) are not detected. Among them are base64 wrapped into lines (as coreutils `base64` and Python `base64.encodebytes` write long values), an encoding of an encoding, a hash and a value split across fields.
+- Percent-encoding with lowercase hex, with `+` for a space, or that leaves other characters unencoded, such as `/` with Python's `urllib.parse.quote`, is not detected.
+- JSON escapes written as uppercase `\u00E9`, as `\u003c` or as `\/` are detected only in streamed tool-call arguments.
 - Opaque model reasoning that contains a registered secret is redacted too, so the provider may reject the altered block. The run then suspends with `provider_rejected`.
-- Text streamed to you can be held back briefly while its end could still be the start of a registered secret.
+- Text and tool-call arguments streamed to you can be held back briefly while its end could still be the start of a registered secret.
 
 ## Encryption at rest
 
@@ -79,15 +98,22 @@ If you lose every key that sealed a row, you lose the runs in those rows. The SD
 
 Entries written with a key are sealed before they reach the database. The database files, dumps, backups, replicas, the SQLite `-wal` file and the Postgres WAL hold only ciphertext of every entry: the input, the instructions, model replies with their reasoning, tool arguments and results, denial reasons and the output. While `allow_plaintext_rows` (`allowPlaintextRows`) is off, moving or editing a sealed entry raises `JournalTampered` when the run is read. While it is on, see [Existing plaintext rows](stores.md#existing-plaintext-rows).
 
+Each sealed entry is bound to its tenant, run id and position. The first entry of a run is also bound to the run's journal version and parent link, and the last entry of a closed run is sealed as final. So reading a run raises `JournalTampered` when its parent link or journal version was changed, when its closed flag and its last entry disagree, or when an entry follows the final one. A stored entry or parent run id that is no longer text raises `JournalError` itself, not `JournalTampered`, so catch `JournalError` to cover both.
+
 What it does not protect:
 
 - Ids, tenants, timestamps, the number of entries of a run and the size of each entry. These are stored in the clear.
 - Memory. `PostgresMemory` tables are not encrypted (see [Memory](memory.md)).
 - Spans with `capture_content` on, and your logs (see [Observability](observability.md)).
 - The memory of the process that runs the agent.
-- Rows written before you set a key. They stay plaintext until you purge those runs, also in older backups, in Postgres WAL archives and, until `VACUUM` removes them, in dead tuples.
-- Replay. Someone who can write to your database can put back sealed entries copied from a deleted run that you re-created with the same tenant and run id, or copied from another database that uses the same key, and they open as valid. They can also roll a whole run back to a backup, or drop its last entries together with the run's counter.
-- The run record. A sealed entry is bound to its tenant, run id and position, but the run's parent link, closed state and epoch are not authenticated. Someone who can write to your database can change them, for example re-parent a run so that the approval lookup treats it as a descendant of another run.
+- Rows written before you set a key. They stay plaintext until you purge those runs, also in older backups, in Postgres WAL archives and, until `VACUUM` removes them, in dead tuples. Nothing is bound to them, so a run whose first entry is plaintext has no check on its parent link or journal version.
+- Replay. Someone who can write to your database can put back sealed entries copied from a deleted run that you re-created with the same tenant and run id, or copied from another database that uses the same key, and they open as valid.
+- Rollback. They can also roll a whole run back to a backup, drop the last entries of an open run together with the run's counter, or remove the closing entry of a closed run together with its closed flag.
+- The run's epoch, the number that decides which process may write to the run.
+
+Without a key, none of these bindings exist and nothing is checked.
+
+A run holds at most 2^30 (1073741824) sealed entries. A write past that raises `JournalSealCap`, writes nothing and is not retried. The run stays open at its last entry and keeps its slot under the tenant's run cap, so start a new run. A run that you delete and create again with the same id uses the same run key. The cap counts the entries of each of these runs from zero, so their entries add up on that key.
 
 ### Rotate keys
 

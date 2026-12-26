@@ -1,0 +1,32 @@
+{
+  "id": "resp_conformance_2",
+  "object": "response",
+  "created_at": 1765362002,
+  "status": "completed",
+  "error": null,
+  "incomplete_details": null,
+  "model": "gpt-6.2-sol",
+  "output": [
+    {
+      "id": "msg_conformance_2",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "2 + 3 = 5, and the echo returned done.",
+          "annotations": []
+        }
+      ]
+    }
+  ],
+  "store": false,
+  "usage": {
+    "input_tokens": 205,
+    "input_tokens_details": {"cached_tokens": 0},
+    "output_tokens": 14,
+    "output_tokens_details": {"reasoning_tokens": 0},
+    "total_tokens": 219
+  }
+}

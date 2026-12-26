@@ -705,6 +705,7 @@ fn spec(name: &str, route: Route) -> ToolSpec {
         description: "Spec".to_owned(),
         parameters: canonical::encode(&json!({"type": "object"})),
         requires_approval: false,
+        at_most_once: false,
         route,
         redact: Vec::new(),
     }

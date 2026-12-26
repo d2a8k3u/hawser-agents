@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { Tracer } from "@opentelemetry/api";
-import { BasicTracerProvider } from "@opentelemetry/sdk-trace-base";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
 import pg from "pg";
 
 import { Agent } from "../src/agent.ts";
@@ -225,7 +225,7 @@ async function runUntilKilled(args: readonly string[]): Promise<void> {
   });
   const dsn = required(values.dsn, "--dsn");
   const runId = required(values["run-id"], "--run-id");
-  const tracing = new BasicTracerProvider({ spanProcessors: [fileSpanProcessor(required(values.spans, "--spans"))] });
+  const tracing = new TracerProvider({ spanProcessors: [fileSpanProcessor(required(values.spans, "--spans"))] });
   const opened = openStore(`postgres:${dsn}`);
   const memoryPool = new pg.Pool({ connectionString: dsn });
   try {

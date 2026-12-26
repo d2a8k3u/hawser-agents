@@ -266,6 +266,9 @@ where
                 }
                 "model_call" => self.model_reply(effect)?,
                 "approval_request" => approval_input(self.scenario, effect)?,
+                "tool_interrupted" => {
+                    json!({"type": "tool_interrupted", "effect": number(effect, "seq")?})
+                }
                 other => {
                     return Err(DriveError::Output(format!("unknown effect type {other}")));
                 }
@@ -484,10 +487,7 @@ pub(crate) fn parse_output(doc: &str) -> Result<(Vec<String>, Output), DriveErro
         .ok_or_else(|| DriveError::Output("ok.effects must be an array".to_owned()))?
         .clone();
     let status = text(ok, "status")?.to_owned();
-    let delta = ok
-        .get("delta")
-        .map(|_| text(ok, "delta").map(str::to_owned))
-        .transpose()?;
+    let delta = ok.get("stream").map(stream_text).transpose()?.flatten();
     Ok((
         entries,
         Output {
@@ -497,6 +497,19 @@ pub(crate) fn parse_output(doc: &str) -> Result<(Vec<String>, Output), DriveErro
             result: ok.get("result").cloned().unwrap_or(Value::Null),
         },
     ))
+}
+
+fn stream_text(stream: &Value) -> Result<Option<String>, DriveError> {
+    let mut joined: Option<String> = None;
+    let items = stream
+        .as_array()
+        .ok_or_else(|| DriveError::Output("ok.stream must be an array".to_owned()))?;
+    for item in items {
+        if text(item, "type")? == "text_delta" {
+            joined.get_or_insert_default().push_str(text(item, "text")?);
+        }
+    }
+    Ok(joined)
 }
 
 pub(crate) fn core_error(error: &Value) -> Result<DriveError, DriveError> {

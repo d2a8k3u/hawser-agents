@@ -7,7 +7,14 @@ Names are `snake_case` in Python and `camelCase` in TypeScript. Where they diffe
 ## Define an agent
 
 ```python
-from hawser_agents import Agent, Budgets, SQLiteStore
+from hawser_agents import Agent, Budgets, SQLiteStore, tool
+
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id} has shipped"
+
 
 agent = Agent(
     "Support Agent",
@@ -58,6 +65,7 @@ Python takes `name`, `model`, `instructions` and `tools` by position and everyth
 | `tracer`, `capture_content` (`captureContent`) | no tracer, `False` | [Observability](observability.md) |
 | `permissions` | every code tool, no MCP tool | [Permissions](#permissions) |
 | `secrets` | none | [Journal](journal.md) |
+| `approval_authorizer` (`approvalAuthorizer`) | none, anyone who can reach the store can approve | [Who may approve](stores.md#who-may-approve) |
 | `mcp` | none | [MCP](mcp.md) |
 | `handoffs`, `max_children` (`maxChildren`), `max_hops` (`maxHops`) | none, no limit, 8 hops | [Composition](composition.md) |
 | `memory` | none | [Memory](memory.md) |
@@ -72,6 +80,7 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 | --- | --- | --- |
 | `run(input, *, run_id, tenant, memory_namespace)` | `run(input, { runId, tenant, memoryNamespace, signal })` | Starts a run. |
 | `stream(input, ...)` | `stream(input, { ... })` | Starts a run and yields its text as it arrives. See [Streaming](streaming.md). |
+| `stream_events(input, ..., children)` | `streamEvents(input, { ..., children })` | Like `stream`, plus tool calls and, with `children`, the events of child agents. See [Streaming](streaming.md#stream-tool-calls-and-child-agents). |
 | `resume(run_id, *, tenant)` | `resume(runId, { tenant, signal })` | Continues a run from its journal. |
 | `approve(run_id, call_id, *, tenant, actor)` | `approve(runId, callId, { tenant, actor, signal })` | Approves a pending tool call. |
 | `deny(run_id, call_id, reason, *, tenant, actor)` | `deny(runId, callId, { reason, tenant, actor, signal })` | Denies a pending tool call; the model gets `reason`. |
@@ -87,11 +96,11 @@ Every method is a coroutine in Python and returns a promise in TypeScript.
 
 `tenant` defaults to `"default"`, except when the agent or one of its child agents has `memory`: then you must pass it. It must be 1 to 128 characters of `A-Z a-z 0-9 . _ -`, else the call raises `InvalidTenant` before it touches the store. See [Tenancy](mcp.md#tenancy).
 
-`actor` (1 to 256 characters, no control characters) is written to the journal and never logged. An invalid one is rejected before anything is written.
+`actor` (1 to 256 characters, no control characters) is written to the journal and never logged. An invalid one is rejected before anything is written. The SDK does not check who the actor is: see [Who may approve](stores.md#who-may-approve).
 
 In TypeScript, `signal` takes an `AbortSignal` that cancels the call. Python cancels with asyncio. See [Streaming and cancellation](streaming.md).
 
-In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`.
+In TypeScript, each options object has an exported type, such as `AgentOptions`, `RunOptions`, `TenantOptions`, `DecisionOptions`, `DenyOptions`, `CancelOptions`, `ListRunsOptions` and `PurgeOptions`. `streamEvents` takes `RunOptions` plus `children`.
 
 ### Many runs in one Python process
 
@@ -150,7 +159,7 @@ A stopped run is final.
 
 When the history grows past the model's context window, the SDK removes the model's earlier reasoning (thinking and encrypted reasoning), then drops the oldest messages if the request still does not fit, and emits `history_trimmed`. Its `dropped` count is 0 when removing the reasoning was enough. Instructions and tool definitions are never dropped. The window available for input is the context window minus the output tokens, reduced by `trim_margin_pct` percent.
 
-Claude models share the output token limit between thinking and the reply, so long thinking can stop a run with `output_truncated`.
+Claude models share the output token limit between thinking and the reply, and OpenAI models on the [Responses API](providers.md#choose-a-model) between reasoning and the reply, so long reasoning can stop a run with `output_truncated`.
 
 ## Tools
 
@@ -162,15 +171,19 @@ from typing import Literal
 from hawser_agents import ToolContext, tool
 
 
+async def send_refund(order_id: str, *, idempotency_key: str) -> dict[str, str]:
+    return {"order_id": order_id, "idempotency_key": idempotency_key}
+
+
 @tool(requires_approval=True)
 async def refund(
     order_id: str, reason: Literal["damaged", "late"], ctx: ToolContext
 ) -> dict[str, str]:
     """Refund an order."""
-    return await payments.refund(order_id, idempotency_key=ctx.idempotency_key)
+    return await send_refund(order_id, idempotency_key=ctx.idempotency_key)
 ```
 
-Supported hints are `str`, `int`, `float`, `bool`, `None`, `list[T]`, `dict[str, T]`, `T | None` and `Literal[...]` of strings, integers, booleans and `None`. Every parameter needs a hint, and any other annotation raises `TypeError` when the decorator runs. A parameter annotated `ToolContext` is filled in by the SDK and is not part of the schema. The tool name is the function name.
+Supported hints are `str`, `int`, `float`, `bool`, `None`, `list[T]`, `dict[str, T]`, `T | None` and `Literal[...]` of strings, integers, booleans and `None`. Every parameter needs a hint, and any other annotation raises `TypeError` when the decorator runs. A parameter annotated `ToolContext` is filled in by the SDK and is not part of the schema. The tool name is the function name unless you pass `name` to `@tool`.
 
 To write the description the model sees yourself, pass `description` to `@tool`. It is used as written instead of the docstring, and an empty string is allowed. A `description` that is not a `str` raises `TypeError` when the decorator runs.
 
@@ -180,7 +193,7 @@ from hawser_agents import tool
 
 @tool(description="Look up an order by its id.")
 def lookup_order(order_id: str) -> dict[str, str]:
-    return orders.fetch(order_id)
+    return {"order_id": order_id, "status": "shipped"}
 ```
 
 In TypeScript, call `tool` with a name, a description, an optional JSON schema and `execute`.
@@ -222,9 +235,41 @@ A tool marked `requires_approval` (`requiresApproval`) suspends the run before i
 
 ### Tools run at least once
 
-A run that crashes between starting a tool and journaling its result runs that tool again on `resume`. Make tools idempotent and pass the idempotency key from `ToolContext` to the system they change. The key is stable for a given call: `{tenant}/{run_id}/{seq}`, so two tenants that use the same run id never share a key.
+A run that crashes between starting a tool and journaling its result runs that tool again on `resume`, unless the tool is marked to [run at most once](#run-a-tool-at-most-once). Make tools idempotent and pass the idempotency key from `ToolContext` to the system they change. The key is stable for a given call: `{tenant}/{run_id}/{seq}`, so two tenants that use the same run id never share a key.
 
 Resuming a run that is still alive in another process can also run a tool twice. The newer `resume` takes ownership and the older process stops with `RunConflict` at its next journal write, but a tool call it already started still finishes.
+
+### Run a tool at most once
+
+Mark a tool whose effect must not happen twice and that has no idempotency key to pass on. Use `at_most_once` on `@tool`, `atMostOnce` on `tool`, or the same setting on an [MCP tool](mcp.md#mcp-tools).
+
+```python
+from hawser_agents import tool
+
+
+@tool(at_most_once=True)
+def send_payout(account_id: str, cents: int) -> str:
+    """Pay out to an account."""
+    return f"paid {cents} cents to {account_id}"
+```
+
+```ts
+import { tool } from "hawser-agents";
+
+const sendPayout = tool({
+  name: "send_payout",
+  description: "Pay out to an account",
+  atMostOnce: true,
+  execute: async () => "paid",
+});
+```
+
+After a crash between the start of a call and its journaled result, the tool is not run again. The model gets an error that the call was interrupted and may or may not have taken effect, and the SDK logs `tool_interrupted` at WARNING. A workflow tool step fails, and `on_failure` decides what happens next.
+
+- The effect can be lost, also when the process stopped just before the tool began. Check the target system before you repeat the action yourself.
+- The limit is per call. The model can ask for the same action again in a new call, so add `requires_approval` (`requiresApproval`) if a person should look first.
+- The setting is read from the journal, so it applies to runs started with it.
+- Agents used as tools, handoffs and memory tools cannot be marked.
 
 ### Tool timeouts
 
@@ -239,7 +284,20 @@ In TypeScript, tools are async functions on the event loop. At the timeout `ctx.
 Without `permissions`, every tool you pass to the agent is available and MCP tools are not (see [MCP tools](mcp.md#mcp-tools)). With `permissions`, the model is offered only the tools an allow rule grants, and a call to anything else is refused.
 
 ```python
-from hawser_agents import Agent, Permissions, Rule
+from hawser_agents import Agent, Permissions, Rule, tool
+
+
+@tool
+def search_docs(query: str) -> list[str]:
+    """Search the docs."""
+    return [f"{query}: see the returns policy"]
+
+
+@tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id} has shipped"
+
 
 agent = Agent(
     "Support Agent",

@@ -25,7 +25,7 @@ from hawser_agents.run.tree import (
     TreeWorkflow,
     tree_session,
 )
-from hawser_agents.stream import StreamBuffer
+from hawser_agents.stream import ChildSink, DocStream
 from hawser_agents.tracing import RunTracing
 
 COMPOSITION_KEYS = ("as_tools", "handoffs", "memory", "max_children", "max_hops")
@@ -51,13 +51,14 @@ async def start_run(
     tracing: RunTracing,
     request: StartRequest,
     tenant: str,
-    stream: StreamBuffer | None = None,
+    stream: DocStream | None = None,
+    child_sink: ChildSink | None = None,
 ) -> RunResult:
     started = await _started(tree, request, tenant, streamed=stream is not None)
     doc = started.doc
     wiring = tree.root.wiring
     tracing.run_started(doc.entries[0])
-    wiring.providers.check(doc.providers)
+    wiring.check_providers(doc.providers)
     store = wiring.store_calls(tenant)
     epoch = await store.create(
         request.run_id,
@@ -67,7 +68,7 @@ async def start_run(
         parent=None,
     )
     tracing.observe(doc.events)
-    context = TreeContext(tree, started.session, tenant)
+    context = TreeContext(tree, started.session, tenant, child_sink)
     loop = new_loop(
         wiring,
         tracing,

@@ -81,6 +81,20 @@ function assertMeetsExpectation(scenario: Scenario, drive: Drive): void {
   }
 }
 
+function goldenLines(golden: URL): string[] {
+  return readFileSync(golden, "utf8").split("\n").slice(0, -1);
+}
+
+async function assertEveryPrefixResumesToGolden(scenario: Scenario, golden: URL): Promise<void> {
+  const expected = goldenLines(golden);
+
+  for (let prefixLength = 1; prefixLength <= expected.length; prefixLength += 1) {
+    const drive = await driveResumed(scenario, expected.slice(0, prefixLength));
+
+    assert.deepEqual(drive.journal, expected, `prefix of ${prefixLength} entries`);
+  }
+}
+
 test("scenario names refuse a suite without scenarios", (t) => {
   const suiteDir = temporaryDirectory(t);
   mkdirSync(join(suiteDir, "scenarios"));
@@ -93,6 +107,10 @@ for (const name of SCENARIO_NAMES) {
   test(`scenario ${name} matches golden`, async () => {
     await assertDrivesToGolden(loadScenario(name), goldenPath(name));
   });
+
+  test(`scenario ${name} replays every prefix`, async () => {
+    await assertEveryPrefixResumesToGolden(loadScenario(name), goldenPath(name));
+  });
 }
 
 for (const name of PROVIDER_SCENARIO_NAMES) {
@@ -101,24 +119,13 @@ for (const name of PROVIDER_SCENARIO_NAMES) {
   });
 }
 
-function goldenLines(golden: URL): string[] {
-  return readFileSync(golden, "utf8").split("\n").slice(0, -1);
-}
-
 for (const name of GOVERNANCE_SCENARIO_NAMES) {
   test(`governance scenario ${name} matches golden`, async () => {
     await assertDrivesToGolden(loadGovernanceScenario(name), governanceGoldenPath(name));
   });
 
   test(`governance scenario ${name} replays every prefix`, async () => {
-    const scenario = loadGovernanceScenario(name);
-    const golden = goldenLines(governanceGoldenPath(name));
-
-    for (let prefixLength = 1; prefixLength <= golden.length; prefixLength += 1) {
-      const drive = await driveResumed(scenario, golden.slice(0, prefixLength));
-
-      assert.deepEqual(drive.journal, golden, `${name}[:${prefixLength}]`);
-    }
+    await assertEveryPrefixResumesToGolden(loadGovernanceScenario(name), governanceGoldenPath(name));
   });
 }
 

@@ -386,7 +386,7 @@ fn push_text(pieces: &mut Vec<Piece>, text: &str) {
     }
 }
 
-fn decode_call(call: &Value) -> Option<Piece> {
+pub(super) fn decode_call(call: &Value) -> Option<Piece> {
     let text_field = |name: &str| {
         present(call, name)?
             .as_str()

@@ -12,6 +12,7 @@ import {
   type Doc,
   type Effect,
   type ModelCall,
+  type ToolCall,
 } from "./core.ts";
 import { runnerInputDefect } from "./core-calls.ts";
 import type { Decided } from "./approvals.ts";
@@ -19,6 +20,7 @@ import type { StreamPauses } from "./deadline.ts";
 import { closesRun, isApprovalRequest, isChildRun, isCloseChild, isHalted, recordedChild } from "./doc-state.ts";
 import { CoreDefect } from "./errors.ts";
 import { calledToolNames } from "./journal-reading.ts";
+import { logWarning } from "./log.ts";
 import type { RunEndpoints, StreamBatchSink } from "./providers.ts";
 import type { PendingApproval } from "./result.ts";
 import {
@@ -34,18 +36,26 @@ import {
   type Settled,
 } from "./run-result.ts";
 import type { StoreCalls } from "./store-calls.ts";
-import { docStreamEvents, type StreamEvent } from "./stream.ts";
+import { docRunEvents, type ChildSink } from "./stream.ts";
 import type { ToolOutcome } from "./tool.ts";
 import { ToolEffects } from "./tool-effects.ts";
 import { rejectedOutput } from "./tool-output.ts";
 import type { RunTracing } from "./tracing.ts";
-import type { WiredNode, Wiring } from "./tree-wiring.ts";
+import { isWorkflow, type ChildStream, type RunRoot, type WiredNode } from "./tree-wiring.ts";
 
 const CONTINUE: CoreInput = { type: "continue" };
 
-export type StreamSink = (event: StreamEvent, pauses?: StreamPauses) => Promise<void>;
+export type DocSink = (doc: Doc, pauses?: StreamPauses) => Promise<void>;
 
-export type RunControl = { readonly signal?: AbortSignal; readonly stream?: StreamSink };
+export type RunControl = { readonly signal?: AbortSignal; readonly stream?: DocSink; readonly children?: ChildSink };
+
+export function childStream({ sink, path }: ChildStream, runId: string): DocSink {
+  return async (doc, pauses) => {
+    for (const event of docRunEvents(doc)) {
+      await sink({ type: "child", path, runId, event }, pauses);
+    }
+  };
+}
 
 export type Claimed = {
   readonly tenant: string;
@@ -60,7 +70,7 @@ type ChildDriver = { readonly superseded: AbortController; readonly task: Promis
 export class RunLoop {
   readonly #children: ChildRuns;
   readonly #store: StoreCalls;
-  readonly #setup: Wiring;
+  readonly #setup: RunRoot;
   readonly #tracing: RunTracing;
   readonly #core: CoreRun;
   readonly #claimed: Claimed;
@@ -172,9 +182,7 @@ export class RunLoop {
     if (stream === undefined) {
       return;
     }
-    for (const event of docStreamEvents(doc.delta, doc.events ?? [])) {
-      await stream(event, pauses);
-    }
+    await stream(doc, pauses);
   }
 
   #streamSink(effect: ModelCall): StreamBatchSink {
@@ -267,9 +275,18 @@ export class RunLoop {
         return this.#driven(effect, recordedChild(doc, effect.seq));
       case "close_child":
         return this.#tracked(this.#closeChild(effect, childEffect(this.#runId, doc, effect.run_id)));
-      default:
+      case "tool_call":
         return this.#tools.run(effect);
+      case "tool_interrupted":
+        return this.#interrupted(effect);
+      default:
+        throw new CoreDefect(`core returned unknown effect type ${effect.type} in run ${this.#runId}`);
     }
+  }
+
+  async #interrupted({ seq, call_id, tool }: ToolCall): Promise<Completion> {
+    logWarning("tool_interrupted", { run_id: this.#runId, call_id, tool });
+    return { kind: "input", input: { type: "tool_interrupted", effect: seq } };
   }
 
   #tracked(task: Promise<Completion>): Promise<Completion> {
@@ -349,12 +366,16 @@ export class RunLoop {
   }
 
   async #callModel(effect: ModelCall): Promise<Completion> {
+    const setup = this.#setup;
+    if (isWorkflow(setup)) {
+      throw new CoreDefect(`core called a model in workflow run ${this.#runId}`);
+    }
     this.#tracing.modelCalled(effect);
     const onStream = this.#control.stream === undefined ? undefined : this.#streamSink(effect);
-    const result = await this.#setup.providers.call(
+    const result = await setup.providers.call(
       this.#endpoints,
       effect,
-      this.#setup.modelTimeoutsS.get(effect.model),
+      setup.modelTimeoutsS.get(effect.model),
       { signal: this.#inFlight.signal, onStream },
     );
     return { kind: "input", input: { type: "model_result", effect: effect.seq, ...result } };

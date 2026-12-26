@@ -204,6 +204,45 @@ def openai_tool_calls(
     )
 
 
+def openai_stream_chunk(delta: Mapping[str, object], finish_reason: str | None) -> str:
+    return json.dumps(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "choices": [
+                {"index": 0, "delta": dict(delta), "finish_reason": finish_reason}
+            ],
+        }
+    )
+
+
+def openai_tool_call_events(
+    call_id: str, name: str, fragments: Sequence[str]
+) -> list[tuple[str, str]]:
+    opening = {
+        "tool_calls": [
+            {
+                "index": 0,
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": ""},
+            }
+        ]
+    }
+    pieces = [
+        {"tool_calls": [{"index": 0, "function": {"arguments": fragment}}]}
+        for fragment in fragments
+    ]
+    return [
+        *(
+            ("message", openai_stream_chunk(delta, None))
+            for delta in (opening, *pieces)
+        ),
+        ("message", openai_stream_chunk({}, "tool_calls")),
+        ("message", "[DONE]"),
+    ]
+
+
 class FakeProvider:
     def __init__(
         self,

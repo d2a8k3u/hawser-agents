@@ -42,6 +42,7 @@ class Tool:
     fn: ToolFunction
     context_parameter: str | None
     redact: tuple[str, ...] = ()
+    at_most_once: bool = False
 
     def invoke(self, arguments: Mapping[str, object], context: ToolContext) -> object:
         if self.context_parameter is None:
@@ -54,33 +55,42 @@ def tool(fn: ToolFunction, /) -> Tool: ...
 @overload
 def tool(
     *,
+    name: str | None = None,
     requires_approval: bool = False,
     redact: Sequence[str] = (),
     description: str | None = None,
+    at_most_once: bool = False,
 ) -> Callable[[ToolFunction], Tool]: ...
 def tool(
     fn: ToolFunction | None = None,
     /,
     *,
+    name: str | None = None,
     requires_approval: bool = False,
     redact: Sequence[str] = (),
     description: str | None = None,
+    at_most_once: bool = False,
 ) -> Tool | Callable[[ToolFunction], Tool]:
+    if name is not None and not isinstance(name, str):
+        raise TypeError("name must be a str")
     if isinstance(redact, str):
         raise TypeError("redact must be a sequence of JSON Pointers, not a str")
     if description is not None and not isinstance(description, str):
         raise TypeError("description must be a str")
+    if not isinstance(at_most_once, bool):
+        raise TypeError("at_most_once must be a bool")
 
     def declare(function: ToolFunction) -> Tool:
         parameters, context_parameter = derive_schema(function)
         return Tool(
-            name=function.__name__,
+            name=function.__name__ if name is None else name,
             description=_description(function) if description is None else description,
             parameters=parameters,
             requires_approval=requires_approval,
             fn=function,
             context_parameter=context_parameter,
             redact=tuple(redact),
+            at_most_once=at_most_once,
         )
 
     return declare if fn is None else declare(fn)

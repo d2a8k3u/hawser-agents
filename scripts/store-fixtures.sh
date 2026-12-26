@@ -75,7 +75,7 @@ write_stores() {
 dump_postgres_store() {
     timeout "$CALL_TIMEOUT_S" docker exec "$container" \
         pg_dump --no-owner --no-privileges --inserts -U postgres -d "$database" |
-        grep -v -E '^\\(un)?restrict ' >"$scratch/postgres.sql"
+        grep -v -E '^(\\(un)?restrict |SET transaction_timeout = )' >"$scratch/postgres.sql"
 }
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/hawser-agents-store-fixtures.XXXXXX")"

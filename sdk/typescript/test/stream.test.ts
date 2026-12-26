@@ -205,6 +205,15 @@ test("doc stream events", () => {
       ],
       [{ type: "step_end" }],
     ],
+    [
+      "agent_tool_or_handoff",
+      [
+        { type: "model_responded", seq: 3 },
+        { type: "child_started", seq: 4 },
+        { type: "child_started", seq: 5 },
+      ],
+      [{ type: "step_end" }],
+    ],
   ];
   for (const [name, events, expected] of cases) {
     assert.deepEqual(docStreamEvents(undefined, events), expected, name);

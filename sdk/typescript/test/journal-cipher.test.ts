@@ -1,13 +1,20 @@
 import nodeCrypto, { createCipheriv, createDecipheriv, createHash, hkdfSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
 
-import { JournalIncompatible, JournalKeyMissing, JournalTampered } from "../src/errors.ts";
-import { entryCodec } from "../src/stores/journal-cipher.ts";
-import type { Journal, StoreOptions } from "../src/stores/store.ts";
+import { JournalIncompatible, JournalKeyMissing, JournalSealCap, JournalTampered } from "../src/errors.ts";
+import { associatedData, entryCodec, SEAL_CAP_ENTRIES, type EntryAad } from "../src/stores/journal-cipher.ts";
+import type { Journal, Parent, StoreOptions } from "../src/stores/store.ts";
 
+const VECTORS = JSON.parse(
+  readFileSync(new URL("../../../conformance/encryption/vectors.json", import.meta.url), "utf8"),
+) as { readonly seal_cap_entries: number };
+const JOURNAL_VERSION = 1;
+const PARENT: Parent = { runId: "parent-run", effect: 4 };
+const SEALED_PREFIX = "hae2:";
 const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
@@ -22,6 +29,10 @@ const NO_SALT = new Uint8Array(0);
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const UNAUTHENTIC = "failed authentication";
 const MALFORMED = "is not a valid encrypted entry";
+const RUN_ROW_UNREADABLE = "has a run row parent or journal version that cannot be authenticated";
+const PAST_SEAL_CAP = "entry 1073741824 is past the seal cap of 1073741824 entries per run key; start a new run";
+const HAE1_BINDS_NOTHING = "an hae1 entry binds neither a final flag nor a run row";
+const HAE2_BINDS_AT_ENTRY_0 = "an hae2 entry binds the run row at entry 0 only";
 
 function lengthPrefixed(text: string): Buffer {
   const utf8 = Buffer.from(text, "utf8");
@@ -40,25 +51,40 @@ function specRunKey(key: Uint8Array, tenant: string, runId: string): Buffer {
   return Buffer.from(hkdfSync("sha256", key, NO_SALT, info, KEY_BYTES));
 }
 
-function specAad(kid: string, tenant: string, runId: string, seq: number): Buffer {
-  const sequence = Buffer.alloc(8);
-  sequence.writeBigUInt64BE(BigInt(seq));
+function specU64(value: bigint): Buffer {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64BE(value);
+  return bytes;
+}
+
+function specAad(envelope: string, kid: string, tenant: string, runId: string, seq: number): Buffer {
   return Buffer.concat([
-    Buffer.from("hae1"),
+    Buffer.from(envelope),
     Buffer.from(kid, "hex"),
     lengthPrefixed(tenant),
     lengthPrefixed(runId),
-    sequence,
+    specU64(BigInt(seq)),
   ]);
 }
 
-function specSeal(key: Uint8Array, seq: number, plaintext: Buffer, tagBytes: number): string {
-  const kid = specKeyId(key);
+function specAadV2(kid: string, seq: number, final: boolean, binding: Buffer): Buffer {
+  return Buffer.concat([specAad("hae2", kid, TENANT, RUN_ID, seq), Buffer.from([final ? 1 : 0]), binding]);
+}
+
+function specChildBinding(journalVersion: bigint, parentRunId: string, effect: bigint): Buffer {
+  return Buffer.concat([specU64(journalVersion), Buffer.from([1]), lengthPrefixed(parentRunId), specU64(effect)]);
+}
+
+function specSealed(key: Uint8Array, envelope: string, aad: Buffer, plaintext: Buffer, tagBytes: number): string {
   const nonce = Buffer.alloc(NONCE_BYTES, 7);
   const cipher = createCipheriv("aes-256-gcm", specRunKey(key, TENANT, RUN_ID), nonce, { authTagLength: tagBytes });
-  cipher.setAAD(specAad(kid, TENANT, RUN_ID, seq));
+  cipher.setAAD(aad);
   const payload = Buffer.concat([nonce, cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
-  return `hae1:${kid}:${payload.toString("base64")}`;
+  return `${envelope}:${specKeyId(key)}:${payload.toString("base64")}`;
+}
+
+function specSeal(key: Uint8Array, seq: number, plaintext: Buffer, tagBytes: number): string {
+  return specSealed(key, "hae1", specAad("hae1", specKeyId(key), TENANT, RUN_ID, seq), plaintext, tagBytes);
 }
 
 function payloadOf(sealed: string): Buffer {
@@ -149,7 +175,7 @@ const FORGERIES: readonly Forgery[] = [
   },
   {
     name: "non-ASCII in kid",
-    forge: (first) => ({ rows: [`hae1:é${first.slice("hae1:".length + 1)}`] }),
+    forge: (first) => ({ rows: [`${SEALED_PREFIX}é${first.slice(SEALED_PREFIX.length + 1)}`] }),
     seq: 0,
     problem: MALFORMED,
   },
@@ -162,7 +188,7 @@ const FORGERIES: readonly Forgery[] = [
   },
   {
     name: "version tag over 9 digits",
-    forge: (first) => ({ rows: [first.replace("hae1:", "hae1234567890:")] }),
+    forge: (first) => ({ rows: [first.replace(SEALED_PREFIX, "hae1234567890:")] }),
     seq: 0,
     problem: MALFORMED,
   },
@@ -228,11 +254,22 @@ function holdsAnyOf(value: unknown, secrets: readonly Uint8Array[]): boolean {
 }
 
 function journalOf(entries: readonly string[]): Journal {
-  return { entries, epoch: 1, journalVersion: 1, closed: false, parent: undefined };
+  return { entries, epoch: 1, journalVersion: JOURNAL_VERSION, closed: false, parent: undefined };
 }
 
-function sealOne(key: Uint8Array, seq: number, entry: string): string {
-  return entryCodec({ encryption: { keys: [key] } }).seal(TENANT, RUN_ID, seq, [entry])[0];
+function sealRun(key: Uint8Array, entries: readonly string[]): readonly string[] {
+  return entryCodec({ encryption: { keys: [key] } }).sealNewRun(
+    TENANT,
+    RUN_ID,
+    entries,
+    JOURNAL_VERSION,
+    undefined,
+    false,
+  );
+}
+
+function sealAppended(key: Uint8Array, seq: number, entry: string): string {
+  return entryCodec({ encryption: { keys: [key] } }).sealAppend(TENANT, RUN_ID, seq, [entry], false)[0];
 }
 
 describe("journal cipher", () => {
@@ -240,14 +277,14 @@ describe("journal cipher", () => {
     const seq = 7;
     const kid = specKeyId(K1);
 
-    const sealed = sealOne(K1, seq, ENTRY);
+    const sealed = sealAppended(K1, seq, ENTRY);
 
-    assert.ok(sealed.startsWith(`hae1:${kid}:`));
+    assert.ok(sealed.startsWith(`${SEALED_PREFIX}${kid}:`));
     const payload = payloadOf(sealed);
     const decipher = createDecipheriv("aes-256-gcm", specRunKey(K1, TENANT, RUN_ID), payload.subarray(0, NONCE_BYTES), {
       authTagLength: TAG_BYTES,
     });
-    decipher.setAAD(specAad(kid, TENANT, RUN_ID, seq));
+    decipher.setAAD(specAadV2(kid, seq, false, Buffer.alloc(0)));
     decipher.setAuthTag(payload.subarray(payload.length - TAG_BYTES));
     const opened = Buffer.concat([
       decipher.update(payload.subarray(NONCE_BYTES, payload.length - TAG_BYTES)),
@@ -257,11 +294,11 @@ describe("journal cipher", () => {
   });
 
   test("seal draws a fresh nonce per row", () => {
-    const sealed = entryCodec({ encryption: { keys: [K1] } }).seal(TENANT, RUN_ID, 0, [ENTRY, ENTRY, ENTRY]);
+    const sealed = sealRun(K1, [ENTRY, ENTRY, ENTRY]);
 
     assert.equal(sealed.length, 3);
     for (const row of sealed) {
-      assert.ok(row.startsWith(`hae1:${specKeyId(K1)}:`));
+      assert.ok(row.startsWith(`${SEALED_PREFIX}${specKeyId(K1)}:`));
     }
     assert.equal(new Set(sealed.map(nonceOf)).size, 3);
   });
@@ -270,14 +307,136 @@ describe("journal cipher", () => {
     const entries = [ENTRY, "\uFEFF{}"];
     const codec = entryCodec({ encryption: { keys: [K1] } });
     const stored: Journal = {
-      entries: codec.seal(TENANT, RUN_ID, 0, entries),
+      entries: codec.sealNewRun(TENANT, RUN_ID, entries, JOURNAL_VERSION, PARENT, true),
       epoch: 3,
-      journalVersion: 1,
+      journalVersion: JOURNAL_VERSION,
       closed: true,
-      parent: { runId: "parent", effect: 2 },
+      parent: PARENT,
     };
 
     assert.deepEqual(codec.open(TENANT, RUN_ID, stored), { ...stored, entries });
+  });
+
+  test("new run round-trips final and binding", () => {
+    const entries = [ENTRY, PADDED_ENTRY];
+    const codec = entryCodec({ encryption: { keys: [K1] } });
+
+    for (const closes of [true, false]) {
+      for (const parent of [undefined, PARENT]) {
+        const stored: Journal = {
+          entries: codec.sealNewRun(TENANT, RUN_ID, entries, JOURNAL_VERSION, parent, closes),
+          epoch: 1,
+          journalVersion: JOURNAL_VERSION,
+          closed: closes,
+          parent,
+        };
+
+        assert.deepEqual(codec.open(TENANT, RUN_ID, stored).entries, entries);
+        const refused = refusal(() => codec.open(TENANT, RUN_ID, { ...stored, closed: !closes }));
+        assert.ok(refused instanceof JournalTampered, String(refused));
+        assert.equal(refused.message, `run ${RUN_ID} entry 1 ${UNAUTHENTIC}`);
+      }
+    }
+  });
+
+  test("unsafe run row values are tampered at entry 0", () => {
+    const codec = entryCodec({ encryption: { keys: [K1] } });
+    const sealed = journalOf(codec.sealNewRun(TENANT, RUN_ID, [ENTRY], JOURNAL_VERSION, PARENT, false));
+    const roundedEffect = 2 ** 53;
+    const authenticForRoundedEffect = specSealed(
+      K1,
+      "hae2",
+      specAadV2(specKeyId(K1), 0, false, specChildBinding(BigInt(JOURNAL_VERSION), PARENT.runId, BigInt(roundedEffect))),
+      Buffer.from(ENTRY, "utf8"),
+      TAG_BYTES,
+    );
+    const unsafeRunRows: readonly Journal[] = [
+      { ...journalOf([authenticForRoundedEffect]), parent: { ...PARENT, effect: roundedEffect } },
+      { ...sealed, parent: { ...PARENT, effect: -1 } },
+      { ...sealed, parent: PARENT, journalVersion: -1 },
+    ];
+
+    for (const runRow of unsafeRunRows) {
+      const refused = refusal(() => codec.open(TENANT, RUN_ID, runRow));
+
+      assert.ok(refused instanceof JournalTampered, String(refused));
+      assert.equal(refused.message, `run ${RUN_ID} entry 0 ${RUN_ROW_UNREADABLE}`);
+    }
+  });
+
+  test("hae1 entry after an hae2 entry is tampered", () => {
+    const codec = entryCodec({ encryption: { keys: [K1] } });
+    const [first] = sealRun(K1, [ENTRY]);
+    const authenticOlderEntry = specSeal(K1, 1, Buffer.from(ENTRY, "utf8"), TAG_BYTES);
+
+    const refused = refusal(() => codec.open(TENANT, RUN_ID, journalOf([first, authenticOlderEntry])));
+
+    assert.ok(refused instanceof JournalTampered, String(refused));
+    assert.equal(refused.message, `run ${RUN_ID} entry 1 is sealed in format hae1 after an entry in format hae2`);
+  });
+
+  test("seal cap equals the vectors value", () => {
+    assert.equal(SEAL_CAP_ENTRIES, 2 ** 30);
+    assert.equal(VECTORS.seal_cap_entries, SEAL_CAP_ENTRIES);
+  });
+
+  test("seal below cap and at cap", (t) => {
+    const codec = entryCodec({ encryption: { keys: [K1] } });
+    const pastCap: ReadonlyArray<readonly [firstSeq: number, entries: readonly string[]]> = [
+      [SEAL_CAP_ENTRIES, [ENTRY]],
+      [SEAL_CAP_ENTRIES - 1, [ENTRY, ENTRY]],
+    ];
+
+    const nonces = t.mock.method(nodeCrypto, "randomBytes").mock;
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    const lastSealable = codec.sealAppend(TENANT, RUN_ID, SEAL_CAP_ENTRIES - 1, [ENTRY], false);
+
+    assert.equal(lastSealable.length, 1);
+    assert.ok(lastSealable[0].startsWith(SEALED_PREFIX));
+    assert.equal(nonces.callCount(), 1);
+    nonces.resetCalls();
+    for (const [firstSeq, entries] of pastCap) {
+      const refused = refusal(() => codec.sealAppend(TENANT, RUN_ID, firstSeq, entries, false));
+
+      assert.ok(refused instanceof JournalSealCap, String(refused));
+      assert.equal(refused.message, `run ${RUN_ID} ${PAST_SEAL_CAP}`);
+    }
+    assert.equal(nonces.callCount(), 0);
+  });
+
+  test("append at seq 0 is a defect", () => {
+    const codecs = [entryCodec({}), entryCodec({ encryption: { keys: [K1] } })];
+
+    for (const codec of codecs) {
+      const refused = refusal(() => codec.sealAppend(TENANT, RUN_ID, 0, [ENTRY], false));
+
+      assert.equal(refused.constructor, RangeError);
+      assert.equal(refused.message, `an append to run ${RUN_ID} starts at entry 1 or later, got entry 0`);
+    }
+  });
+
+  test("associated data refuses inconsistent aad", () => {
+    const entry = { kid: specKeyId(K1), tenant: TENANT, runId: RUN_ID };
+    const binding = { journalVersion: JOURNAL_VERSION, parent: undefined };
+    const inconsistent: ReadonlyArray<readonly [aad: EntryAad, problem: string]> = [
+      [{ ...entry, envelope: "hae1", seq: 0, final: true, binding: undefined }, HAE1_BINDS_NOTHING],
+      [{ ...entry, envelope: "hae1", seq: 0, final: false, binding }, HAE1_BINDS_NOTHING],
+      [{ ...entry, envelope: "hae2", seq: 0, final: false, binding: undefined }, HAE2_BINDS_AT_ENTRY_0],
+      [{ ...entry, envelope: "hae2", seq: 3, final: false, binding }, HAE2_BINDS_AT_ENTRY_0],
+      [
+        { ...entry, envelope: "hae3", seq: 3, final: false, binding: undefined },
+        "journal encryption format hae3 is not sealed or read",
+      ],
+    ];
+
+    for (const [aad, problem] of inconsistent) {
+      assert.equal(refusal(() => associatedData(aad)).message, problem);
+    }
   });
 
   test("one run key derivation per call", (t) => {
@@ -291,36 +450,38 @@ describe("journal cipher", () => {
       syncBuiltinESMExports();
     });
 
-    const oneKid = earlier.seal(TENANT, RUN_ID, 0, fiveEntries);
+    const oneKid = earlier.sealNewRun(TENANT, RUN_ID, fiveEntries, JOURNAL_VERSION, undefined, false);
     assert.equal(derivations.callCount(), 1);
 
     derivations.resetCalls();
     earlier.open(TENANT, RUN_ID, journalOf(oneKid));
     assert.equal(derivations.callCount(), 1);
 
-    const twoKids = [...oneKid.slice(0, 2), ...rotated.seal(TENANT, RUN_ID, 2, fiveEntries.slice(2))];
+    const twoKids = [...oneKid.slice(0, 2), ...rotated.sealAppend(TENANT, RUN_ID, 2, fiveEntries.slice(2), false)];
     derivations.resetCalls();
     assert.deepEqual(rotated.open(TENANT, RUN_ID, journalOf(twoKids)).entries, fiveEntries);
     assert.equal(derivations.callCount(), 2);
   });
 
   test("rotation ring opens rows of earlier keys", () => {
-    const sealedWithK1 = entryCodec({ encryption: { keys: [K1] } }).seal(TENANT, RUN_ID, 0, [ENTRY]);
+    const sealedWithK1 = sealRun(K1, [ENTRY]);
     const rotated = entryCodec({ encryption: { keys: [K2, K1] } });
 
     assert.deepEqual(rotated.open(TENANT, RUN_ID, journalOf(sealedWithK1)).entries, [ENTRY]);
-    assert.ok(rotated.seal(TENANT, RUN_ID, 1, [ENTRY])[0].startsWith(`hae1:${specKeyId(K2)}:`));
+    assert.ok(
+      rotated.sealAppend(TENANT, RUN_ID, 1, [ENTRY], false)[0].startsWith(`${SEALED_PREFIX}${specKeyId(K2)}:`),
+    );
   });
 
   test("caller mutation cannot change the ring", () => {
     const keys = [Uint8Array.from(K1)];
     const codec = entryCodec({ encryption: { keys } });
-    const sealedBefore = codec.seal(TENANT, RUN_ID, 0, [ENTRY]);
+    const sealedBefore = codec.sealNewRun(TENANT, RUN_ID, [ENTRY], JOURNAL_VERSION, undefined, false);
 
     keys[0].fill(0);
 
     assert.deepEqual(codec.open(TENANT, RUN_ID, journalOf(sealedBefore)).entries, [ENTRY]);
-    const sealedAfter = codec.seal(TENANT, RUN_ID, 0, [ENTRY]);
+    const sealedAfter = codec.sealNewRun(TENANT, RUN_ID, [ENTRY], JOURNAL_VERSION, undefined, false);
     assert.deepEqual(
       entryCodec({ encryption: { keys: [K1] } }).open(TENANT, RUN_ID, journalOf(sealedAfter)).entries,
       [ENTRY],
@@ -331,7 +492,7 @@ describe("journal cipher", () => {
     for (const forgery of FORGERIES) {
       test(forgery.name, () => {
         const codec = entryCodec({ encryption: { keys: [K1, K2] } });
-        const sealed = entryCodec({ encryption: { keys: [K1] } }).seal(TENANT, RUN_ID, 0, [ENTRY, PADDED_ENTRY]);
+        const sealed = sealRun(K1, [ENTRY, PADDED_ENTRY]);
         const opening = { tenant: TENANT, runId: RUN_ID, ...forgery.forge(sealed[0], sealed[1]) };
 
         const refused = refusal(() => codec.open(opening.tenant, opening.runId, journalOf(opening.rows)));
@@ -362,7 +523,7 @@ describe("journal cipher", () => {
   });
 
   test("unknown or missing key raises JournalKeyMissing", () => {
-    const sealed = sealOne(K1, 1, ENTRY);
+    const sealed = sealAppended(K1, 1, ENTRY);
 
     const otherRing = entryCodec({ encryption: { keys: [K2], allowPlaintextRows: true } });
 
@@ -379,14 +540,14 @@ describe("journal cipher", () => {
   });
 
   test("newer format raises JournalIncompatible", () => {
-    const newer = sealOne(K1, 0, ENTRY).replace("hae1:", "hae2:");
+    const newer = sealRun(K1, [ENTRY])[0].replace(SEALED_PREFIX, "hae3:");
 
     const refused = refusal(() => entryCodec({ encryption: { keys: [K1] } }).open(TENANT, RUN_ID, journalOf([newer])));
 
     assert.ok(refused instanceof JournalIncompatible, String(refused));
     assert.equal(
       refused.message,
-      `run ${RUN_ID} entry 0 uses journal encryption format hae2, newer than this release reads`,
+      `run ${RUN_ID} entry 0 uses journal encryption format hae3, newer than this release reads`,
     );
   });
 
@@ -397,7 +558,7 @@ describe("journal cipher", () => {
 
     const strictRefusal = refusal(() => strict.open(TENANT, RUN_ID, journalOf([PLAINTEXT_ROW])));
     const afterSealed = refusal(() =>
-      window.open(TENANT, RUN_ID, journalOf([sealOne(K1, 0, ENTRY), PLAINTEXT_ROW])),
+      window.open(TENANT, RUN_ID, journalOf([...sealRun(K1, [ENTRY]), PLAINTEXT_ROW])),
     );
 
     assert.ok(strictRefusal instanceof JournalTampered, String(strictRefusal));
@@ -405,7 +566,7 @@ describe("journal cipher", () => {
       strictRefusal.message,
       `run ${RUN_ID} entry 0 is plaintext and the store requires encrypted entries (allowPlaintextRows)`,
     );
-    assert.deepEqual(window.open(TENANT, RUN_ID, journalOf([PLAINTEXT_ROW, sealOne(K1, 1, ENTRY)])).entries, [
+    assert.deepEqual(window.open(TENANT, RUN_ID, journalOf([PLAINTEXT_ROW, sealAppended(K1, 1, ENTRY)])).entries, [
       PLAINTEXT_ROW,
       ENTRY,
     ]);
@@ -441,7 +602,7 @@ describe("journal cipher", () => {
 
   test("no key material in errors or inspected codec", () => {
     const codec = entryCodec({ encryption: { keys: [K1, K2] } });
-    const sealed = codec.seal(TENANT, RUN_ID, 0, [ENTRY]);
+    const sealed = codec.sealNewRun(TENANT, RUN_ID, [ENTRY], JOURNAL_VERSION, undefined, false);
     const flipped = sealed.map((row) => withPayload(row, withFlippedCiphertextBit));
     const secrets = [K1, K2, specRunKey(K1, TENANT, RUN_ID), specRunKey(K2, TENANT, RUN_ID)];
 
@@ -460,11 +621,11 @@ describe("journal cipher", () => {
   test("lone surrogate tenant or run id is refused", () => {
     const loneSurrogate = "\uD800";
     const codec = entryCodec({ encryption: { keys: [K1] } });
-    const stored = journalOf(codec.seal(TENANT, RUN_ID, 0, [ENTRY]));
+    const stored = journalOf(sealRun(K1, [ENTRY]));
 
     const refusals = [
-      refusal(() => codec.seal(loneSurrogate, RUN_ID, 0, [ENTRY])),
-      refusal(() => codec.seal(TENANT, loneSurrogate, 0, [ENTRY])),
+      refusal(() => codec.sealNewRun(loneSurrogate, RUN_ID, [ENTRY], JOURNAL_VERSION, undefined, false)),
+      refusal(() => codec.sealAppend(TENANT, loneSurrogate, 1, [ENTRY], false)),
       refusal(() => codec.open(loneSurrogate, RUN_ID, stored)),
       refusal(() => codec.open(TENANT, loneSurrogate, stored)),
     ];
@@ -477,9 +638,9 @@ describe("journal cipher", () => {
 
   test("sealed size stays within budget", () => {
     for (const entryBytes of [1, 4096]) {
-      const sealed = sealOne(K1, 0, "x".repeat(entryBytes));
+      const [sealed] = sealRun(K1, ["x".repeat(entryBytes)]);
 
-      assert.match(sealed, /^hae1:/);
+      assert.match(sealed, /^hae2:/);
       assert.ok(sealed.length <= (entryBytes * 4) / 3 + 80, `${entryBytes} B entry sealed to ${sealed.length} chars`);
     }
   });

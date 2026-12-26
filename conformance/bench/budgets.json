@@ -8,5 +8,6 @@
   "sdk_child_start_us": 1200,
   "workflow_step_us": 1000,
   "redact_64kib_us": 1000,
-  "yaml_bomb_parse_ms": 1000
+  "yaml_bomb_parse_ms": 1000,
+  "stream_batch_64kib_us": 2000
 }

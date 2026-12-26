@@ -76,7 +76,9 @@ A conversation can be handed over 8 times. An agent with `max_hops` (`maxHops`, 
 
 ## Approvals in a tree
 
-A child that suspends because a tool waits for approval or its provider failed leaves the root suspended, with the child listed in `children`. The calls waiting in a child are in that child's `approvals`, not in the root's pending approvals. Call `approve` or `deny` with the root run id or the child's run id and the call id; the result is always the root's. If two children wait on the same call id, `AmbiguousApproval` lists their run ids, and you approve on the child you mean. After a provider failure, call `resume` on the root. Any process can resume any run of the tree.
+A child that suspends because a tool waits for approval or its provider failed leaves the root suspended, with the child listed in `children`. The calls waiting in a child are in that child's `approvals`, not in the root's pending approvals. Call `approve` or `deny` with the root run id or the child's run id and the call id; the result is always the root's. If two children wait on the same call id, `AmbiguousApproval` lists their run ids, and you approve on the child you mean. After a provider failure in a child, the root result has no `failure`: call `get` with the child's run id from `children` to read its status and code, then `resume` the root. Any process can resume any run of the tree.
+
+With an [approval authorizer](stores.md#who-may-approve), the one of the object you call `approve` or `deny` on decides for the whole tree, also when a nested agent has another one. A nested agent with an authorizer inside an agent or workflow without one is refused when you construct it (`ValueError` in Python, `TypeError` in TypeScript).
 
 ## Limits and shared state
 
@@ -90,7 +92,7 @@ A child that suspends because a tool waits for approval or its provider failed l
 - The whole tree writes to the store and tenant of the agent you start; a `store` on a child agent is not used. Children are ordinary runs, so they count against the tenant's run cap, and a child refused at the cap reaches the parent as the error `tenant_run_cap`.
 - Model calls, steps and tokens of the children count against the starting agent's budgets. A child gets the smaller of its own budget and an equal share of what the parent has left among the children starting together; a child that cannot get a model call or a step is refused with a `budget_*` code.
 - Secrets are masked in every journal of the tree. When two agents of one tree register the same secret name with different values, or the same provider or MCP server name with different keys, the run fails to start with `StartError` (`secret_conflict`). Each call still uses the key of the agent that makes it.
-- Children do not stream: `stream` yields the text of the starting agent. A running child takes about as much event loop time as a stream, so streamed runs that each start a child lower how many stream starts one process keeps up with. To start more, run more processes against the same store.
+- `stream` yields the text of the starting agent only. `stream_events` with `children=True` (`streamEvents` with `{ children: true }`) also yields the [events of child runs](streaming.md#stream-tool-calls-and-child-agents). A running child takes about as much event loop time as a stream, so streamed runs that each start a child lower how many stream starts one process keeps up with. To start more, run more processes against the same store.
 - Spans of a child nest under the parent's `execute_tool` span. See [Observability](observability.md).
 
 ## Workflows
@@ -148,7 +150,7 @@ const report = new Workflow({
 const result = await report.run({ pages: [{ url: "a" }, { url: "b" }] }, { tenant: "acme" });
 ```
 
-`Workflow` takes `name`, `steps`, `max_concurrency` (default 8), `on_failure` (default `"fail_fast"`), `output`, `budgets`, `permissions`, `store`, `tracer`, `capture_content`, `mcp`, `secrets` and `tool_timeout_s`, plus `sync_tool_threads` in Python. It has no providers: each agent step uses the providers of its own agent. `run` takes any JSON value as input, and `resume`, `approve`, `deny`, `get`, `close_run`, `tree_run_ids`, `list_runs`, `delete_tree`, `purge_runs` and `aclose` (`close`) work as on `Agent`.
+`Workflow` takes `name`, `steps`, `max_concurrency` (default 8), `on_failure` (default `"fail_fast"`), `output`, `budgets`, `permissions`, `store`, `tracer`, `capture_content`, `mcp`, `secrets`, `approval_authorizer` and `tool_timeout_s`, plus `sync_tool_threads` in Python. It has no providers: each agent step uses the providers of its own agent. `run` takes any JSON value as input, and `resume`, `approve`, `deny`, `get`, `close_run`, `tree_run_ids`, `list_runs`, `delete_tree`, `purge_runs` and `aclose` (`close`) work as on `Agent`.
 
 ### Steps
 

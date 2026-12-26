@@ -126,6 +126,7 @@ fn accepts_every_v0_input() {
                     description: "Looks up".to_owned(),
                     parameters: canonical_text("{}"),
                     requires_approval: false,
+                    at_most_once: false,
                     route: Route::Host,
                     redact: Vec::new(),
                 },
@@ -134,6 +135,7 @@ fn accepts_every_v0_input() {
                     description: "Pays".to_owned(),
                     parameters: canonical_text("{}"),
                     requires_approval: true,
+                    at_most_once: false,
                     route: Route::Host,
                     redact: Vec::new(),
                 },
@@ -142,6 +144,7 @@ fn accepts_every_v0_input() {
                     description: "Echoes".to_owned(),
                     parameters: canonical_text("{}"),
                     requires_approval: false,
+                    at_most_once: false,
                     route: Route::Host,
                     redact: Vec::new(),
                 },
@@ -450,6 +453,108 @@ fn rejects_rule_violations_as_invalid_input() {
     let longest_tool_name = "Az09_-".repeat(10) + "abcd";
     assert!(parse_input(&bytes(&with_run_id(&longest_run_id))).is_ok());
     assert!(parse_input(&bytes(&with_tools(json!([tool(&longest_tool_name)])))).is_ok());
+}
+
+fn v1_start_with(code_tool: Value, mcp_tool: Value) -> Value {
+    let mut doc = with_tools(json!([code_tool, mcp_tool]));
+    doc["v"] = json!(1);
+    doc["tenant"] = json!("acme");
+    doc["agent"]["model"] = json!("gpt-5.5");
+    doc["agent"]["runtime"] = json!({});
+    doc["agent"]["mcp_servers"] = json!(["docs"]);
+    doc
+}
+
+fn mcp_tool() -> Value {
+    json!({
+        "mcp": {"server": "docs", "tool": "search"},
+        "description": "d",
+        "parameters": {"type": "object"},
+    })
+}
+
+fn at_most_once(mut tool: Value, member: Value) -> Value {
+    tool["at_most_once"] = member;
+    tool
+}
+
+#[test]
+fn at_most_once_member_is_a_v1_boolean() {
+    let not_a_boolean = [json!("yes"), json!(1), Value::Null];
+    for member in not_a_boolean {
+        let code = v1_start_with(at_most_once(tool("pay"), member.clone()), mcp_tool());
+        let mcp = v1_start_with(tool("pay"), at_most_once(mcp_tool(), member.clone()));
+
+        assert_eq!(
+            error_of(&bytes(&code)).message,
+            "agent.tools[0].at_most_once: must be a boolean",
+            "{member}"
+        );
+        assert_eq!(
+            error_of(&bytes(&mcp)).message,
+            "agent.tools[1].at_most_once: must be a boolean",
+            "{member}"
+        );
+    }
+
+    let v0 = with_tools(json!([at_most_once(tool("pay"), json!(true))]));
+    assert_eq!(
+        error_of(&bytes(&v0)).message,
+        r#"agent.tools[0].at_most_once: requires "v":1"#
+    );
+
+    let accepted = |doc: &Value| -> Vec<bool> {
+        agent_start(parsed(doc))
+            .agent
+            .tools
+            .iter()
+            .map(|tool| tool.at_most_once)
+            .collect()
+    };
+    for member in [true, false] {
+        let doc = v1_start_with(
+            at_most_once(tool("pay"), json!(member)),
+            at_most_once(mcp_tool(), json!(member)),
+        );
+        assert_eq!(accepted(&doc), [member, member]);
+    }
+    assert_eq!(
+        accepted(&v1_start_with(tool("pay"), mcp_tool())),
+        [false, false]
+    );
+}
+
+#[test]
+fn tool_docs_without_at_most_once_keep_their_bytes() {
+    let tools = r#"[{"description":"d","name":"pay","parameters":{}},{"description":"d","mcp":{"server":"docs","tool":"search"},"parameters":{"type":"object"}}]"#;
+    let agent = agent_start(parsed(&v1_start_with(tool("pay"), mcp_tool())));
+    let workflow = parsed(&json!({
+        "type": "start",
+        "v": 2,
+        "run_id": "wf-1",
+        "tenant": "acme",
+        "input": {},
+        "workflow": {
+            "name": "flow",
+            "steps": [{"kind": "tool", "id": "charge", "tool": "pay", "input": "/input"}],
+        },
+        "agents": {},
+        "tools": [tool("pay"), mcp_tool()],
+        "mcp_servers": ["docs"],
+    }));
+
+    let agent_json = agent.agent_json.as_str();
+    assert!(
+        agent_json.ends_with(&format!(r#","tools":{tools}}}"#)),
+        "{agent_json}"
+    );
+    let Input::Start(start) = workflow else {
+        panic!("expected a start input, got {workflow:?}");
+    };
+    let StartBody::Workflow(workflow) = start.body else {
+        panic!("expected a workflow start");
+    };
+    assert_eq!(workflow.tools_json.as_str(), tools);
 }
 
 #[test]

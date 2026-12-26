@@ -4,13 +4,7 @@ from functools import partial
 from hawser_agents.core import Doc, Effect, doc_string
 from hawser_agents.providers import Providers
 from hawser_agents.run.inputs import Completion, CoreInput
-from hawser_agents.stream import (
-    ReadPause,
-    SseEvent,
-    StreamBuffer,
-    StreamPacer,
-    doc_stream_events,
-)
+from hawser_agents.stream import DocPacer, DocStream, ReadPause, SseEvent
 from hawser_agents.tracing import RunTracing
 
 Submit = Callable[[CoreInput], Doc]
@@ -22,7 +16,7 @@ async def call_model(
     providers: Providers,
     model_timeouts_s: Mapping[str, float],
     tracing: RunTracing,
-    stream: StreamBuffer | None,
+    stream: DocStream | None,
     submit: Submit,
 ) -> Completion:
     model = doc_string(effect.get("model"), "model_call.model")
@@ -32,8 +26,7 @@ async def call_model(
         timeout_s = providers.config(provider).timeout_s
     on_stream = None
     if stream is not None:
-        pacer = StreamPacer(
-            stream,
+        pacer = stream.pacer(
             budget_s=timeout_s,
             on_spent=partial(tracing.stream_consumer_stalled, model),
         )
@@ -45,7 +38,7 @@ async def call_model(
 async def _stream_batch(
     submit: Submit,
     seq: int,
-    pacer: StreamPacer,
+    pacer: DocPacer,
     batch: Sequence[SseEvent],
     pause: ReadPause,
 ) -> None:
@@ -56,5 +49,4 @@ async def _stream_batch(
             "events": [{"event": event.event, "data": event.data} for event in batch],
         }
     )
-    for stream_event in doc_stream_events(doc.delta, doc.events):
-        await pacer.emit(stream_event, pause)
+    await pacer.emit_doc(doc, pause)

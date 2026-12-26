@@ -534,6 +534,332 @@ fn resume_adopts_the_retry_delay_the_journal_recorded() {
     );
 }
 
+const ONLY_CALL: u64 = 3;
+const INTERRUPTED: &str = "Tool call interrupted: the run stopped before its result was recorded. This tool runs at most once, so it was not run again and may or may not have taken effect.";
+
+fn at_most_once_start() -> Value {
+    let mut start = managed_start();
+    start["v"] = json!(1);
+    start["tenant"] = json!("acme");
+    start["agent"]["mcp_servers"] = json!(["docs"]);
+    start["agent"]["tools"] = json!([
+        {"name": "add", "description": "Add", "parameters": {"type": "object"}},
+        {
+            "name": "pay",
+            "description": "Pay",
+            "parameters": {"type": "object"},
+            "at_most_once": true,
+        },
+        {
+            "name": "refund",
+            "description": "Refund",
+            "parameters": {"type": "object"},
+            "requires_approval": true,
+            "at_most_once": true,
+        },
+        {
+            "mcp": {"server": "docs", "tool": "publish"},
+            "description": "Publish",
+            "parameters": {"type": "object"},
+            "at_most_once": true,
+        },
+    ]);
+    start
+}
+
+fn calling(tools: &[&str]) -> Vec<Value> {
+    let calls: Vec<Value> = (1..)
+        .zip(tools)
+        .map(|(call, tool)| tool_call(&format!("c{call}"), tool))
+        .collect();
+    vec![at_most_once_start(), model_result(1, json!(calls))]
+}
+
+fn interrupted(effect: u64) -> Value {
+    json!({"type": "tool_interrupted", "effect": effect})
+}
+
+fn effect_types(doc: &str) -> Vec<(u64, String)> {
+    parsed(doc)["ok"]["effects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected an ok doc, got {doc}"))
+        .iter()
+        .map(|effect| {
+            (
+                effect["seq"].as_u64().unwrap(),
+                effect["type"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn effect_type(seq: u64, name: &str) -> (u64, String) {
+    (seq, name.to_owned())
+}
+
+#[test]
+fn interrupted_at_most_once_call_is_reported_not_called() {
+    let journal = record(&calling(&["pay"])).journal;
+    assert_eq!(parsed(journal.last().unwrap())["type"], "tool_called");
+
+    let doc = resume(&mut Run::new(), &journal);
+
+    assert_eq!(
+        effects_text(&doc),
+        r#"[{"arguments":{"a":1},"call_id":"c1","key":"acme/r1/3","seq":3,"tool":"pay","type":"tool_interrupted"}]"#
+    );
+    assert_eq!(entries(&doc), Vec::<String>::new());
+    assert_eq!(status(&doc), "running");
+}
+
+#[test]
+fn answered_interruption_journals_the_fixed_error_and_calls_the_model() {
+    let journal = record(&calling(&["pay"])).journal;
+    let mut run = Run::new();
+    resume(&mut run, &journal);
+
+    let doc = run.handle_json(&bytes(&interrupted(ONLY_CALL)));
+
+    let journaled: Vec<Value> = entries(&doc).iter().map(|entry| parsed(entry)).collect();
+    let [returned, model_called] = journaled.as_slice() else {
+        panic!("expected tool_returned and model_called, got {doc}");
+    };
+    assert_eq!(
+        *returned,
+        json!({"effect": 3, "error": {"message": INTERRUPTED}, "seq": 4, "type": "tool_returned", "v": 1})
+    );
+    assert_eq!(model_called["type"], "model_called");
+    assert_eq!(effect_types(&doc), [effect_type(5, "model_call")]);
+    let request = parsed(&doc)["ok"]["effects"][0]["request"].clone();
+    let request = request.as_str().unwrap();
+    assert!(request.contains(INTERRUPTED), "{request}");
+}
+
+#[test]
+fn call_never_written_to_the_journal_still_runs() {
+    let journal = record(&calling(&["pay"])).journal;
+    let before_the_call = ONLY_CALL as usize;
+
+    let doc = resume(&mut Run::new(), &journal[..before_the_call]);
+
+    assert_eq!(entries(&doc), journal[before_the_call..]);
+    assert_eq!(effect_types(&doc), [effect_type(ONLY_CALL, "tool_call")]);
+}
+
+#[test]
+fn approved_at_most_once_call_is_interrupted_only_when_its_start_is_journaled() {
+    let mut inputs = calling(&["refund"]);
+    inputs.push(approval(ONLY_CALL));
+    let journal = record(&inputs).journal;
+    let types: Vec<Value> = journal[3..]
+        .iter()
+        .map(|entry| parsed(entry)["type"].clone())
+        .collect();
+    assert_eq!(
+        types,
+        ["approval_requested", "approval_decided", "tool_called"]
+    );
+
+    let pending = resume(&mut Run::new(), &journal[..4]);
+    let decided = resume(&mut Run::new(), &journal[..5]);
+    let called = resume(&mut Run::new(), &journal);
+
+    assert_eq!(effect_types(&pending), [effect_type(3, "approval_request")]);
+    assert_eq!(status(&pending), "suspended");
+    assert_eq!(effect_types(&decided), [effect_type(5, "tool_call")]);
+    assert_eq!(effect_types(&called), [effect_type(5, "tool_interrupted")]);
+}
+
+#[test]
+fn parallel_calls_are_interrupted_one_by_one() {
+    let mut inputs = calling(&["pay", "pay", "add"]);
+    inputs.push(tool_output(3));
+    let journal = record(&inputs).journal;
+    let mut run = Run::new();
+
+    let resumed = resume(&mut run, &journal);
+    let one_answered = run.handle_json(&bytes(&interrupted(4)));
+    let all_answered = run.handle_json(&bytes(&tool_output(5)));
+
+    assert_eq!(
+        effect_types(&resumed),
+        [
+            effect_type(4, "tool_interrupted"),
+            effect_type(5, "tool_call")
+        ]
+    );
+    assert_eq!(effect_types(&one_answered), []);
+    assert_eq!(status(&one_answered), "running");
+    assert_eq!(effect_types(&all_answered), [effect_type(9, "model_call")]);
+}
+
+#[test]
+fn resuming_twice_reports_the_same_interruption() {
+    let mut journal = record(&calling(&["pay"])).journal;
+    let first = resume(&mut Run::new(), &journal);
+    let mut run = Run::new();
+    let second = resume(&mut run, &journal);
+    assert_eq!(first, second);
+    assert_eq!(
+        effect_types(&second),
+        [effect_type(ONLY_CALL, "tool_interrupted")]
+    );
+
+    journal.extend(entries(&run.handle_json(&bytes(&interrupted(ONLY_CALL)))));
+    let after_the_answer = resume(&mut Run::new(), &journal);
+
+    assert_eq!(
+        effect_types(&after_the_answer),
+        [effect_type(5, "model_call")]
+    );
+    assert_eq!(entries(&after_the_answer), Vec::<String>::new());
+}
+
+#[test]
+fn mcp_at_most_once_call_is_interrupted_without_a_route() {
+    let mut inputs = calling(&["docs__publish"]);
+    inputs[0]["agent"]["permissions"] = json!({"allow": [{"tool": "docs__publish"}], "deny": []});
+    let live = record(&inputs);
+    assert!(
+        parsed(&live.docs[1])["ok"]["effects"][0]["mcp"].is_object(),
+        "{}",
+        live.docs[1]
+    );
+
+    let doc = resume(&mut Run::new(), &live.journal);
+
+    assert_eq!(
+        effects_text(&doc),
+        r#"[{"arguments":{"a":1},"call_id":"c1","key":"acme/r1/3","seq":3,"tool":"docs__publish","type":"tool_interrupted"}]"#
+    );
+}
+
+#[test]
+fn mcp_effect_carries_the_journaled_at_most_once() {
+    let resumed_call = |inputs: &[Value]| {
+        let journal = record(inputs).journal;
+        let before_the_call = ONLY_CALL as usize;
+        effects_text(&resume(&mut Run::new(), &journal[..before_the_call])).to_owned()
+    };
+    let mut inputs = calling(&["docs__publish"]);
+    inputs[0]["agent"]["permissions"] = json!({"allow": [{"tool": "docs__publish"}], "deny": []});
+    let marked = resumed_call(&inputs);
+    inputs[0]["agent"]["tools"][3]
+        .as_object_mut()
+        .unwrap()
+        .remove("at_most_once");
+    let unmarked = resumed_call(&inputs);
+
+    assert_eq!(
+        marked,
+        r#"[{"arguments":{"a":1},"call_id":"c1","key":"acme/r1/3","mcp":{"at_most_once":true,"headers":{"Mcp-Method":"tools/call","Mcp-Name":"publish"},"server":"docs","tool":"publish"},"seq":3,"tool":"docs__publish","type":"tool_call"}]"#
+    );
+    assert_eq!(
+        unmarked,
+        r#"[{"arguments":{"a":1},"call_id":"c1","key":"acme/r1/3","mcp":{"headers":{"Mcp-Method":"tools/call","Mcp-Name":"publish"},"server":"docs","tool":"publish"},"seq":3,"tool":"docs__publish","type":"tool_call"}]"#
+    );
+}
+
+#[test]
+fn tool_interrupted_input_is_rejected_unless_reported() {
+    let started = |inputs: &[Value]| {
+        let mut run = Run::new();
+        for input in inputs {
+            run.handle_json(&bytes(input));
+        }
+        run
+    };
+    let resumed = || {
+        let mut run = Run::new();
+        resume(&mut run, &record(&calling(&["pay"])).journal);
+        run
+    };
+    let v0_call = [start(), model_result(1, json!([tool_call("c1", "add")]))];
+    let not_interrupted = "effect: 3 is not an outstanding tool_interrupted effect";
+    let mut with_a_message = interrupted(ONLY_CALL);
+    with_a_message["error"] = json!({"message": "m"});
+
+    let cases = [
+        (
+            "live default call",
+            started(&calling(&["add"])),
+            interrupted(3),
+            ("unexpected_input", not_interrupted),
+        ),
+        (
+            "live at most once call",
+            started(&calling(&["pay"])),
+            interrupted(3),
+            ("unexpected_input", not_interrupted),
+        ),
+        (
+            "approval",
+            started(&calling(&["refund"])),
+            interrupted(3),
+            ("unexpected_input", not_interrupted),
+        ),
+        (
+            "unknown seq",
+            resumed(),
+            interrupted(99),
+            (
+                "unexpected_input",
+                "effect: 99 is not an outstanding tool_interrupted effect",
+            ),
+        ),
+        (
+            "v0 run",
+            started(&v0_call),
+            interrupted(3),
+            ("invalid_input", r#"type: requires "v":1"#),
+        ),
+        (
+            "tool_result for an interrupted call",
+            resumed(),
+            tool_output(ONLY_CALL),
+            (
+                "unexpected_input",
+                "effect: 3 is not an outstanding tool_call effect",
+            ),
+        ),
+        (
+            "member the host may not set",
+            resumed(),
+            with_a_message,
+            ("invalid_input", "error: unknown field"),
+        ),
+    ];
+
+    for (case, mut run, input, (kind, message)) in cases {
+        let doc = run.handle_json(&bytes(&input));
+
+        let error = &parsed(&doc)["error"];
+        assert_eq!(error["kind"], kind, "{case}: {doc}");
+        assert_eq!(error["message"], message, "{case}: {doc}");
+    }
+
+    let mut untouched = resumed();
+    let mut rejecting = resumed();
+    rejecting.handle_json(&bytes(&tool_output(ONLY_CALL)));
+    rejecting.handle_json(&bytes(&interrupted(99)));
+    let answered = rejecting.handle_json(&bytes(&interrupted(ONLY_CALL)));
+    assert_eq!(effect_types(&answered), [effect_type(5, "model_call")]);
+    assert_eq!(
+        answered,
+        untouched.handle_json(&bytes(&interrupted(ONLY_CALL)))
+    );
+}
+
+#[test]
+fn default_tools_are_called_again_on_resume() {
+    let live = record(&calling(&["add"]));
+
+    let doc = resume(&mut Run::new(), &live.journal);
+
+    assert_eq!(effects_text(&doc), effects_text(&live.docs[1]));
+    assert_eq!(effect_types(&doc), [effect_type(ONLY_CALL, "tool_call")]);
+}
+
 #[test]
 fn failed_resume_leaves_run_fresh() {
     let valid = record(&three_tool_calls()).journal;

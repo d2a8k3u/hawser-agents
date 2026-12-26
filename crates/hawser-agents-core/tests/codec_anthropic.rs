@@ -6,7 +6,7 @@ use hawser_agents_core::codec::{
 };
 use hawser_agents_core::history::{Message, Piece, handoff_seed};
 use hawser_agents_core::protocol::{Route, ToolOutcome, ToolSpec};
-use hawser_agents_core::runtime::ChainEntry;
+use hawser_agents_core::runtime::{Api, ChainEntry};
 use serde_json::{Value, json};
 
 const NOW_MS: u64 = 1_765_362_000_000;
@@ -29,7 +29,7 @@ fn entry() -> ChainEntry {
         provider: Provider::Anthropic,
         context_window: 200_000,
         max_output_tokens: MAX_OUTPUT_TOKENS,
-        reasoning_effort_none: false,
+        api: Api::ProviderDefault,
     }
 }
 
@@ -43,6 +43,7 @@ fn weather_tool() -> ToolSpec {
             "required": ["city"],
         })),
         requires_approval: false,
+        at_most_once: false,
         route: Route::Host,
         redact: Vec::new(),
     }

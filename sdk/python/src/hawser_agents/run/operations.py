@@ -1,8 +1,9 @@
 from dataclasses import replace
 
 from hawser_agents.result import RunResult
-from hawser_agents.run.approvals import approval_holder
-from hawser_agents.run.inputs import ApprovalDecision
+from hawser_agents.run.approvals import approval_holder, authorize_decision
+from hawser_agents.run.effects import pending_approval, required_approval_request
+from hawser_agents.run.inputs import ApprovalAttempt, ApprovalDecision
 from hawser_agents.run.nodes import (
     check_hop,
     handoff_target,
@@ -36,6 +37,22 @@ async def decide_approval(
     store = tree.root.wiring.store_calls(tenant)
     asked = await open_run(tree, context, store, tracing, run_id, requested=True)
     holder, ancestors = await approval_holder(context, store, asked, decision.call_id)
+    try:
+        request = required_approval_request(
+            holder.loop.run_id, holder.replayed.effects, decision.call_id
+        )
+        attempt = ApprovalAttempt(
+            tenant=tenant,
+            run_id=run_id,
+            holder_run_id=holder.loop.run_id,
+            request=pending_approval(request),
+            approved=decision.approved,
+            actor=decision.actor,
+        )
+        await authorize_decision(tree.root.wiring.approval_authorizer, attempt)
+    except BaseException:
+        holder.end_tracing()
+        raise
     decided = await through_handoffs(context, store, holder.deciding(decision))
     if not ancestors:
         return decided.result

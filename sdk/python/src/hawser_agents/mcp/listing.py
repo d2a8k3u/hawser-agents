@@ -17,6 +17,7 @@ from hawser_agents.mcp.jsonrpc import (
 
 METHOD_HEADER = "Mcp-Method"
 MAX_LISTING_PAGES = 10
+LISTING_BUDGET_S = LISTING_TIMEOUT_S * MAX_LISTING_PAGES
 MAX_LISTED_TOOLS = 500
 MAX_LOGGED_TOOL_NAME_CHARS = 128
 MILLISECONDS_PER_SECOND = 1000
@@ -35,7 +36,7 @@ class Listing:
 async def fetch_listing(
     transport: Transport, server: McpServer, bearer: str | None
 ) -> Listing:
-    await transport.confirm_modern()
+    await transport.negotiate()
     tools: list[object] = []
     ttl_s = float("inf")
     cursor: str | None = None
@@ -92,6 +93,8 @@ def _tool_doc(
     }
     if setting.redact:
         doc["redact"] = list(setting.redact)
+    if setting.at_most_once:
+        doc["at_most_once"] = True
     return doc
 
 
