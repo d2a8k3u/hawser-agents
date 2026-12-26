@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (2026-12-25)
+## 1.0.0 (2026-12-26)
 
 To upgrade from 0.1.x, stop your app, back up the store, install 1.0.0, run `hawser-agents-migrate` and start the app. Unfinished runs of 0.1.x with journal version 1 or 2 then resume. The store schema is version 2, and 1.0.0 refuses a version 1 store with `StoreSchemaOutdated`. See [Upgrade the SDK](docs/stores.md#upgrade-the-sdk) and [Migrate the store schema](docs/stores.md#migrate-the-store-schema).
 
