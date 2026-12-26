@@ -236,13 +236,13 @@ export class FakeProvider {
     response.writeHead(reply.status ?? 200, { "content-type": "text/event-stream", ...reply.headers });
     response.flushHeaders();
     for (const [index, event] of events.entries()) {
+      await sleep(reply.eventIntervalMs ?? 0);
+      if (response.destroyed) {
+        return;
+      }
       if (index === reply.cutAfterEvents) {
         this.#cutting.add(response);
         response.socket?.end();
-        return;
-      }
-      await sleep(reply.eventIntervalMs ?? 0);
-      if (response.destroyed) {
         return;
       }
       const flushed = response.write(sseFrame(stamped(event)));
