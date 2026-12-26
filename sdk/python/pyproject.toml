@@ -44,9 +44,9 @@ hawser-agents-migrate = "hawser_agents.migrate:main"
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
-    "ruff==0.17.7",
-    "mypy==2.4.1",
-    "opentelemetry-sdk==1.46.1",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+    "opentelemetry-sdk==1.46.2",
     "asyncpg==0.32.0",
     "cryptography==51.0.1",
 ]
