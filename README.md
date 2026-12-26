@@ -166,6 +166,8 @@ async function approve(): Promise<void> {
 
 [Stores, resume and approvals](docs/stores.md) covers Postgres, store failures and closing runs that nobody continues.
 
+[Hawser Support Desk](https://github.com/d2a8k3u/hawser-support-desk) is a complete example in both languages: a support agent whose refunds a person approves, with a scenario that kills the process in the middle of a refund and resumes the run.
+
 ## Documentation
 
 - [Agents, tools and permissions](docs/agents.md): options, run methods, results and outcomes, tools, approvals, permissions.
