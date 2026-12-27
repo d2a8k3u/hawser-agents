@@ -2,13 +2,13 @@ import contextlib
 import os
 import shutil
 import signal
-import stat
 import subprocess
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from fake_commands import fake_command
 
 BENCH_GATE = Path(__file__).resolve().parent / "bench-gate.sh"
 ONE_ROUND = "1"
@@ -50,12 +50,6 @@ BENCH_START_POLL_S = 0.05
 SIGNAL_EXIT_TIMEOUT_S = 30
 GATE_TERMINATED = 143
 GATE_INTERRUPTED = 130
-
-
-def fake_command(directory: Path, name: str, body: str) -> None:
-    command = directory / name
-    command.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-    command.chmod(command.stat().st_mode | stat.S_IXUSR)
 
 
 def fake_docker_body(docker_log: Path) -> str:
