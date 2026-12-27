@@ -175,9 +175,9 @@ main() {
     local wheel tarball platform_tarball name
     check_copies "$LICENSE_FILE" "$PY_SDK" "$TS_SDK" "$TS_SDK"/npm/*/
     check_copies "$NOTICES_FILE" "$PY_SDK" "$TS_SDK"/npm/*/
-    wheel="$(build_wheel)"
-    tarball="$(build_tarball)"
-    platform_tarball="$(build_platform_tarball)"
+    wheel="$(set -e; build_wheel)"
+    tarball="$(set -e; build_tarball)"
+    platform_tarball="$(set -e; build_platform_tarball)"
     check_wheel_metadata "$wheel"
     for name in "$LICENSE_FILE" "$NOTICES_FILE"; do
         check_packed wheel "$name" unzip -p "$wheel" "hawser_agents-*.dist-info/licenses/$name"
